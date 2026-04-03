@@ -72,12 +72,34 @@ class DiscoveryConfig(BaseModel):
     jobspy: JobSpyConfig = Field(default_factory=JobSpyConfig)
 
 
+class GlassdoorEnrichmentConfig(BaseModel):
+    use_playwright: bool = False
+    timeout_seconds: Annotated[int, Field(ge=1)] = 15
+    max_retries: Annotated[int, Field(ge=1)] = 3
+
+
+class EnrichmentProvidersConfig(BaseModel):
+    """Per-provider enable/disable flags."""
+
+    layoffs_fyi: bool = True
+    levels_fyi: bool = True
+    glassdoor: bool = True
+    crunchbase: bool = False  # Phase 2.2b
+    blind: bool = False  # Phase 2.2b
+
+
+class EnrichmentConfig(BaseModel):
+    providers: EnrichmentProvidersConfig = Field(default_factory=EnrichmentProvidersConfig)
+    glassdoor: GlassdoorEnrichmentConfig = Field(default_factory=GlassdoorEnrichmentConfig)
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     polling: PollingConfig = Field(default_factory=PollingConfig)
     email: EmailConfig = Field(default_factory=EmailConfig)
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
+    enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
 
     @field_validator("candidate", mode="before")
     @classmethod

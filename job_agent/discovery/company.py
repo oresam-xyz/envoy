@@ -15,7 +15,6 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-
 from job_agent.config import AppConfig
 from job_agent.database.tracker import DatabaseTracker
 from job_agent.discovery.schemas import Company
@@ -110,12 +109,8 @@ def resolve_company(
         extra={"phase": "discovery", "action": "company_created"},
     )
 
-    # Trigger enrichment stubs — all no-ops in Phase 2.1
-    enrich_glassdoor(new_company)
-    enrich_layoffs(new_company)
-    enrich_crunchbase(new_company)
-    enrich_levels(new_company)
-    enrich_blind(new_company)
+    # Trigger enrichment — Phase 2.2a: delegates to EnrichmentRunner
+    _run_enrichment(new_company, config, db)
 
     return new_company
 
@@ -182,14 +177,62 @@ def _row_to_company(row: object) -> Company:
 
 
 # ---------------------------------------------------------------------------
-# Enrichment stubs — all implementations deferred to Phase 2.2
+# Enrichment dispatcher — Phase 2.2a
+# ---------------------------------------------------------------------------
+
+
+def _run_enrichment(
+    company: Company,
+    config: AppConfig,
+    db: "DatabaseTracker",
+) -> None:
+    """
+    Trigger the EnrichmentRunner for a newly created company record.
+
+    This replaces the individual enrich_*() stub calls from Phase 2.1.
+    The runner checks which providers are available (enabled in config,
+    credentials present) and runs them in order.
+
+    After enrichment, the mutated company is persisted to the database so
+    that last_refreshed and data_sources are saved.
+
+    KNOWN LIMITATION: This call is synchronous and blocks the discovery
+    pipeline thread. LinkedIn enrichment can add 10+ seconds per company.
+    Phase 2.2b should move this to a background queue.
+    """
+    # Lazy import to keep discovery.company free of enrichment imports at module load.
+    from job_agent.enrichment.runner import EnrichmentRunner
+
+    runner = EnrichmentRunner(config)
+    results = runner.enrich(company)
+
+    # Persist enriched fields back to the database
+    company_data = company.model_dump(mode="json", exclude={"id"})
+    company_data["normalised_name"] = normalise_company_name(company.name)
+    db.upsert_company(company_data)
+
+    logger.info(
+        "Enrichment complete for new company %r: %d provider(s) ran",
+        company.name,
+        len(results),
+        extra={"phase": "enrichment", "action": "new_company_enriched"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Enrichment stubs — preserved for backward compatibility
+# Phase 2.2a: all delegation is handled by _run_enrichment() above.
 # ---------------------------------------------------------------------------
 
 
 def enrich_glassdoor(company: Company) -> None:
-    """TODO Phase 2.2: Scrape Glassdoor for rating, CEO approval, and review count.
+    """
+    Scrape Glassdoor for rating, CEO approval, and review count.
 
-    Fields populated when implemented:
+    Phase 2.2a: implemented via GlassdoorProvider — called through _run_enrichment().
+    Call EnrichmentRunner directly for on-demand single-provider enrichment.
+
+    Fields populated:
         company.glassdoor_rating
         company.glassdoor_ceo_approval
         company.glassdoor_review_count
@@ -199,9 +242,12 @@ def enrich_glassdoor(company: Company) -> None:
 
 
 def enrich_layoffs(company: Company) -> None:
-    """TODO Phase 2.2: Check layoffs.fyi for recent layoff events.
+    """
+    Check layoffs.fyi for recent layoff events.
 
-    Fields populated when implemented:
+    Phase 2.2a: implemented via LayoffsFyiProvider — called through _run_enrichment().
+
+    Fields populated:
         company.layoff_flag
         company.layoff_date
         company.layoff_size
@@ -209,7 +255,7 @@ def enrich_layoffs(company: Company) -> None:
 
 
 def enrich_crunchbase(company: Company) -> None:
-    """TODO Phase 2.2: Fetch funding data from Crunchbase API.
+    """TODO Phase 2.2b: Fetch funding data from Crunchbase API.
 
     Fields populated when implemented:
         company.funding_stage
@@ -221,9 +267,12 @@ def enrich_crunchbase(company: Company) -> None:
 
 
 def enrich_levels(company: Company) -> None:
-    """TODO Phase 2.2: Fetch engineering salary percentiles from levels.fyi.
+    """
+    Fetch engineering salary percentiles from levels.fyi.
 
-    Fields populated when implemented:
+    Phase 2.2a: implemented via LevelsFyiProvider — called through _run_enrichment().
+
+    Fields populated:
         company.eng_salary_p25
         company.eng_salary_p50
         company.eng_salary_p75
@@ -233,7 +282,7 @@ def enrich_levels(company: Company) -> None:
 
 
 def enrich_blind(company: Company) -> None:
-    """TODO Phase 2.2: Scrape Blind for rating and sentiment summary.
+    """TODO Phase 2.2b: Scrape Blind for rating and sentiment summary.
 
     Fields populated when implemented:
         company.blind_rating

@@ -35,3 +35,15 @@ discovery:
     location: ""
     results_wanted: 50
     hours_old: 72
+
+enrichment:
+  providers:
+    layoffs_fyi: true
+    levels_fyi: true
+    glassdoor: true
+    crunchbase: false         # Phase 2.2b
+    blind: false              # Phase 2.2b
+  glassdoor:
+    use_playwright: false     # set true if plain HTTP fails (pip install playwright)
+    timeout_seconds: 15
+    max_retries: 3
