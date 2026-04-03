@@ -1,0 +1,160 @@
+"""
+Discovery handler — Phase 2.3.
+
+Accepts a list[Job] from a single adapter run and processes each one:
+  1. Filter against candidate preferences (role, location, remote)
+  2. Deduplicate via SHA-256 hash
+  3. Classify ATS type from apply URL
+  4. Resolve or create company record
+  5. Store board token on company if Greenhouse/Lever
+  6. Persist job to database
+
+Knows nothing about where jobs came from — that is the orchestrator's concern.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+from job_agent.config import AppConfig
+from job_agent.database.tracker import DatabaseTracker
+from job_agent.discovery.ats_classifier import classify_ats, extract_board_token
+from job_agent.discovery.company import normalise_company_name, resolve_company
+from job_agent.discovery.dedup import compute_dedup_hash, is_duplicate
+from job_agent.discovery.schemas import Job
+
+logger = logging.getLogger("job_agent.discovery.handler")
+
+
+@dataclass
+class HandlerResult:
+    source: str
+    total: int
+    new: int
+    duplicates: int
+    filtered: int
+    companies_created: int
+    companies_updated: int
+
+
+class DiscoveryHandler:
+    """Process a batch of jobs from a single adapter run."""
+
+    def __init__(self, config: AppConfig, db: DatabaseTracker) -> None:
+        self._config = config
+        self._db = db
+
+    def process(self, jobs: list[Job], source: str) -> HandlerResult:
+        """Filter, deduplicate, and persist *jobs* from *source*.
+
+        Returns a HandlerResult with per-batch statistics.
+        """
+        result = HandlerResult(
+            source=source,
+            total=len(jobs),
+            new=0,
+            duplicates=0,
+            filtered=0,
+            companies_created=0,
+            companies_updated=0,
+        )
+
+        for job in jobs:
+            if self._should_filter(job):
+                result.filtered += 1
+                logger.debug(
+                    "Filtered job: %s @ %s",
+                    job.title,
+                    job.company_name,
+                    extra={"phase": "discovery", "action": "filter_skip"},
+                )
+                continue
+
+            dedup_hash = compute_dedup_hash(job.company_name, job.title, job.apply_url)
+            if is_duplicate(self._db, dedup_hash):
+                result.duplicates += 1
+                logger.debug(
+                    "Duplicate job skipped: %s @ %s",
+                    job.title,
+                    job.company_name,
+                    extra={"phase": "discovery", "action": "dedup_skip"},
+                )
+                continue
+
+            ats_type = classify_ats(job.apply_url)
+            board_token = extract_board_token(job.apply_url, ats_type)
+
+            # Pre-check existence so we can distinguish created vs updated
+            # regardless of whether enrichment runs and sets last_refreshed.
+            is_new_company = self._is_new_company(job.company_name, job.company_domain)
+
+            company = resolve_company(
+                self._db, job.company_name, job.company_domain, self._config
+            )
+            if is_new_company:
+                result.companies_created += 1
+            else:
+                result.companies_updated += 1
+
+            if board_token and company.id is not None:
+                self._db.update_company_board_token(company.id, ats_type, board_token)
+
+            job_id = self._db.upsert_job(
+                source=job.source,
+                external_id=job.external_id,
+                title=job.title,
+                company=job.company_name,
+                location=job.location,
+                url=job.url,
+                apply_url=job.apply_url,
+                ats_type=ats_type,
+                salary_min=job.salary_min,
+                salary_max=job.salary_max,
+                description=job.description,
+                raw_json=job.raw,
+            )
+            self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
+            result.new += 1
+
+        return result
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _is_new_company(self, company_name: str, domain: str | None) -> bool:
+        """Return True if no existing record matches domain or normalised name."""
+        if domain and self._db.get_company_by_domain(domain):
+            return False
+        normalised = normalise_company_name(company_name)
+        if self._db.get_company_by_normalised_name(normalised):
+            return False
+        return True
+
+    # ------------------------------------------------------------------
+    # Filtering
+    # ------------------------------------------------------------------
+
+    def _should_filter(self, job: Job) -> bool:
+        """Return True if the job should be excluded from storage."""
+        candidate = self._config.candidate
+
+        # Role filter: title must contain at least one target role
+        if candidate.roles:
+            title_lower = job.title.lower()
+            if not any(role.lower() in title_lower for role in candidate.roles):
+                return True
+
+        # Location / remote filter
+        if not candidate.remote_ok:
+            # Remote jobs are not acceptable
+            if job.remote:
+                return True
+            # Non-remote jobs must match a candidate location (if locations configured)
+            if candidate.locations and job.location:
+                loc_lower = job.location.lower()
+                if not any(loc.lower() in loc_lower for loc in candidate.locations):
+                    return True
+
+        return False

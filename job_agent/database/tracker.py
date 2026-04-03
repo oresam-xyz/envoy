@@ -308,3 +308,22 @@ class DatabaseTracker:
             (dedup_hash, company_id, job_id),
         )
         self._conn.commit()
+
+    def update_company_board_token(
+        self, company_id: int, ats_type: str, board_token: str
+    ) -> None:
+        """Merge ``{ats_type}_slug`` into the company's raw_json field.
+
+        For example, a Greenhouse URL with slug "stripe" results in
+        ``raw_json["greenhouse_slug"] = "stripe"`` without touching other keys.
+        """
+        row = self._conn.execute(
+            "SELECT raw_json FROM companies WHERE id = ?", (company_id,)
+        ).fetchone()
+        raw: dict = json.loads(row["raw_json"]) if row and row["raw_json"] else {}
+        raw[f"{ats_type}_slug"] = board_token
+        self._conn.execute(
+            "UPDATE companies SET raw_json = ? WHERE id = ?",
+            (json.dumps(raw), company_id),
+        )
+        self._conn.commit()

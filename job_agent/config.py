@@ -65,11 +65,18 @@ class DiscoverySourcesConfig(BaseModel):
     jobspy: bool = True
 
 
+class IPRotationConfig(BaseModel):
+    enabled: bool = False
+    command: str = ""
+    wait_seconds: int = 10
+
+
 class DiscoveryConfig(BaseModel):
     sources: DiscoverySourcesConfig = Field(default_factory=DiscoverySourcesConfig)
     company_cache_ttl_days: int = Field(default=7, ge=1)
     remotive_cache_hours: int = Field(default=6, ge=1)
     jobspy: JobSpyConfig = Field(default_factory=JobSpyConfig)
+    ip_rotation: IPRotationConfig = Field(default_factory=IPRotationConfig)
 
 
 class GlassdoorEnrichmentConfig(BaseModel):
@@ -84,8 +91,6 @@ class EnrichmentProvidersConfig(BaseModel):
     layoffs_fyi: bool = True
     levels_fyi: bool = True
     glassdoor: bool = True
-    crunchbase: bool = False  # Phase 2.2b
-    blind: bool = False  # Phase 2.2b
 
 
 class EnrichmentConfig(BaseModel):

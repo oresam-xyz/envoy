@@ -1,0 +1,111 @@
+"""
+Discovery orchestrator — Phase 2.3.
+
+Coordinates the full discovery pipeline across all enabled adapters:
+  1. Load enabled adapters from registry
+  2. For each adapter: call fetch(), pass results to the handler
+  3. Aggregate HandlerResult statistics into a DiscoverySummary
+  4. Isolate adapter-level failures — one failing adapter does not stop others
+  5. Log a structured completion summary
+
+Knows nothing about individual sources or storage — it delegates entirely to
+BaseDiscoveryAdapter (fetch) and DiscoveryHandler (process).
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+
+import job_agent.discovery.adapters  # noqa: F401 — triggers all @register decorators
+
+from job_agent.config import AppConfig
+from job_agent.database.tracker import DatabaseTracker
+from job_agent.discovery.base import get_enabled_adapters
+from job_agent.discovery.handler import DiscoveryHandler
+
+logger = logging.getLogger("job_agent.discovery.orchestrator")
+
+
+@dataclass
+class DiscoverySummary:
+    discovered: int = 0
+    new: int = 0
+    duplicates: int = 0
+    companies_created: int = 0
+    companies_updated: int = 0
+    adapter_errors: dict[str, str] = field(default_factory=dict)
+
+
+class DiscoveryOrchestrator:
+    """Coordinate discovery across all enabled adapters."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        db: DatabaseTracker,
+        handler: DiscoveryHandler,
+    ) -> None:
+        self._config = config
+        self._db = db
+        self._handler = handler
+
+    def run(self) -> DiscoverySummary:
+        """Run discovery and return an aggregated summary."""
+        summary = DiscoverySummary()
+        adapters = get_enabled_adapters(self._config)
+
+        logger.info(
+            "Starting discovery with %d adapter(s)",
+            len(adapters),
+            extra={"phase": "discovery", "action": "start"},
+        )
+
+        for adapter in adapters:
+            try:
+                jobs = adapter.fetch()
+            except Exception as exc:
+                logger.error(
+                    "Adapter %r raised an exception during fetch — skipping: %s",
+                    adapter.name,
+                    exc,
+                    extra={"phase": "discovery", "action": "adapter_error"},
+                )
+                summary.adapter_errors[adapter.name] = str(exc)
+                continue
+
+            summary.discovered += len(jobs)
+            logger.debug(
+                "Adapter %r returned %d job(s)",
+                adapter.name,
+                len(jobs),
+                extra={"phase": "discovery", "action": "adapter_fetch"},
+            )
+
+            result = self._handler.process(jobs, source=adapter.name)
+            summary.new += result.new
+            summary.duplicates += result.duplicates
+            summary.companies_created += result.companies_created
+            summary.companies_updated += result.companies_updated
+
+        logger.info(
+            "Discovery complete: %d discovered, %d new, %d duplicates, "
+            "%d companies created, %d companies updated, %d errors",
+            summary.discovered,
+            summary.new,
+            summary.duplicates,
+            summary.companies_created,
+            summary.companies_updated,
+            len(summary.adapter_errors),
+            extra={
+                "phase": "discovery",
+                "action": "complete",
+                "discovered": summary.discovered,
+                "new": summary.new,
+                "duplicates": summary.duplicates,
+                "companies_created": summary.companies_created,
+                "companies_updated": summary.companies_updated,
+                "errors": len(summary.adapter_errors),
+            },
+        )
+        return summary

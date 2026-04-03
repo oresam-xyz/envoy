@@ -1,0 +1,255 @@
+# Job Agent — Claude Instructions
+
+## Project Overview
+
+Autonomous job application agent. Discovers listings, enriches company data,
+scores opportunities, applies, monitors a dedicated inbox, and forwards
+non-rejections to the candidate. Framework-agnostic — no Claude/MCP dependency
+in core infrastructure.
+
+## Current Phase Status
+
+| Phase | Description                          | Status      | Priority |
+|-------|--------------------------------------|-------------|----------|
+| 1     | Scaffolding                          | Complete    | —        |
+| 2.1   | Discovery Infrastructure             | Complete    | —        |
+| 2.2a  | Company Enrichment Providers         | Complete    | —        |
+| 2.2b  | Company Scoring Engine               | Pending     | Normal   |
+| 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
+| 2.3a  | Automated Job Board Research         | Pending     | Low      |
+| 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
+| 3     | ATS Adapter Layer                    | Pending     | Normal   |
+| 4     | Application Flow (core)              | Pending     | Normal   |
+| 4a    | Candidate Profile & Portfolio        | Pending     | Normal   |
+| 4b    | Real-time Company Signals            | Pending     | Normal   |
+| 4c    | LLM Application Builder              | Pending     | Normal   |
+| 5     | Email Monitor                        | Pending     | Normal   |
+| 6     | Orchestration                        | Pending     | Normal   |
+| 7     | Dashboard & Monitoring               | Pending     | Normal   |
+| 8     | Proactive Outreach                   | Pending     | Normal   |
+
+Always check this table before starting work. Do not implement ahead of the
+current phase without being explicitly asked.
+
+---
+
+## Architecture
+
+```
+config.yaml              ← non-secret runtime settings
+credentials store        ← encrypted secrets (~/.job-agent/credentials.enc)
+SQLite database          ← jobs, applications, status_history, companies
+────────────────────────────────────────────────────────────────────
+job_agent/
+  discovery/
+    base.py              ← BaseDiscoveryAdapter, @register, get_enabled_adapters
+    orchestrator.py      ← DiscoveryOrchestrator (Phase 2.3)
+    handler.py           ← DiscoveryHandler — filter, dedup, resolve, store (Phase 2.3)
+    ats_classifier.py    ← classify apply URL → ats_type (Phase 2.3)
+    schemas.py           ← Job, Company Pydantic models
+    dedup.py             ← compute_dedup_hash, is_duplicate
+    company.py           ← resolve_company
+    run.py               ← run_discovery(config, db) — CLI + orchestrator entry point
+    adapters/            ← one file per board (jobspy.py implemented in 2.3, rest stubs)
+  enrichment/
+    base.py              ← BaseEnrichmentProvider, EnrichmentResult
+    runner.py            ← EnrichmentRunner
+    providers/
+      layoffs.py         ← Layoffs.fyi via Airtable API (Complete)
+      glassdoor.py       ← HTTP scraper (Complete)
+      levels.py          ← Levels.fyi internal API (Complete)
+  ats/
+    base.py              ← ATSAdapter (stub — Phase 3)
+  email/
+    monitor.py           ← stub — Phase 5
+  credentials/
+    store.py             ← CredentialsStore (get/set/delete, encrypted)
+  database/
+    tracker.py           ← DatabaseTracker (SQLite wrapper)
+    migration.py         ← apply_migration()
+  config.py              ← AppConfig, load_config()
+  logging_setup.py       ← structured JSON logging
+```
+
+---
+
+## Key Design Decisions
+
+### Framework-agnostic
+No Claude, MCP, or LLM dependencies in core infrastructure. MCP servers are
+optional future adapters. LLM integration arrives in Phase 6 (orchestration)
+and Phase 2.2b (scoring). Do not introduce LLM calls before those phases.
+
+### Adapter pattern
+Every discovery source, enrichment provider, and ATS is a subclass of a base
+class. Adding a new one never requires modifying the runner/orchestrator.
+- Discovery: subclass `BaseDiscoveryAdapter`, apply `@register`
+- Enrichment: subclass `BaseEnrichmentProvider` (or `HttpScraperProvider` / `AirtableProvider`)
+- ATS: subclass `ATSAdapter`
+
+### Three-layer discovery (Phase 2.3 target)
+- **Orchestrator** — coordinates, aggregates, handles failures
+- **Platform Provider** — adapter.fetch() returns list[Job], nothing else
+- **Handler** — filters, deduplicates, classifies ATS type, resolves company, persists
+
+### Scoring is hybrid (Phase 2.2b)
+Deterministic formula for structured signals (Glassdoor rating, layoff flag,
+salary vs floor, recency). LLM layer for unstructured signals (job description
+text, implicit company stage hints). LLM adjustment is bounded (±0.1) so it
+cannot override hard signals.
+
+### Company is a first-class entity
+Companies are enriched once and cached in SQLite with a TTL (default 7 days).
+Multiple jobs from the same company share one Company record. Greenhouse/Lever
+board slugs are discovered dynamically from apply URLs — no seed lists.
+
+### No paid APIs
+All enrichment providers use free access:
+- Layoffs.fyi → Airtable backend (free, key extracted from devtools)
+- Glassdoor → HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
+- Levels.fyi → internal API endpoint (discovered via devtools)
+
+### IP rotation
+Mullvad VPN rotation script available for rate-limited sources. Interface:
+`IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
+to any specific adapter.
+
+---
+
+## Constraints — Always Follow
+
+- Python 3.11+
+- Never introduce dependencies that require paid API tiers
+- Never implement ahead of the current phase
+- Never add MCP/LLM dependencies to discovery, enrichment, or ATS layers
+- All HTTP calls: timeouts + max 3 retries with exponential backoff
+- One adapter/provider failing must never stop others
+- Raw API/scraper responses always preserved in `raw_json` / `EnrichmentResult.raw`
+- `run_discovery(config, db) -> dict` public interface must remain stable
+- Stubs must be clearly marked `# TODO Phase X.Y: description`
+- Integration tests marked `@pytest.mark.integration` — never run in CI automatically
+
+---
+
+## Testing Conventions
+
+```bash
+# Unit tests only (fast, no network)
+pytest tests/ -m "not integration"
+
+# Integration tests (live network, some need credentials)
+pytest tests/ -m integration
+
+# Full with coverage
+pytest tests/ -v --cov=job_agent
+```
+
+Integration tests use **Stripe** as the canonical test company — large enough
+to have Glassdoor ratings, Levels.fyi data, and LinkedIn presence. They serve
+as canaries: if a scraper breaks because a site updated, these tests catch it.
+
+---
+
+## Credentials Convention
+
+Key naming: `<service>_<credential_type>`
+
+| Key | Used by |
+|-----|---------|
+| `airtable_layoffs_api_key` | Layoffs.fyi provider |
+| `linkedin_email` | LinkedIn provider (Phase 2.2a) |
+| `linkedin_password` | LinkedIn provider (Phase 2.2a) |
+| `greenhouse_api_key` | Greenhouse ATS adapter (Phase 3) |
+| `lever_api_key` | Lever ATS adapter (Phase 3) |
+| `gmail_client_id` | Email monitor (Phase 5) |
+| `gmail_client_secret` | Email monitor (Phase 5) |
+| `gmail_refresh_token` | Email monitor (Phase 5) |
+
+---
+
+## Config Structure (config.yaml)
+
+```yaml
+candidate:
+  roles: []
+  locations: []
+  remote_ok: true
+  salary_floor: 0
+
+limits:
+  max_applications_per_day: 20
+  min_match_score: 0.6
+
+discovery:
+  sources:
+    jobspy: true
+    remoteok: false      # stub only
+    remotive: false      # stub only
+    hn_who_is_hiring: false  # stub only
+    greenhouse: false    # stub only
+    lever: false         # stub only
+  jobspy:
+    search_terms: ["software engineer"]
+    location: "South Africa"
+    results_wanted: 50
+    hours_old: 72
+  ip_rotation:
+    enabled: false
+    command: ""
+    wait_seconds: 10
+  company_cache_ttl_days: 7
+
+enrichment:
+  providers:
+    layoffs_fyi: true
+    glassdoor: true
+    levels_fyi: true
+  glassdoor:
+    use_playwright: false
+    timeout_seconds: 15
+    max_retries: 3
+```
+
+---
+
+## Common Tasks
+
+### Run discovery
+```bash
+python -m job_agent.discovery.run
+```
+
+### Run enrichment on a single company
+```python
+from job_agent.enrichment import EnrichmentRunner
+from job_agent.config import load_config
+from job_agent.discovery.schemas import Company
+
+runner = EnrichmentRunner(load_config())
+results = runner.enrich(Company(name="Stripe", domain="stripe.com", id=1))
+```
+
+### Add a credential
+```python
+from job_agent.credentials.store import CredentialsStore
+CredentialsStore().set("airtable_layoffs_api_key", "<key>")
+```
+
+### Re-discover Levels.fyi endpoint (if broken)
+1. Open `https://www.levels.fyi/company/stripe/` with DevTools → Network → Fetch/XHR
+2. Find request returning salary JSON (look for `p50`, `median`, `percentiles`)
+3. Update `_PRIMARY_API_URL` in `job_agent/enrichment/providers/levels.py`
+
+### Re-extract Layoffs.fyi Airtable key (if 401/403)
+1. Open `https://layoffs.fyi` with DevTools → Network, filter by `airtable.com`
+2. Copy `Authorization: Bearer <KEY>` from any request
+3. `CredentialsStore().set("airtable_layoffs_api_key", "<key>")`
+
+### Add Glassdoor support to JobSpy for South Africa (future subtask)
+JobSpy's `model.py` has a hard-coded country enum — `SOUTHAFRICA` is missing
+from the Glassdoor domain mapping, so it raises before making any network
+request. Glassdoor does operate in SA (`glassdoor.co.za`). To fix:
+1. Fork python-jobspy or patch `jobspy/model.py` — add `SOUTHAFRICA` to the
+   `glassdoor_domain_value` property mapping it to `"www.glassdoor.co.za"`
+2. Re-add `"glassdoor"` to `site_name` in `job_agent/discovery/adapters/jobspy.py`
+3. Open a PR upstream to python-jobspy
