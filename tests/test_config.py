@@ -1,0 +1,97 @@
+"""Tests for the configuration loader and pydantic models."""
+
+import textwrap
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from job_agent.config import load_config, AppConfig, CandidateConfig
+
+
+@pytest.fixture
+def config_file(tmp_path):
+    def _write(content: str) -> Path:
+        p = tmp_path / "config.yaml"
+        p.write_text(textwrap.dedent(content))
+        return p
+    return _write
+
+
+def test_valid_config_loads(config_file):
+    path = config_file("""
+        candidate:
+          roles: ["Software Engineer"]
+          locations: ["Remote"]
+          remote_ok: true
+          salary_floor: 100000
+        limits:
+          max_applications_per_day: 10
+          min_match_score: 0.5
+        polling:
+          discovery_interval_seconds: 1800
+          email_poll_interval_seconds: 120
+        email:
+          dedicated_inbox: "jobs@example.com"
+          forward_to: "me@example.com"
+    """)
+    cfg = load_config(path)
+    assert cfg.candidate.roles == ["Software Engineer"]
+    assert cfg.candidate.salary_floor == 100000
+    assert cfg.limits.max_applications_per_day == 10
+    assert cfg.limits.min_match_score == 0.5
+    assert cfg.polling.discovery_interval_seconds == 1800
+    assert cfg.email.dedicated_inbox == "jobs@example.com"
+
+
+def test_defaults_applied_when_sections_absent(config_file):
+    path = config_file("""
+        candidate:
+          roles: ["Backend Engineer"]
+    """)
+    cfg = load_config(path)
+    assert cfg.limits.max_applications_per_day == 20
+    assert cfg.limits.min_match_score == 0.6
+    assert cfg.polling.discovery_interval_seconds == 3600
+    assert cfg.email.dedicated_inbox == ""
+
+
+def test_missing_candidate_section_raises(config_file):
+    path = config_file("""
+        limits:
+          max_applications_per_day: 5
+    """)
+    with pytest.raises((ValidationError, ValueError)):
+        load_config(path)
+
+
+def test_empty_roles_raises():
+    with pytest.raises(ValidationError):
+        CandidateConfig(roles=[], locations=[])
+
+
+def test_salary_floor_negative_raises():
+    with pytest.raises(ValidationError):
+        CandidateConfig(roles=["SWE"], salary_floor=-1)
+
+
+def test_min_match_score_out_of_range_raises():
+    with pytest.raises(ValidationError):
+        AppConfig(
+            candidate=CandidateConfig(roles=["SWE"]),
+            limits={"max_applications_per_day": 10, "min_match_score": 1.5},
+        )
+
+
+def test_file_not_found_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_config(tmp_path / "nonexistent.yaml")
+
+
+def test_config_is_app_config_instance(config_file):
+    path = config_file("""
+        candidate:
+          roles: ["SWE"]
+    """)
+    cfg = load_config(path)
+    assert isinstance(cfg, AppConfig)

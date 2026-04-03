@@ -1,0 +1,21 @@
+candidate:
+  roles:
+    - "Software Engineer"
+    - "Backend Engineer"
+  locations:
+    - "Remote"
+    - "New York, NY"
+  remote_ok: true
+  salary_floor: 120000
+
+limits:
+  max_applications_per_day: 20
+  min_match_score: 0.6
+
+polling:
+  discovery_interval_seconds: 3600   # stub — Phase 6
+  email_poll_interval_seconds: 300   # stub — Phase 6
+
+email:
+  dedicated_inbox: ""   # stub — Phase 5
+  forward_to: ""        # stub — Phase 5
