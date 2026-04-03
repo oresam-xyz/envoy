@@ -19,3 +19,19 @@ polling:
 email:
   dedicated_inbox: ""   # stub — Phase 5
   forward_to: ""        # stub — Phase 5
+
+discovery:
+  company_cache_ttl_days: 7
+  remotive_cache_hours: 6
+  sources:
+    remoteok: true
+    remotive: true
+    hn_who_is_hiring: true
+    greenhouse: true
+    lever: true
+    jobspy: true
+  jobspy:
+    search_terms: []
+    location: ""
+    results_wanted: 50
+    hours_old: 72

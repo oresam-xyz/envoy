@@ -1,0 +1,153 @@
+"""Tests for the discovery runner and adapter registry."""
+
+from __future__ import annotations
+
+import logging
+from unittest.mock import patch
+
+import pytest
+
+import job_agent.discovery.adapters  # noqa: F401 — ensure registry is populated
+from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig, DiscoverySourcesConfig
+from job_agent.discovery.base import _REGISTRY, BaseDiscoveryAdapter, get_enabled_adapters, register
+from job_agent.discovery.run import run_discovery
+from job_agent.discovery.schemas import Job
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def all_disabled_config():
+    return AppConfig(
+        candidate=CandidateConfig(roles=["Engineer"]),
+        discovery=DiscoveryConfig(
+            sources=DiscoverySourcesConfig(
+                remoteok=False,
+                remotive=False,
+                hn_who_is_hiring=False,
+                greenhouse=False,
+                lever=False,
+                jobspy=False,
+            )
+        ),
+    )
+
+
+@pytest.fixture
+def all_enabled_config():
+    return AppConfig(
+        candidate=CandidateConfig(roles=["Engineer"]),
+        discovery=DiscoveryConfig(
+            sources=DiscoverySourcesConfig(
+                remoteok=True,
+                remotive=True,
+                hn_who_is_hiring=True,
+                greenhouse=True,
+                lever=True,
+                jobspy=True,
+            )
+        ),
+    )
+
+
+@pytest.fixture
+def only_remoteok_config():
+    return AppConfig(
+        candidate=CandidateConfig(roles=["Engineer"]),
+        discovery=DiscoveryConfig(
+            sources=DiscoverySourcesConfig(
+                remoteok=True,
+                remotive=False,
+                hn_who_is_hiring=False,
+                greenhouse=False,
+                lever=False,
+                jobspy=False,
+            )
+        ),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Runner — empty results
+# ---------------------------------------------------------------------------
+
+
+def test_runner_all_disabled_returns_zero_summary(migrated_db, all_disabled_config):
+    summary = run_discovery(all_disabled_config, migrated_db)
+    assert summary == {
+        "discovered": 0,
+        "new": 0,
+        "duplicates": 0,
+        "companies_created": 0,
+        "companies_updated": 0,
+        "errors": 0,
+    }
+
+
+def test_runner_all_stubs_return_zero_summary(migrated_db, all_enabled_config):
+    summary = run_discovery(all_enabled_config, migrated_db)
+    assert summary["discovered"] == 0
+    assert summary["new"] == 0
+    assert summary["errors"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Runner — error isolation
+# ---------------------------------------------------------------------------
+
+
+def test_runner_one_adapter_raises_continues_others(migrated_db, all_enabled_config, caplog):
+    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
+
+    def bad_fetch(self):
+        raise RuntimeError("simulated network error")
+
+    with patch.object(RemoteOKAdapter, "fetch", bad_fetch):
+        with caplog.at_level(logging.ERROR, logger="job_agent.discovery.run"):
+            summary = run_discovery(all_enabled_config, migrated_db)
+
+    assert summary["errors"] == 1
+    # Other 5 adapters ran without error
+    assert summary["discovered"] == 0  # stubs return []
+
+
+def test_runner_failed_adapter_name_logged(migrated_db, all_enabled_config, caplog):
+    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
+
+    def bad_fetch(self):
+        raise RuntimeError("boom")
+
+    with patch.object(RemoteOKAdapter, "fetch", bad_fetch):
+        with caplog.at_level(logging.ERROR, logger="job_agent.discovery.run"):
+            run_discovery(all_enabled_config, migrated_db)
+
+    assert "remoteok" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# get_enabled_adapters
+# ---------------------------------------------------------------------------
+
+
+def test_get_enabled_adapters_respects_config(only_remoteok_config):
+    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
+
+    adapters = get_enabled_adapters(only_remoteok_config)
+    assert len(adapters) == 1
+    assert isinstance(adapters[0], RemoteOKAdapter)
+
+
+def test_get_enabled_adapters_unknown_source_logs_warning(all_enabled_config, caplog):
+    # Temporarily remove an adapter from the registry to simulate an unknown source
+    original = _REGISTRY.pop("remoteok", None)
+    try:
+        with caplog.at_level(logging.WARNING, logger="job_agent.discovery.base"):
+            adapters = get_enabled_adapters(all_enabled_config)
+        assert "remoteok" in caplog.text
+        assert len(adapters) == 5  # 6 enabled - 1 missing
+    finally:
+        if original is not None:
+            _REGISTRY["remoteok"] = original

@@ -32,11 +32,14 @@ Flow (once all phases complete):
 | Phase | Description          | Status   |
 |-------|----------------------|----------|
 | 1     | Scaffolding          | Complete |
-| 2     | Job Discovery        | Pending  |
+| 2.1   | Discovery Infrastructure | Pending |
+| 2.2   | Scoring & Ranking    | Pending  |
+| 2.3   | Discovery Adapters (MCP + API) | Pending |
 | 3     | ATS Adapter Layer    | Pending  |
 | 4     | Application Flow     | Pending  |
 | 5     | Email Monitor        | Pending  |
 | 6     | Orchestration        | Pending  |
+| 7     | Proactive Outreach   | Pending  |
 
 ---
 
@@ -193,6 +196,64 @@ pytest tests/ -v --cov=job_agent
 5. Add any required credentials via `CredentialsStore` and document the key name.
 6. Add tests in `tests/boards/test_<name>.py`.
 7. Add a row to the job board table in this README.
+
+---
+
+## Phase 7 — Proactive Outreach
+
+Rather than relying solely on posted job listings, Phase 7 extends the agent to
+identify companies that need help before they've posted anything — and reach out
+directly.
+
+### Signal Sources
+
+**Technical signals** — the company has a visible problem:
+- Broken, outdated, or missing website (scrape business directories)
+- Poor Lighthouse/performance scores on existing site
+- Stale GitHub repos with open "help wanted" issues
+- No technical presence at all (listed in business directory but no website)
+- Job posts for non-tech roles at companies with no engineers
+
+**Intent signals** — the company is about to need someone:
+- ProductHunt / BetaList launch with no tech co-founder visible
+- Funding announcement (just raised = about to build)
+- Founder posting technical questions on Reddit / HN / Twitter/X
+- LinkedIn showing rapid headcount growth in non-tech departments
+- Newly incorporated companies (Companies House / state registry)
+- HN Who's Hiring posts from founders with no engineering team yet
+
+### Outreach Flow
+
+```
+signal detected
+      ↓
+qualify: do they need what the candidate offers?
+      ↓
+find contact: LinkedIn, Hunter.io, website scrape
+      ↓
+draft personalised cold email (agent email)
+      ↓
+send → tracked in applications table (type: outreach)
+      ↓
+monitor reply → same email pipeline as job applications
+```
+
+### Schema
+
+No new tables required. The existing schema handles outreach via:
+- `applications.source` = "outreach_cold"
+- `applications.type` = "outreach"
+- Company record used as prospect record (contact details, signal notes)
+
+### Scoring Differences
+
+Outreach targets are scored differently from job listings:
+- Signal strength (how strong is the indicator of need?)
+- Contact quality (founder direct vs. generic info@ email)
+- Company stage (early = more likely to need freelance/contract help)
+- No job match score — fit is inferred from company context
+
+---
 
 ### New ATS Adapter (Phase 3)
 

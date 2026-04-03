@@ -1,0 +1,217 @@
+"""Tests for company name normalisation and resolution logic."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig
+from job_agent.discovery.company import normalise_company_name, resolve_company
+from job_agent.discovery.schemas import Company
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def config():
+    return AppConfig(
+        candidate=CandidateConfig(roles=["Engineer"]),
+        discovery=DiscoveryConfig(company_cache_ttl_days=7),
+    )
+
+
+# ---------------------------------------------------------------------------
+# normalise_company_name
+# ---------------------------------------------------------------------------
+
+
+def test_normalise_strips_inc():
+    assert normalise_company_name("Stripe, Inc.") == "stripe"
+
+
+def test_normalise_strips_corp():
+    assert normalise_company_name("Acme Corp.") == "acme"
+
+
+def test_normalise_strips_llc():
+    assert normalise_company_name("Foo Bar LLC") == "foo bar"
+
+
+def test_normalise_strips_ltd():
+    assert normalise_company_name("Widgets Ltd") == "widgets"
+
+
+def test_normalise_lowercases():
+    assert normalise_company_name("OPENAI") == "openai"
+
+
+def test_normalise_strips_punctuation():
+    assert normalise_company_name("Google, Inc.") == "google"
+
+
+def test_normalise_multiword_no_suffix():
+    result = normalise_company_name("Anthropic")
+    assert result == "anthropic"
+
+
+def test_normalise_strips_plc():
+    assert normalise_company_name("British Gas PLC") == "british gas"
+
+
+# ---------------------------------------------------------------------------
+# resolve_company — cache hits
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_company_domain_cache_hit(migrated_db, config):
+    # Insert a company with a domain
+    company_data = {
+        "name": "Stripe",
+        "normalised_name": "stripe",
+        "domain": "stripe.com",
+        "aliases": [],
+        "investors": [],
+        "data_sources": [],
+        "raw_json": {},
+        "layoff_flag": False,
+        "blacklisted": False,
+        "previously_applied": False,
+        "headcount_trend": "unknown",
+    }
+    migrated_db.upsert_company(company_data)
+
+    resolved = resolve_company(migrated_db, "Stripe", "stripe.com", config)
+    assert resolved.name == "Stripe"
+    assert resolved.domain == "stripe.com"
+    assert resolved.id is not None
+
+    # Should not have created a second row
+    row2 = migrated_db.get_company_by_domain("stripe.com")
+    assert row2 is not None
+    assert row2["id"] == resolved.id
+
+
+def test_resolve_company_normalised_name_cache_hit(migrated_db, config):
+    company_data = {
+        "name": "Acme",
+        "normalised_name": "acme",
+        "domain": None,
+        "aliases": [],
+        "investors": [],
+        "data_sources": [],
+        "raw_json": {},
+        "layoff_flag": False,
+        "blacklisted": False,
+        "previously_applied": False,
+        "headcount_trend": "unknown",
+    }
+    migrated_db.upsert_company(company_data)
+
+    resolved = resolve_company(migrated_db, "Acme Corp.", None, config)
+    assert resolved.name == "Acme"
+    assert resolved.id is not None
+
+
+def test_resolve_company_cache_miss_creates_new(migrated_db, config):
+    resolved = resolve_company(migrated_db, "Brandnew Co", None, config)
+    assert resolved.id is not None
+    assert resolved.name == "Brandnew Co"
+
+    # Verify it was persisted
+    row = migrated_db.get_company_by_normalised_name("brandnew")
+    assert row is not None
+    assert row["id"] == resolved.id
+
+
+def test_resolve_company_cache_miss_with_domain(migrated_db, config):
+    resolved = resolve_company(migrated_db, "Example Inc", "example.com", config)
+    assert resolved.id is not None
+    row = migrated_db.get_company_by_domain("example.com")
+    assert row is not None
+
+
+# ---------------------------------------------------------------------------
+# resolve_company — TTL behaviour
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_company_fresh_ttl_no_warning(migrated_db, config, caplog):
+    import logging
+
+    recent = datetime.now(timezone.utc) - timedelta(days=1)
+    company_data = {
+        "name": "FreshCo",
+        "normalised_name": "freshco",
+        "domain": "fresh.co",
+        "aliases": [],
+        "investors": [],
+        "data_sources": [],
+        "raw_json": {},
+        "layoff_flag": False,
+        "blacklisted": False,
+        "previously_applied": False,
+        "headcount_trend": "unknown",
+        "last_refreshed": recent.isoformat(),
+    }
+    migrated_db.upsert_company(company_data)
+
+    with caplog.at_level(logging.WARNING, logger="job_agent.discovery.company"):
+        resolve_company(migrated_db, "FreshCo", "fresh.co", config)
+
+    assert "stale" not in caplog.text.lower()
+
+
+def test_resolve_company_stale_ttl_logs_warning(migrated_db, config, caplog):
+    import logging
+
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    company_data = {
+        "name": "OldCo",
+        "normalised_name": "oldco",
+        "domain": "old.co",
+        "aliases": [],
+        "investors": [],
+        "data_sources": [],
+        "raw_json": {},
+        "layoff_flag": False,
+        "blacklisted": False,
+        "previously_applied": False,
+        "headcount_trend": "unknown",
+        "last_refreshed": old.isoformat(),
+    }
+    migrated_db.upsert_company(company_data)
+
+    with caplog.at_level(logging.WARNING, logger="job_agent.discovery.company"):
+        resolve_company(migrated_db, "OldCo", "old.co", config)
+
+    assert "stale" in caplog.text.lower()
+
+
+def test_resolve_company_none_last_refreshed_no_warning(migrated_db, config, caplog):
+    import logging
+
+    company_data = {
+        "name": "NeverEnriched",
+        "normalised_name": "neverenriched",
+        "domain": "never.io",
+        "aliases": [],
+        "investors": [],
+        "data_sources": [],
+        "raw_json": {},
+        "layoff_flag": False,
+        "blacklisted": False,
+        "previously_applied": False,
+        "headcount_trend": "unknown",
+        "last_refreshed": None,
+    }
+    migrated_db.upsert_company(company_data)
+
+    with caplog.at_level(logging.WARNING, logger="job_agent.discovery.company"):
+        result = resolve_company(migrated_db, "NeverEnriched", "never.io", config)
+
+    assert "stale" not in caplog.text.lower()
+    assert result.last_refreshed is None

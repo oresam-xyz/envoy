@@ -43,11 +43,41 @@ class EmailConfig(BaseModel):
     forward_to: str = ""
 
 
+class JobSpyConfig(BaseModel):
+    search_terms: list[str] = Field(default_factory=list)
+    location: str = ""
+    results_wanted: int = Field(default=50, ge=1)
+    hours_old: int = Field(default=72, ge=1)
+
+
+class DiscoverySourcesConfig(BaseModel):
+    """Enabled/disabled flags for each discovery source.
+
+    Field names are the canonical source identifiers and must match the
+    ``name`` class attribute of the corresponding adapter class exactly.
+    """
+
+    remoteok: bool = True
+    remotive: bool = True
+    hn_who_is_hiring: bool = True
+    greenhouse: bool = True
+    lever: bool = True
+    jobspy: bool = True
+
+
+class DiscoveryConfig(BaseModel):
+    sources: DiscoverySourcesConfig = Field(default_factory=DiscoverySourcesConfig)
+    company_cache_ttl_days: int = Field(default=7, ge=1)
+    remotive_cache_hours: int = Field(default=6, ge=1)
+    jobspy: JobSpyConfig = Field(default_factory=JobSpyConfig)
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     polling: PollingConfig = Field(default_factory=PollingConfig)
     email: EmailConfig = Field(default_factory=EmailConfig)
+    discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
 
     @field_validator("candidate", mode="before")
     @classmethod
