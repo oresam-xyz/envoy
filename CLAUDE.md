@@ -14,18 +14,20 @@ in core infrastructure.
 | 1     | Scaffolding                          | Complete    | —        |
 | 2.1   | Discovery Infrastructure             | Complete    | —        |
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
-| 2.2b  | Company Scoring Engine               | Pending     | Normal   |
+| 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
 | 3     | ATS Adapter Layer                    | Pending     | Normal   |
+| 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Pending     | Normal   |
+| 3b    | Dashboard Settings (weights, prefs)  | Pending     | Normal   |
 | 4     | Application Flow (core)              | Pending     | Normal   |
 | 4a    | Candidate Profile & Portfolio        | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Pending     | Normal   |
 | 5     | Email Monitor                        | Pending     | Normal   |
 | 6     | Orchestration                        | Pending     | Normal   |
-| 7     | Dashboard & Monitoring               | Pending     | Normal   |
+| 7     | Dashboard — Advanced Monitoring      | Pending     | Normal   |
 | 8     | Proactive Outreach                   | Pending     | Normal   |
 
 Always check this table before starting work. Do not implement ahead of the
@@ -109,10 +111,126 @@ All enrichment providers use free access:
 - Glassdoor → HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
 - Levels.fyi → internal API endpoint (discovered via devtools)
 
+### ATS two-phase apply (Phase 3)
+Every ATS adapter exposes two methods, not one:
+- `get_form(job) -> FormSpec` — fetches the job's custom questions before any answer generation
+- `submit(job, filled_form: FilledForm) -> ApplicationResult` — posts the completed form
+
+This separation is required so Phase 4c (LLM) can see the questions before generating answers.
+`apply()` on the base class is removed in Phase 3 and replaced by this pair.
+
+### Answer resolution pipeline (Phase 4)
+When filling a FormSpec, each question is resolved through a priority chain:
+1. **Candidate profile** — structured fields (name, email, work auth, salary). Confidence 1.0.
+2. **Answer bank** — previously learned answers, matched by exact hash then LLM semantic check. Confidence 0.9.
+3. **LLM generation** — only for `textarea` / open-ended fields. Confidence 0.7.
+4. **Blocked** — required fields with no resolvable answer. Application moves to `needs_input` state.
+
+### Semantic question matching (Phase 4)
+The answer bank matches questions by asking the LLM:
+> "Given this candidate, would these two questions have the same answer? Consider jurisdiction,
+> company name, technology, and any other context that would change the response."
+
+This is stricter than topic similarity — "Authorized to work in the US?" and "Authorized to work
+in the UK?" do NOT match because the answer differs by jurisdiction.
+Exact hash (normalized label) is checked first; LLM check is the fallback for misses.
+
+### Answer bank normalization (Phase 4)
+User-typed answers are never stored raw. Before persisting to `learned_answers`:
+1. LLM reformats the answer into professional, well-structured English.
+2. Dashboard shows the normalized version for user confirmation.
+3. Both raw and normalized are stored (raw for audit, normalized for use).
+
+### Application states
+```
+pending → form_fetched → ready_to_submit → submitted
+                │
+                └─► needs_input  ←── user resolves ──► ready_to_submit
+```
+Applications in `needs_input` are held. Nothing is submitted until all required questions resolved.
+
+### ATS Dashboard (Phase 3a)
+Vue 3 + Vite SPA, FastAPI backend, SQLite as source of truth. Four views:
+- **Overview** — KPI counts (discovered, applied, response rate, interviews), sparklines, blocked alert
+- **Jobs** — paginated/filterable job table, click-through to ATS apply URL, side panel with full enrichment
+- **Companies** — enriched company profiles (Glassdoor rating, layoff risk, Levels salary, job count)
+- **Applications** — submission history with status; blocked queue with LLM suggestions inline
+
+Phase 3a delivers the blocked queue view and resolve endpoint.
+Phase 3b adds a Settings view: score weight sliders, candidate prefs, application limits.
+Phase 7 expands with full metrics, sparklines, and advanced monitoring.
+
+Dashboard lives at `dashboard/` in the project root:
+```
+dashboard/
+  frontend/     ← Vue 3 + Vite SPA
+  api/
+    main.py     ← FastAPI app
+    routes/     ← one file per view domain
+```
+
+### Settings persistence (Phase 3b)
+`config.yaml` is loaded as defaults on first run and seeded into a `settings` table
+in SQLite. After that the DB is the live source of truth — `config.yaml` is not
+written back to. The FastAPI settings endpoints read/write the `settings` table only.
+
+Settings exposed in the dashboard UI:
+
+| Setting | UI control |
+|---|---|
+| Score weights (stability, culture, salary, recency, remote, funding) | Sliders |
+| Company/job score blend | Slider |
+| `min_match_score` application threshold | Slider |
+| `max_applications_per_day` | Number input |
+| `salary_floor` + currency | Number input |
+| `remote_ok` | Toggle |
+| `candidate.roles` / `locations` | Tag inputs |
+
 ### IP rotation
 Mullvad VPN rotation script available for rate-limited sources. Interface:
 `IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
 to any specific adapter.
+
+---
+
+## LLM Infrastructure (Undecided — pending context audit)
+
+Speed is not a priority. The agent runs in batches. Key requirements are:
+- Large context window (company profile + job description + candidate profile + portfolio)
+- Strong categorization / structured output (rejection classification, scoring)
+
+### Candidate servers (Hetzner)
+
+| Server | RAM | Price/mo | Max model | Context |
+|--------|-----|----------|-----------|---------|
+| AX52   | 64GB | €49 | Qwen 2.5 32B Q4_K_M (~22GB) | 32K |
+| AX102  | 128GB | €89 | Qwen 2.5 72B Q4_K_M (~40GB) | 128K |
+
+LLM server: **Ollama** (REST API on :11434, easy model swaps)
+Model family: **Qwen 2.5** (best-in-class for structured output and categorization)
+
+### Blocker before committing
+
+**Must calculate actual average context size before choosing a server.**
+Estimated context per application call:
+
+| Component | Estimated tokens |
+|-----------|-----------------|
+| System prompt | ~1K |
+| Candidate profile + resume | ~2K |
+| Portfolio summaries | ~3K |
+| Company enrichment data | ~2K |
+| Job description (full) | ~2K |
+| Screening questions | ~1K |
+| **Total estimate** | **~11K** |
+
+These are rough estimates. Before committing to AX52 (32K context limit):
+1. Build out Phase 4a (candidate profile + portfolio) and measure actual token counts
+2. Run 20–30 real job descriptions through a tokenizer and measure
+3. If p95 context size stays under 25K → AX52 is safe
+4. If p95 context size exceeds 25K → AX102 required
+
+The upgrade path is straightforward — Ollama + same model, just a larger server.
 
 ---
 
@@ -244,6 +362,16 @@ CredentialsStore().set("airtable_layoffs_api_key", "<key>")
 1. Open `https://layoffs.fyi` with DevTools → Network, filter by `airtable.com`
 2. Copy `Authorization: Bearer <KEY>` from any request
 3. `CredentialsStore().set("airtable_layoffs_api_key", "<key>")`
+
+### Validate IP rotation end-to-end (future subtask)
+`IPRotator` does a blind `time.sleep(wait_seconds)` after running the rotation
+command — it does not verify the new IP is actually reachable before returning.
+If the VPN takes longer than `wait_seconds` to reconnect, the next scrape
+request will fail. To harden:
+1. Poll for connectivity after the command (e.g. `mullvad status` or ping a
+   known host) with a timeout instead of sleeping blindly
+2. Run a live end-to-end test: enable rotation with a real Mullvad command,
+   run two JobSpy search terms, confirm the outgoing IP changed between them
 
 ### Add Glassdoor support to JobSpy for South Africa (future subtask)
 JobSpy's `model.py` has a hard-coded country enum — `SOUTHAFRICA` is missing

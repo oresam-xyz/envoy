@@ -1,10 +1,13 @@
 """
-Safe, idempotent schema migration for Phase 2.1.
+Safe, idempotent schema migration for Phase 2.1 and Phase 2.2b.
 
 Extends the Phase 1 database schema with:
 - companies table (full schema including all enrichment fields)
 - jobs.company_id  FK to companies
 - jobs.dedup_hash  for deduplication
+- jobs.score_breakdown  JSON ScoringResult breakdown (Phase 2.2b)
+- jobs.disqualified     hard-disqualifier flag (Phase 2.2b)
+- jobs.disqualify_reason  reason string (Phase 2.2b)
 - idx_jobs_dedup_hash unique partial index (WHERE dedup_hash IS NOT NULL)
 - idx_companies_normalised_name index for fast company lookup
 
@@ -102,6 +105,15 @@ def apply_migration(db_path: Path) -> None:
 
         if "dedup_hash" not in existing_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN dedup_hash TEXT")
+
+        # Phase 2.2b: scoring columns
+        for col, ddl in [
+            ("score_breakdown",   "ALTER TABLE jobs ADD COLUMN score_breakdown TEXT"),
+            ("disqualified",      "ALTER TABLE jobs ADD COLUMN disqualified INTEGER NOT NULL DEFAULT 0"),
+            ("disqualify_reason", "ALTER TABLE jobs ADD COLUMN disqualify_reason TEXT"),
+        ]:
+            if col not in existing_cols:
+                conn.execute(ddl)
 
         # 3. Unique partial index on dedup_hash (NULLs excluded — pre-existing rows safe)
         conn.execute(

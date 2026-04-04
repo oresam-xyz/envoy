@@ -98,6 +98,23 @@ class EnrichmentConfig(BaseModel):
     glassdoor: GlassdoorEnrichmentConfig = Field(default_factory=GlassdoorEnrichmentConfig)
 
 
+class ScoringWeightsConfig(BaseModel):
+    # Company-level signal weights (must sum to 1.0)
+    stability:    float = 0.35
+    culture:      float = 0.35
+    compensation: float = 0.20
+    funding:      float = 0.10
+    # Job-level signal weights (must sum to 1.0)
+    salary:       float = 0.40
+    recency:      float = 0.35
+    remote:       float = 0.25
+
+
+class ScoringConfig(BaseModel):
+    company_job_blend: float = 0.5  # final = blend*company + (1-blend)*job
+    weights: ScoringWeightsConfig = Field(default_factory=ScoringWeightsConfig)
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
@@ -105,6 +122,7 @@ class AppConfig(BaseModel):
     email: EmailConfig = Field(default_factory=EmailConfig)
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
+    scoring: ScoringConfig = Field(default_factory=ScoringConfig)
 
     @field_validator("candidate", mode="before")
     @classmethod

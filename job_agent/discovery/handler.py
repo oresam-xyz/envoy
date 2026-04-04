@@ -16,6 +16,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from job_agent.discovery.schemas import Company
+    from job_agent.scoring.schemas import ScoringCandidateProfile
 
 from job_agent.config import AppConfig
 from job_agent.database.tracker import DatabaseTracker
@@ -115,6 +120,7 @@ class DiscoveryHandler:
                 raw_json=job.raw,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
+            self._score_and_persist(job_id, job, company)
             result.new += 1
 
         return result
@@ -122,6 +128,38 @@ class DiscoveryHandler:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _build_candidate_profile(self) -> "ScoringCandidateProfile":
+        from job_agent.scoring.schemas import ScoringCandidateProfile
+        c = self._config.candidate
+        return ScoringCandidateProfile(
+            salary_floor=c.salary_floor,
+            remote_ok=c.remote_ok,
+            locations=list(c.locations),
+        )
+
+    def _score_and_persist(self, job_id: int, job: "Job", company: "Company") -> None:
+        """Score job and persist result. Never raises."""
+        try:
+            from job_agent.scoring.scorer import JobScorer
+            result = JobScorer(self._config.scoring).score(
+                job, company, self._build_candidate_profile()
+            )
+            self._db.update_job_score(
+                job_id=job_id,
+                score=result.final_score,
+                score_breakdown=result.breakdown_as_dict(),
+                disqualified=result.disqualified,
+                disqualify_reason=result.disqualify_reason,
+            )
+            if not result.disqualified and company.id is not None:
+                self._db.update_company_match_score(company.id, result.final_score)
+        except Exception:
+            logger.exception(
+                "Scoring failed for job_id=%d — score left as NULL",
+                job_id,
+                extra={"phase": "scoring", "action": "score_error"},
+            )
 
     def _is_new_company(self, company_name: str, domain: str | None) -> bool:
         """Return True if no existing record matches domain or normalised name."""

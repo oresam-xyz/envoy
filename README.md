@@ -24,6 +24,10 @@ job_agent/
   enrichment/
     runner.py        ← EnrichmentRunner — orchestrates providers per company
     providers/       ← Layoffs.fyi (Airtable), Glassdoor (HTTP), Levels.fyi (internal API)
+  scoring/
+    scorer.py        ← JobScorer — deterministic (company + job signals, disqualifiers)
+    schemas.py       ← ScoringCandidateProfile, SignalResult, ScoringResult
+    run.py           ← rescore_all(config, db) — CLI + Phase 6 entry point
   utils/
     ip_rotator.py    ← IPRotator — shell-command-based VPN/proxy rotation
   ats/               ← ATS adapters for application submission (Phase 3)
@@ -58,6 +62,7 @@ DiscoveryHandler               ← per-job pipeline:
                  extract_board_token()   → store slug on company record
   4. resolve     resolve_company() → lookup by domain → normalised name → create + enrich
   5. persist     upsert_job(ats_type=...) + update_job_dedup_hash()
+  6. score       JobScorer.score() → update_job_score() + update_company_match_score()
 ```
 
 ### JobSpy Adapter
@@ -148,6 +153,65 @@ print(company.glassdoor_rating, company.eng_salary_p50, company.layoff_flag)
 
 ---
 
+## Scoring
+
+Every job is scored immediately after it is persisted. The score is a blend of a company-level sub-score and a job-level sub-score, controlled by `scoring.company_job_blend` (default 0.5).
+
+### Hard disqualifiers (score = 0, flagged in DB)
+
+| Condition | Reason stored |
+|-----------|---------------|
+| Company is blacklisted | `company_blacklisted: <reason>` |
+| Previously applied and outcome was `rejected` or `ghosted` | `previously_applied: <outcome>` |
+| `salary_max` < `salary_floor` | `salary_below_floor` |
+| On-site job, location not in candidate locations | `location_mismatch` |
+
+### Company signals
+
+| Signal | Data source | Weight (default) |
+|--------|-------------|-----------------|
+| Stability | `layoff_flag`, `layoff_date`, `headcount_trend` | 0.35 |
+| Culture | `glassdoor_rating`, `glassdoor_review_count` | 0.35 |
+| Compensation | `eng_salary_p50` vs `salary_floor` | 0.20 |
+| Funding | `funding_stage`, `last_funding_date` | 0.10 |
+
+### Job signals
+
+| Signal | Data source | Weight (default) |
+|--------|-------------|-----------------|
+| Salary | `salary_min/max` (fallback: company `eng_salary_p50`) | 0.40 |
+| Recency | `posted_at` | 0.35 |
+| Remote | `remote` vs `candidate.remote_ok` + locations | 0.25 |
+
+Signals are re-weighted over the contributed subset — missing data never penalises a job. All weights are configurable in `config.yaml` under `scoring.weights`.
+
+### Re-scoring
+
+```bash
+python -m job_agent.scoring.run
+```
+
+Re-scores all non-disqualified jobs in the database using current config weights. Useful after tuning weights or updating enrichment data.
+
+### Configuration
+
+```yaml
+scoring:
+  company_job_blend: 0.5   # 0.0 = job signals only, 1.0 = company signals only
+  weights:
+    # Company signals (sum to 1.0)
+    stability:    0.35
+    culture:      0.35
+    compensation: 0.20
+    funding:      0.10
+    # Job signals (sum to 1.0)
+    salary:       0.40
+    recency:      0.35
+    remote:       0.25
+```
+
+---
+
 ## Setup
 
 ### Prerequisites
@@ -228,6 +292,12 @@ enrichment:
 
 ```bash
 python -m job_agent.discovery.run
+```
+
+### Re-score all jobs
+
+```bash
+python -m job_agent.scoring.run
 ```
 
 ### Run tests

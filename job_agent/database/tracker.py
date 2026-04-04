@@ -39,6 +39,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     raw_json      TEXT,
     discovered_at TEXT NOT NULL,
     score         REAL,
+    score_breakdown   TEXT,       -- JSON ScoringResult breakdown
+    disqualified      INTEGER NOT NULL DEFAULT 0,
+    disqualify_reason TEXT,
     UNIQUE (source, external_id)
 );
 
@@ -308,6 +311,51 @@ class DatabaseTracker:
             (dedup_hash, company_id, job_id),
         )
         self._conn.commit()
+
+    def update_job_score(
+        self,
+        job_id: int,
+        score: float,
+        score_breakdown: dict,
+        disqualified: bool,
+        disqualify_reason: str | None,
+    ) -> None:
+        """Write scoring results to the jobs row. Owned by the scorer — never
+        touched by the upsert path."""
+        self._conn.execute(
+            "UPDATE jobs SET score=?, score_breakdown=?, disqualified=?, disqualify_reason=? WHERE id=?",
+            (score, json.dumps(score_breakdown), int(disqualified), disqualify_reason, job_id),
+        )
+        self._conn.commit()
+
+    def update_company_match_score(self, company_id: int, score: float) -> None:
+        """Raise company_match_score to *score* if it is the highest seen so far."""
+        self._conn.execute(
+            "UPDATE companies SET company_match_score = MAX(COALESCE(company_match_score, 0.0), ?) WHERE id=?",
+            (score, company_id),
+        )
+        self._conn.commit()
+
+    def get_jobs_for_scoring(self) -> list[sqlite3.Row]:
+        """Return all non-disqualified jobs with a company_id, joined to companies.
+
+        Column aliases avoid collisions between jobs.company (text) and the
+        company object fields.
+        """
+        return self._conn.execute(
+            """
+            SELECT j.*, c.glassdoor_rating, c.glassdoor_review_count, c.layoff_flag,
+                   c.layoff_date, c.layoff_size, c.headcount_trend, c.funding_stage,
+                   c.last_funding_date, c.eng_salary_p50, c.blacklisted, c.blacklist_reason,
+                   c.previously_applied, c.previous_application_outcome, c.data_sources,
+                   c.id AS company_obj_id,
+                   c.name AS company_obj_name,
+                   c.domain AS company_obj_domain
+            FROM jobs j JOIN companies c ON j.company_id = c.id
+            WHERE j.disqualified = 0
+            ORDER BY j.discovered_at DESC
+            """
+        ).fetchall()
 
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str
