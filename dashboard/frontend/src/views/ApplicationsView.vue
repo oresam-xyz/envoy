@@ -6,6 +6,7 @@ import { useOverviewStore } from '../stores/overview'
 
 const store = useOverviewStore()
 
+const activeTab = ref<'blocked' | 'all'>('all')
 const stateFilter = ref('')
 const page = ref(1)
 
@@ -39,6 +40,8 @@ function fmtDate(iso: string | null): string {
 async function loadBlocked() {
   const res = await fetch('/api/applications/blocked')
   blocked.value = await res.json()
+  if (blocked.value.length > 0) activeTab.value = 'blocked'
+  else if (activeTab.value === 'blocked') activeTab.value = 'all'
 }
 
 async function loadApplications() {
@@ -70,13 +73,37 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto p-6 space-y-8">
-    <!-- Blocked section -->
-    <section v-if="hasBlocked">
-      <h2 class="text-sm font-semibold text-amber-400 uppercase tracking-widest mb-4">
-        Blocked — needs your input ({{ blocked.length }})
-      </h2>
-      <div class="space-y-4">
+  <div class="h-full overflow-y-auto p-6">
+
+    <!-- Tab bar -->
+    <div class="flex gap-1 border-b border-gray-800 mb-6">
+      <button
+        class="px-4 py-2 text-sm font-medium border-b-2 transition-colors"
+        :class="activeTab === 'blocked'
+          ? 'border-amber-400 text-amber-400'
+          : 'border-transparent text-gray-400 hover:text-gray-200'"
+        @click="activeTab = 'blocked'"
+      >
+        Blocked
+        <span
+          v-if="hasBlocked"
+          class="ml-1.5 text-xs bg-amber-800 text-amber-200 rounded-full px-1.5 py-0.5"
+        >{{ blocked.length }}</span>
+      </button>
+      <button
+        class="px-4 py-2 text-sm font-medium border-b-2 transition-colors"
+        :class="activeTab === 'all'
+          ? 'border-indigo-400 text-indigo-400'
+          : 'border-transparent text-gray-400 hover:text-gray-200'"
+        @click="activeTab = 'all'"
+      >
+        All Applications
+      </button>
+    </div>
+
+    <!-- Blocked tab -->
+    <section v-if="activeTab === 'blocked'">
+      <div v-if="hasBlocked" class="space-y-4">
         <BlockedCard
           v-for="app in blocked"
           :key="app.id"
@@ -84,10 +111,11 @@ onMounted(() => {
           @resolved="onResolved"
         />
       </div>
+      <p v-else class="text-gray-500 text-sm">No blocked applications.</p>
     </section>
 
-    <!-- All applications section -->
-    <section>
+    <!-- All Applications tab -->
+    <section v-if="activeTab === 'all'">
       <div class="flex items-center justify-between mb-4">
         <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-widest">All Applications</h2>
         <select
@@ -150,5 +178,6 @@ onMounted(() => {
         </div>
       </div>
     </section>
+
   </div>
 </template>
