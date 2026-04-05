@@ -47,7 +47,7 @@ job_agent/
   email/             ← stub — Phase 5
   database/
     tracker.py       ← DatabaseTracker (SQLite wrapper)
-    migration.py     ← apply_migration(), apply_phase4_migration(), apply_settings_migration()
+    migration.py     ← apply_migration() → apply_phase4_migration() → apply_settings_migration() → apply_phase4e_migration()
   credentials/
     store.py         ← CredentialsStore (encrypted get/set/delete)
   config.py          ← AppConfig, load_config()
@@ -263,8 +263,11 @@ with DatabaseTracker(db_path) as db:
         locations=["Cape Town"],
         linkedin_url="https://linkedin.com/in/janedoe",
         resume_path="/home/jane/resume.pdf",
+        currently_employed=False,     # True (default) fills current_company on forms
     ))
 ```
+
+Set `currently_employed=False` when between jobs. The answer resolver will respond `"N/A"` to required "current company" fields and skip optional ones, preventing stale learned answers from filling in a previous employer.
 
 ### Answer resolution
 
@@ -290,6 +293,15 @@ pending → form_fetched → ready_to_submit → submitted
 ```
 
 Transitions are forward-only. `ApplicationRunner.run(job_id)` returns the final state string.
+
+### Submission audit log
+
+After a successful submit, the full answer set and tailored CV are persisted to the `applications` row:
+
+- `submitted_form_json` — every answer with `source` (`profile` | `learned_exact` | `learned_semantic` | `llm`) and `confidence`
+- `tailored_cv_json` — the structured dict passed to the renderer
+
+The dashboard Applications view exposes this via a click-through side panel. The tailored CV PDF is regenerated on demand at `GET /api/applications/{id}/cv.pdf`.
 
 ### LLM backend
 
@@ -324,7 +336,7 @@ cd dashboard/frontend && npm run dev
 | Overview | KPIs (discovered, applied, response rate, interviews), blocked alert |
 | Jobs | Filterable job table, score breakdown side panel, click-through to ATS |
 | Companies | Enriched company profiles (Glassdoor, layoff risk, Levels salary) |
-| Applications | Submission history + blocked queue with inline LLM suggestions |
+| Applications | Submission history + blocked queue; click any row to open audit trail (answers + source + confidence), cover letter, and tailored CV PDF link |
 | Profile | Candidate profile editor + portfolio CRUD |
 | Settings | Score weight sliders, application limits, candidate defaults |
 

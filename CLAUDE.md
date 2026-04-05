@@ -35,7 +35,7 @@ dependency in core infrastructure.
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Pending     | Normal   |
-| 4e    | Application Submission Audit Log     | Pending     | Normal   |
+| 4e    | Application Submission Audit Log     | Complete    | —        |
 | 4f    | Phone Number Format Normalisation    | Pending     | Normal   |
 | 5a    | Email Monitor — Gmail Infrastructure | Pending     | Normal   |
 | 5b    | Email Monitor — Classification + Linking | Pending | Normal   |
@@ -264,17 +264,38 @@ dashboard/
 At submit time, `ApplicationRunner` stores the full `FilledForm` as JSON in a new
 `submitted_form_json` column on the `applications` table. Each answer includes the
 resolution source (`profile` | `learned_exact` | `learned_semantic` | `llm`) and
-confidence so the dashboard can render a per-question audit trail.
+confidence so the dashboard can render a per-question audit trail. The tailored CV
+dict is also stored in `tailored_cv_json`.
 
-Schema addition:
+Schema additions:
 ```sql
 ALTER TABLE applications ADD COLUMN submitted_form_json TEXT;
+ALTER TABLE applications ADD COLUMN tailored_cv_json TEXT;
 ```
 
-Dashboard (Applications view — detail panel) renders this as a table:
-  Question | Answer | Source | Confidence
+Dashboard Applications view — clicking a row opens a side panel showing:
+- Answer audit table: Field | Value | Source (colour-coded) | Confidence
+- Cover letter text
+- "View Tailored CV PDF ↗" link — `GET /api/applications/{id}/cv.pdf` regenerates
+  the PDF on demand from `tailored_cv_json` + candidate `photo_path` via `render_pdf()`
 
 This feeds into Phase 7 advanced monitoring (answer quality trends, LLM usage rate).
+
+### currently_employed profile signal
+`CandidateProfile` carries a `currently_employed: bool = True` field. When `False`,
+`AnswerResolver` intercepts "current company" / "current employer" questions before
+the general L1 mapping loop and returns `"N/A"` (required) or skips (optional).
+This prevents stale `learned_answers` entries from overriding the unemployed state.
+The Profile view "Currently unemployed" checkbox toggles this field; it defaults to
+`True` so existing profiles without the key behave as before.
+
+### Resume extractor date fields
+`extract_structure()` in `job_agent/resume/extractor.py` prompts the LLM to split
+experience dates: `start` = start month/year only, `end` = end month/year only (or
+`null` for explicitly ongoing roles). The Jinja2 template renders
+`start – end` when `end` is present, or `start – Present` when `end` is `null`.
+If re-extraction is needed (e.g. after changing the model), trigger it via
+`PUT /api/profile` with `extract_resume: true`.
 
 ### Settings persistence (Phase 3b)
 `config.yaml` is loaded as defaults on first run and seeded into a `settings` table
