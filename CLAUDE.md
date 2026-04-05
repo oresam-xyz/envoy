@@ -44,6 +44,7 @@ dependency in core infrastructure.
 | 7c    | Monitoring — Answer Quality Analysis | Pending     | Normal   |
 | 7d    | Monitoring — Ghosting Analytics      | Pending     | Normal   |
 | 7e    | Monitoring — Interview + Offer Conversion | Pending | Normal   |
+| 7e.1  | Interview Priority Scoring           | Pending     | Low      |
 | 7f    | Monitoring — Profile Gap Analysis    | Pending     | Normal   |
 | 7f.1  | Gap — Salary Floor vs. Market        | Pending     | Low      |
 | 7f.2  | Gap — Title Mismatch                 | Pending     | Low      |
@@ -61,9 +62,18 @@ dependency in core infrastructure.
 | 10d   | Rejection Pattern Analysis           | Pending     | Low      |
 | 10e   | Company Blacklist / Whitelist        | Pending     | Low      |
 | 10f   | Application Pacing + Rate Limiting   | Pending     | Medium   |
+| 10g   | Cross-Source Duplicate Role Detection | Pending    | Low      |
+| 10h   | Offer Comparison Dashboard           | Pending     | Low      |
+| 10i   | Stale Listing Detection              | Pending     | Low      |
+| 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
 
 Always check this table before starting work. Do not implement ahead of the
 current phase without being explicitly asked.
+
+Every phase and subtask added to this table must have a corresponding short
+design note in the Key Design Decisions section. Notes must capture: what it
+does, how it works, key dependencies, and any important caveats. This ensures
+context from planning discussions is never lost.
 
 ---
 
@@ -380,6 +390,99 @@ enough to produce statistically meaningful signal (~500+ applications).
 **Safeguard:** system proposes changes, candidate approves before anything is
 committed. Never auto-applies prompt or weight changes — causality is too noisy
 to trust without human review.
+
+### Phase 10 — Miscellaneous Enhancements
+
+#### 7e.1 — Interview Priority Scoring
+When multiple applications reach `interview_scheduled`, ranks them by a
+composite priority score so the candidate knows which to pursue first.
+
+```
+interview_priority = (company_score * 0.4) + (role_score * 0.3) + (response_speed_score * 0.3)
+```
+
+`response_speed_score` decays with days from submission to first response:
+1 day → 1.0, 3 days → 0.8, 7 days → 0.5, 14+ days → 0.2.
+
+Email category also factors in: interview invite > assessment > follow-up
+(already available from Phase 5b classification).
+
+Surfaced as a sort order in the Applications view — no new UI beyond a visible
+priority score column and default sort. Depends on Phase 5b for response timing.
+
+#### 10a — Application Timing Optimisation
+Applications submitted within 24–48 hours of posting get higher response rates
+(role is open, recruiter is actively reviewing). At discovery time, record
+`posted_at` on the job. Submission queue should prioritise jobs posted recently.
+Phase 7 validates whether early submission actually improves response rate in
+your data before making this a hard scheduling rule.
+
+#### 10b — Cover Letter Generation
+Most ATS forms have an optional cover letter field that most applicants skip.
+LLM generates a tailored letter per application using company enrichment + job
+description + candidate profile — same inputs already available to the answer
+builder (Phase 4c). Stored in `submitted_form_json` alongside other answers.
+Can be toggled per-application or globally in settings.
+
+#### 10c — Referral Detection
+LLM scans job descriptions for referral signals: named contacts, referral
+programme mentions, hiring manager names surfaced in ATS form spec. Jobs with
+referral signals are held from auto-submission and flagged in the dashboard as
+"pursue referral first?" — dismiss to submit cold, or mark as referred before
+submission. LinkedIn 2nd-degree connection detection is a future extension but
+requires a LinkedIn adapter and is out of scope initially.
+
+#### 10d — Rejection Pattern Analysis
+Cross-tab rejection timing against application data. Immediate rejections
+(<24h) suggest automated ATS keyword screening — resume or answers aren't
+passing the filter. Delayed rejections (3–7 days) suggest human review.
+Different failure modes require different fixes. Requires Phase 5b email
+classification and Phase 4e `submitted_form_json` to correlate timing with
+answer content.
+
+#### 10e — Company Blacklist / Whitelist
+Explicit override lists that bypass scorer entirely. Blacklisted companies are
+never applied to regardless of score. Whitelisted companies are always applied
+to regardless of score. Stored in settings DB, editable in dashboard. Cleaner
+than trying to express strong preferences through scorer weight tuning.
+
+#### 10f — Application Pacing + Rate Limiting
+Two concerns: (1) submitting multiple applications to the same company in a
+short window looks bizarre to recruiters — cap at `max_applications_per_company`
+per rolling 7-day window (default: 2). (2) Job boards detect bulk submission
+behaviour — add small random delays between submissions (e.g. 30–120s) to
+avoid triggering bot detection. Both limits configurable in settings.
+
+#### 10g — Cross-Source Duplicate Role Detection
+The same role is often posted simultaneously on the company's own site,
+Greenhouse/Lever board, Indeed, and LinkedIn. Existing dedup operates within a
+single source. Cross-source dedup matches on (company_id + normalised_title +
+posted_at within a 7-day window). Only the canonical listing (prefer direct
+company board over aggregator) is submitted to. Prevents a recruiter receiving
+multiple applications from the same candidate, which would be a red flag.
+
+#### 10h — Offer Comparison Dashboard
+When two or more applications reach `offer_received` simultaneously, renders a
+side-by-side comparison panel: salary vs. floor, vs. Levels.fyi market rate,
+company score, role score, interview priority score, equity if extracted from
+offer email. Data is already available from enrichment + scoring + Phase 5b
+email classification — this is purely a dashboard view over existing fields.
+
+#### 10i — Stale Listing Detection
+Deprioritises listings likely posted for a role already filled. Single-user
+signals (no population data needed): posting age (configurable threshold,
+default 30 days), whether previous applications to this company for this role
+type went unanswered, layoff data suggesting a hiring freeze, Glassdoor review
+recency indicating low hiring activity. Stale listings are scored down rather
+than hard-filtered — they still apply if nothing fresher is available.
+
+#### 10j — Follow-up Automation
+If an application crosses `ghosting_threshold_days` with no response, the
+agent sends a single polite follow-up reply on the ATS auto-acknowledgment
+thread already in the job inbox (Phase 5a). No contact email required — the
+ack thread is the channel. One follow-up per application only, never repeated.
+Template is personalised with role title and company name. Follow-up is logged
+in `email_log` and the application marked `follow_up_sent`.
 
 ### Ghosting signal (Phase 2.2b.1)
 Ghosting is tracked at the **company** level so it applies to all future

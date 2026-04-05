@@ -743,6 +743,27 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    # ------------------------------------------------------------------
+    # Phase 4a.1: Structured resume
+    # ------------------------------------------------------------------
+
+    def load_resume_structured(self) -> dict | None:
+        """Return the stored structured resume as a dict, or None if not extracted."""
+        row = self._conn.execute(
+            "SELECT resume_structured_json FROM candidate_profile WHERE id = 1"
+        ).fetchone()
+        if row is None or not row["resume_structured_json"]:
+            return None
+        return json.loads(row["resume_structured_json"])
+
+    def save_resume_structured(self, data: dict) -> None:
+        """Persist the structured resume JSON. Profile row must already exist."""
+        self._conn.execute(
+            "UPDATE candidate_profile SET resume_structured_json = ?, updated_at = ? WHERE id = 1",
+            (json.dumps(data), _now()),
+        )
+        self._conn.commit()
+
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str
     ) -> None:

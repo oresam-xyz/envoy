@@ -53,7 +53,7 @@ def list_applications(
         f"""
         SELECT COUNT(*)
         FROM applications a
-        JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN jobs j ON a.job_id = j.id
         {where}
         """,
         params,
@@ -67,7 +67,7 @@ def list_applications(
                j.title AS job_title,
                COALESCE(c.name, j.company) AS company_name
         FROM applications a
-        JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN jobs j ON a.job_id = j.id
         LEFT JOIN companies c ON j.company_id = c.id
         {where}
         ORDER BY a.id DESC
@@ -113,7 +113,7 @@ def get_blocked(db: DatabaseTracker = Depends(get_db)):
                bq.suggested_answer,
                bq.status AS bq_status
         FROM applications a
-        JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN jobs j ON a.job_id = j.id
         LEFT JOIN companies c ON j.company_id = c.id
         JOIN blocked_questions bq ON bq.application_id = a.id
         WHERE a.state = 'needs_input' AND bq.status = 'pending'

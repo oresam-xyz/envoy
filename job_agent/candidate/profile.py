@@ -70,6 +70,7 @@ class CandidateProfile(BaseModel):
     github_url: str | None = None
     portfolio_url: str | None = None
     resume_path: str | None = None          # absolute or relative path to PDF
+    photo_path: str | None = None           # absolute path to headshot image (for PDF render)
     # Extracted resume text — populated at load time, never persisted to DB or API.
     resume_text: str | None = Field(default=None, exclude=True)
 

@@ -315,6 +315,15 @@ def apply_settings_migration(db_path: Path) -> None:
         except sqlite3.OperationalError:
             pass  # already dropped or never existed
 
+        # Phase 4a.1: resume_structured_json on candidate_profile
+        existing_profile_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(candidate_profile)")
+        }
+        if "resume_structured_json" not in existing_profile_cols:
+            conn.execute(
+                "ALTER TABLE candidate_profile ADD COLUMN resume_structured_json TEXT"
+            )
+
         conn.commit()
     finally:
         conn.close()

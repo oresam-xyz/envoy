@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import json
 import logging
+import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from job_agent.ats.resolver import AnswerResolver
@@ -112,34 +114,73 @@ class ApplicationRunner:
             )
             return "needs_input"
 
-        # 7. Build FilledForm → ready_to_submit
-        filled = FilledForm(
-            form_spec=form_spec,
-            answers=answers,
-            resume_path=self._candidate.resume_path or "",
-            cover_letter=None,
-        )
-        self._db.update_application_state(app_id, "ready_to_submit")
-
-        # 8. Submit
-        logger.info("Submitting application %s for job_id=%s", app_id, job_id)
-        result = adapter.submit(job, filled)
-
-        if result.success:
-            self._db.update_application_state(
-                app_id,
-                "submitted",
-                external_id=result.external_id,
-                adapter=result.adapter,
+        # 7. Tailor resume (best-effort — falls back to original on any failure)
+        tailored_resume_path = self._candidate.resume_path or ""
+        _temp_pdf_path: Path | None = None
+        try:
+            if self._llm and self._candidate.resume_path:
+                structured = self._db.load_resume_structured()
+                if structured:
+                    from job_agent.resume.tailor import select_projects, tailor
+                    from job_agent.resume.renderer import render_pdf
+                    items = [dict(r) for r in self._db.get_portfolio_items()]
+                    projects = select_projects(items, job, self._llm)
+                    tailored = tailor(structured, job, None, projects, self._llm)
+                    # Always use the profile email so recruiters reach the tracked inbox
+                    tailored["email"] = self._candidate.email
+                    pdf_bytes = render_pdf(
+                        tailored,
+                        photo_path=self._candidate.photo_path,
+                    )
+                    tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+                    tmp.write(pdf_bytes)
+                    tmp.close()
+                    _temp_pdf_path = Path(tmp.name)
+                    tailored_resume_path = str(_temp_pdf_path)
+                    logger.info(
+                        "Tailored resume written to %s for job_id=%s",
+                        _temp_pdf_path,
+                        job_id,
+                    )
+        except Exception:
+            logger.warning(
+                "Resume tailoring failed for job_id=%s, using original",
+                job_id,
+                exc_info=True,
             )
-            logger.info(
-                "Application %s submitted (external_id=%s)", app_id, result.external_id
-            )
-            return "submitted"
 
-        raise RuntimeError(
-            f"Adapter {result.adapter} returned success=False: {result.notes}"
-        )
+        # 8. Build FilledForm → ready_to_submit
+        try:
+            filled = FilledForm(
+                form_spec=form_spec,
+                answers=answers,
+                resume_path=tailored_resume_path,
+                cover_letter=None,
+            )
+            self._db.update_application_state(app_id, "ready_to_submit")
+
+            # 9. Submit
+            logger.info("Submitting application %s for job_id=%s", app_id, job_id)
+            result = adapter.submit(job, filled)
+
+            if result.success:
+                self._db.update_application_state(
+                    app_id,
+                    "submitted",
+                    external_id=result.external_id,
+                    adapter=result.adapter,
+                )
+                logger.info(
+                    "Application %s submitted (external_id=%s)", app_id, result.external_id
+                )
+                return "submitted"
+
+            raise RuntimeError(
+                f"Adapter {result.adapter} returned success=False: {result.notes}"
+            )
+        finally:
+            if _temp_pdf_path is not None:
+                _temp_pdf_path.unlink(missing_ok=True)
 
     def _find_adapter(self, apply_url: str) -> "ATSAdapter | None":
         return next((a for a in self._adapters if a.detect(apply_url)), None)

@@ -16,7 +16,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from job_agent.candidate.profile import CandidateProfile, load_profile, save_profile
+from job_agent.candidate.profile import (
+    CandidateProfile,
+    extract_resume_text,
+    load_profile,
+    save_profile,
+)
 from job_agent.database.tracker import DatabaseTracker
 from job_agent.integrations.gitlab import GitLabClient, extract_gitlab_namespace
 from ..deps import get_db
@@ -119,6 +124,51 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
     if imported:
         result["_gitlab_imported"] = imported
     return result
+
+
+# ------------------------------------------------------------------
+# POST /api/profile/resume/extract
+# ------------------------------------------------------------------
+
+@router.post("/resume/extract")
+def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
+    """Extract structured JSON from the candidate's resume PDF via LLM.
+
+    Reads resume_text (PDF extraction), calls extract_structure(), saves the
+    result to resume_structured_json, and returns a preview.
+
+    Idempotent — re-running overwrites the stored structure.
+
+    Responses:
+        200: {"ok": true, "preview": {…structured dict…}}
+        404: profile not found
+        422: no resume_path set, or could not extract text from PDF
+        500: LLM parse failed
+    """
+    profile = load_profile(db)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="No candidate profile found")
+
+    if not profile.resume_path:
+        raise HTTPException(status_code=422, detail="No resume_path set on profile")
+
+    resume_text = extract_resume_text(profile.resume_path)
+    if not resume_text:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Could not extract text from resume at {profile.resume_path!r}",
+        )
+
+    try:
+        from job_agent.llm.client import LLMClient
+        from job_agent.resume.extractor import extract_structure
+        with LLMClient() as llm:
+            structured = extract_structure(resume_text, llm)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"LLM parse failed: {exc}")
+
+    db.save_resume_structured(structured)
+    return {"ok": True, "preview": structured}
 
 
 # ------------------------------------------------------------------
