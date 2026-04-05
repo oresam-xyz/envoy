@@ -57,12 +57,16 @@ def extract_structure(resume_text: str, llm: "LLMClient") -> dict:
     prompt = f"""Extract structured data from the following resume text.
 
 Rules:
-- Copy text verbatim — preserve the candidate's exact phrasing for dates, job titles, and bullet points.
+- Copy text verbatim — preserve the candidate's exact phrasing for job titles and bullet points.
 - Do NOT invent information that is not present in the text.
 - Split bullet points into individual strings in the bullets array.
 - If no summary paragraph exists, synthesise a single professional sentence summarising
   the candidate's role and primary skills based only on what is present.
-- phone, location, portfolio_url, end (for current roles), and context are nullable.
+- phone, location, portfolio_url, and context are nullable.
+- For experience dates: "start" must be ONLY the start month/year (e.g. "March 2023").
+  "end" must be ONLY the end month/year (e.g. "July 2025"), or null if the role is
+  explicitly stated as current/ongoing (e.g. "present", "current", "–"). Never put the
+  full date range into the "start" field.
 - Return ONLY the JSON object.
 
 Resume text:

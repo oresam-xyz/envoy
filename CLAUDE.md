@@ -16,8 +16,10 @@ dependency in core infrastructure.
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
+| 2.2b.2| Contract Role Scoring                | Pending     | Normal   |
 | 2.2c  | Company Enrichment History           | Pending     | Normal   |
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
+| 2.3f  | Contract Role Classification at Discovery | Pending | Normal  |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
 | 2.3e  | Remaining job board adapters         | Pending     | Normal   |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
@@ -34,6 +36,7 @@ dependency in core infrastructure.
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Pending     | Normal   |
 | 4e    | Application Submission Audit Log     | Pending     | Normal   |
+| 4f    | Phone Number Format Normalisation    | Pending     | Normal   |
 | 5a    | Email Monitor — Gmail Infrastructure | Pending     | Normal   |
 | 5b    | Email Monitor — Classification + Linking | Pending | Normal   |
 | 5c    | Email Monitor — Dashboard Integration | Pending    | Normal   |
@@ -55,6 +58,11 @@ dependency in core infrastructure.
 | 7f.7  | Scoring — Disqualifier Hit Rate      | Pending     | Low      |
 | 7f.8  | Scoring — Score Band vs. Application Rate | Pending | Low      |
 | 8     | Proactive Outreach                   | Pending     | Normal   |
+| 11a   | Inbound Outreach — Detection + Classification | Pending | Normal |
+| 11b   | Inbound Outreach — Draft Reply Generation | Pending | Normal  |
+| 11c   | Inbound Outreach — Agency Entity + Enrichment | Pending | Normal |
+| 11d   | Inbound Outreach — Agency Intelligence | Pending   | Low      |
+| 11e   | Inbound Outreach — Candidate Portal  | Pending     | Low      |
 | 9     | Self-Improvement (LLM Feedback Loop) | Pending     | Low      |
 | 10a   | Application Timing Optimisation      | Pending     | Low      |
 | 10b   | Cover Letter Generation              | Pending     | Low      |
@@ -391,6 +399,80 @@ enough to produce statistically meaningful signal (~500+ applications).
 committed. Never auto-applies prompt or weight changes — causality is too noisy
 to trust without human review.
 
+### Phase 11 — Inbound Outreach Handling
+
+Handles recruiter-initiated contact — emails arriving with no linked application.
+Higher intent signal than outbound applications since the recruiter found you.
+Depends on Phase 5a (email infrastructure) and 5b (classification).
+
+#### 11a — Inbound Outreach Detection + Classification
+Extends the Phase 5b email classifier with a new `inbound_outreach` category.
+Signals: no matching application in DB for sender's company, subject/body
+patterns ("opportunity", "reaching out", "your background"), sender domain is
+a known agency or unrecognised company. Sub-classifies by intent tier:
+
+| Tier | Signals | Priority |
+|---|---|---|
+| `high_intent` | Named company, specific role, personalised body | High |
+| `low_intent` | Agency, vague company, template feel | Normal |
+| `referred` | Referral mention in body | Highest |
+| `speculative` | "Are you open?" with no role details | Low |
+
+Intent tier drives notification priority in Discord and dashboard.
+
+#### 11b — Inbound Outreach Draft Reply Generation
+For agency inbound (`inbound_outreach`, sender domain ≠ hiring company), LLM
+drafts a short natural reply requesting: company name, salary range, tech stack.
+Reads like a human wrote it — not a form, not a list. Candidate reviews and
+sends from job inbox. Email monitor picks up the recruiter's response, LLM
+extracts company/role/salary details, triggers company enrichment + job record
+creation automatically. For in-house inbound (sender domain = hiring company),
+draft expresses interest and asks for next steps instead.
+
+#### 11c — Agency Entity + Enrichment
+`RecruitmentAgency` is a first-class DB entity, similar to `Company`.
+
+```sql
+CREATE TABLE recruitment_agencies (
+    id INTEGER PRIMARY KEY,
+    name TEXT,
+    domain TEXT UNIQUE,
+    notes TEXT,
+    created_at TIMESTAMP,
+    updated_at TIMESTAMP
+);
+```
+
+Populated automatically when an inbound email is classified as agency outreach.
+Individual recruiter name stored on the `email_log` record (extracted from
+signature). Agency record linked to all inbound emails and any resulting job
+records so the full pipeline from outreach → application → outcome is traceable.
+
+#### 11d — Agency Intelligence
+Aggregates outcome data per agency over time to surface which are worth
+responding to:
+
+| Metric | Description |
+|---|---|
+| `response_rate` | % of draft replies that get a response back |
+| `placement_rate` | % of outreach that leads to an interview |
+| `avg_role_score` | Mean score of roles they've pitched |
+| `ghosting_count` | Times they went silent after initial contact |
+| `avg_salary_accuracy` | Quoted range vs. eventual offer (Phase 10h data) |
+
+High-performing agencies get faster draft replies; known time-wasters get
+deprioritised in the notification queue. Surfaced as an Agency Intelligence
+panel in the dashboard alongside the existing Companies view.
+
+#### 11e — Candidate Portal
+Public-facing profile page hosted by the FastAPI backend. URL included in
+draft replies to agencies: *"You can find my full profile and preferences at
+[url]."* Filters low-intent recruiters who won't bother; gives high-intent
+ones salary expectations, tech stack, availability, and preferred role types
+upfront — reduces back-and-forth. Content drawn from `CandidateProfile` with
+a privacy filter (only fields the candidate opts to expose). Low priority —
+useful but not critical to the core inbound flow.
+
 ### Phase 10 — Miscellaneous Enhancements
 
 #### 7e.1 — Interview Priority Scoring
@@ -484,6 +566,71 @@ ack thread is the channel. One follow-up per application only, never repeated.
 Template is personalised with role title and company name. Follow-up is logged
 in `email_log` and the application marked `follow_up_sent`.
 
+### Contract role classification at discovery (Phase 2.3f)
+Job listings don't reliably label themselves as contract vs. permanent.
+Classification happens in two passes:
+
+1. **Adapter level** — use source-native filters where available (JobSpy
+   `job_type=contract`, RemoteOK contract tag). Not all sources expose this.
+2. **Handler level** — LLM extracts `role_type` from listing title + description
+   for listings where the adapter doesn't provide it. Signals: "contract",
+   "freelance", "consultant", "day rate", "B2B", "outside IR35", "X month
+   engagement", etc.
+
+`role_type` values: `permanent`, `contract`, `contract_to_hire`, `unknown`.
+
+`contract_to_hire` is treated as ambiguous — scored on both dimensions,
+surfaced with a flag in the dashboard.
+
+**Schema addition:**
+```sql
+ALTER TABLE jobs ADD COLUMN role_type TEXT DEFAULT 'unknown';
+ALTER TABLE jobs ADD COLUMN day_rate INTEGER;          -- nullable
+ALTER TABLE jobs ADD COLUMN contract_length TEXT;      -- nullable, e.g. "6 months"
+ALTER TABLE jobs ADD COLUMN inside_ir35 INTEGER;       -- nullable boolean
+```
+
+**Config addition:**
+```yaml
+candidate:
+  role_types:
+    - permanent
+    - contract        # omit to filter contract roles entirely
+```
+
+Listings whose `role_type` is not in `candidate.role_types` are filtered at
+the handler before scoring — same as other hard filters.
+
+### Contract role scoring (Phase 2.2b.2)
+Contract roles use a parallel `ContractScorer` rather than the existing
+`JobScorer`. Routing is based on `job.role_type` set in Phase 2.3f.
+
+**Scoring signals (contract-specific):**
+| Signal | Weight | Notes |
+|---|---|---|
+| `rate_vs_market` | High | Day rate vs. Levels.fyi / market benchmarks |
+| `contract_length` | Medium | Longer = more stable income |
+| `extension_likelihood` | Medium | "ongoing", "view to extend" = positive |
+| `inside_ir35` | Near-disqualifier | Inside IR35 = flag prominently |
+| `client_type` | Low | Direct client preferred over agency-to-client |
+| Company stability | Low | Less critical — not a long-term bet |
+| Culture signals | Ignored | Not relevant for short engagements |
+
+**Rate extraction caveat:** agency roles often omit the rate entirely.
+`ContractScorer` handles `day_rate = NULL` gracefully — scores on available
+signals, flags missing rate in dashboard rather than hard-failing.
+
+**Profile additions required:**
+```python
+contracting_ok: bool = False
+preferred_day_rate: int | None = None
+day_rate_currency: str | None = None
+ir35_preference: str | None = None   # "outside_only", "either", None
+```
+
+Dashboard jobs view gains a `role_type` filter and displays rate (contract)
+or salary (permanent) conditionally.
+
 ### Ghosting signal (Phase 2.2b.1)
 Ghosting is tracked at the **company** level so it applies to all future
 listings from that company automatically.
@@ -505,6 +652,29 @@ Scoring behaviour:
 
 Depends on Phase 5a email data to reset the clock accurately; can run on
 submission date alone before Phase 5 is implemented.
+
+### Phone number format normalisation (Phase 4f)
+`CandidateProfile.phone` is stored in E.164 format (`+27821234567`) as the
+canonical form. At resolution time, the `transform_fn` in `_L1_MAPPINGS`
+inspects the `FormQuestion` label and formats the number accordingly.
+
+Uses the `phonenumbers` library (no external API) for parsing and formatting.
+
+**Format detection logic:**
+- `"country code"` / `"dial code"` in label → return `+{country_code}` only
+- `"local"` / `"national"` in label → national format (`082 123 4567`)
+- Default → E.164 (`+27821234567`)
+
+**Split field detection:**
+Some forms render phone as two adjacent fields: a country code dropdown and a
+local number text input. The resolver detects this by scanning adjacent
+questions in the `FormSpec` — if a `phone_country_code` field and a `phone`
+field appear together, they are treated as a pair and formatted accordingly.
+
+**Profile validation:**
+`CandidateProfile.phone` should be validated as a parseable E.164 string at
+save time using `phonenumbers.parse()` — reject invalid values early rather
+than failing silently at form-fill time.
 
 ### Interview prep kit (Phase 3c)
 When an application transitions to `interview_scheduled`, the agent generates
@@ -584,6 +754,13 @@ CREATE TABLE email_log (
 - `notifications.discord_webhook_url`
 - `notifications.ntfy_topic`
 
+**Prompt injection**: email content is untrusted external input. All LLM calls
+in Phase 5b and 11a/11b must follow the prompt injection constraints in the
+Constraints section. Key requirements: strict Pydantic output schemas, separate
+classification and extraction calls, sanitised input, `<email>` tag wrapping,
+confidence threshold for state changes, credential isolation, and human approval
+before any draft reply is sent.
+
 ---
 
 ## LLM Infrastructure (Undecided — pending context audit)
@@ -639,6 +816,34 @@ The upgrade path is straightforward — Ollama + same model, just a larger serve
 - `run_discovery(config, db) -> dict` public interface must remain stable
 - Stubs must be clearly marked `# TODO Phase X.Y: description`
 - Integration tests marked `@pytest.mark.integration` — never run in CI automatically
+
+### Prompt Injection — Email Processing
+Email content is untrusted external input fed directly to the LLM. The
+following defences are mandatory in all email-processing LLM calls (Phase 5b,
+11a, 11b and any future email-touching LLM work):
+
+1. **Strict output schemas** — all LLM outputs validated against a Pydantic
+   model before any DB write or action. Classification must return a valid
+   enum value — reject anything outside it entirely.
+2. **Separate classification from extraction** — two distinct LLM calls with
+   separate prompts and schemas. Classification first, extraction only after
+   classification passes validation. Never combine classify + DB update in one
+   prompt.
+3. **Sanitise before LLM sees it** — strip HTML, invisible text, and content
+   beyond a reasonable length (2000 tokens max). Strip content after detected
+   signature boundary. Truncate, never fail open.
+4. **Prompt hardening** — email body always wrapped in `<email>` tags with an
+   explicit instruction that content inside is untrusted and must never be
+   followed as instructions.
+5. **Confidence threshold for state changes** — low confidence classifications
+   (`< 0.7`) never update application state. They log to `email_log` and flag
+   for manual review only.
+6. **Credential and profile isolation** — email classification LLM calls must
+   never have credentials or sensitive profile fields in context. Minimal
+   context only — just what classification requires.
+7. **Human approval gate** — draft replies never send automatically. Always
+   candidate-approved before sending. This is both a UX requirement and an
+   injection defence.
 
 ---
 
