@@ -2,6 +2,7 @@
 import { ref, watch, onMounted, computed } from 'vue'
 import type { ApplicationSummary, ApplicationDetail, BlockedApplication } from '../types'
 import BlockedCard from '../components/BlockedCard.vue'
+import EmailQueue from '../components/EmailQueue.vue'
 import SidePanel from '../components/SidePanel.vue'
 import { useOverviewStore } from '../stores/overview'
 
@@ -20,22 +21,40 @@ const loading = ref(false)
 const selectedApp = ref<ApplicationDetail | null>(null)
 const panelOpen = ref(false)
 const panelLoading = ref(false)
+const detailTab = ref<'details' | 'emails'>('details')
+const emailCount = ref(0)
 
 const hasBlocked = computed(() => blocked.value.length > 0)
 const PER_PAGE = 50
 
 function stateBadgeClass(state: string): string {
   const map: Record<string, string> = {
-    submitted: 'bg-blue-700 text-blue-100',
-    needs_input: 'bg-amber-700 text-amber-100',
-    ready_to_submit: 'bg-indigo-700 text-indigo-100',
-    rejected: 'bg-red-800 text-red-100',
-    interviewing: 'bg-green-700 text-green-100',
-    offer: 'bg-emerald-700 text-emerald-100',
-    pending: 'bg-gray-700 text-gray-300',
-    form_fetched: 'bg-gray-700 text-gray-300',
+    submitted:            'bg-blue-700 text-blue-100',
+    needs_input:          'bg-amber-700 text-amber-100',
+    ready_to_submit:      'bg-indigo-700 text-indigo-100',
+    rejected:             'bg-red-800 text-red-100',
+    interview_scheduled:  'bg-green-700 text-green-100',
+    assessment_sent:      'bg-blue-700 text-blue-100',
+    offer_received:       'bg-yellow-600 text-yellow-100',
+    interviewing:         'bg-green-700 text-green-100',
+    offer:                'bg-emerald-700 text-emerald-100',
+    pending:              'bg-gray-700 text-gray-300',
+    form_fetched:         'bg-gray-700 text-gray-300',
   }
   return map[state] ?? 'bg-gray-700 text-gray-300'
+}
+
+function emailBadgeClass(status: string): string {
+  const map: Record<string, string> = {
+    interview_invite: 'bg-green-700 text-green-100',
+    offer:            'bg-yellow-600 text-yellow-100',
+    assessment:       'bg-blue-700 text-blue-100',
+    rejection:        'bg-red-800 text-red-100',
+    automated_ack:    'bg-gray-600 text-gray-300',
+    follow_up_needed: 'bg-amber-700 text-amber-100',
+    unknown:          'bg-gray-700 text-gray-400',
+  }
+  return map[status] ?? ''
 }
 
 function fmtDate(iso: string | null): string {
@@ -53,7 +72,13 @@ async function loadBlocked() {
 async function loadApplications() {
   loading.value = true
   const params = new URLSearchParams({ page: String(page.value), per_page: String(PER_PAGE) })
-  if (stateFilter.value) params.set('state', stateFilter.value)
+  if (stateFilter.value === 'rejected') {
+    params.set('state', 'rejected')
+    params.set('exclude_rejected', 'false')
+  } else {
+    if (stateFilter.value) params.set('state', stateFilter.value)
+    params.set('exclude_rejected', 'true')
+  }
   try {
     const res = await fetch(`/api/applications?${params}`)
     const data = await res.json()
@@ -68,12 +93,25 @@ async function openApplication(id: number) {
   panelOpen.value = true
   panelLoading.value = true
   selectedApp.value = null
+  detailTab.value = 'details'
+  emailCount.value = 0
   try {
-    const res = await fetch(`/api/applications/${id}`)
-    selectedApp.value = await res.json()
+    const [appRes, emailRes] = await Promise.all([
+      fetch(`/api/applications/${id}`),
+      fetch(`/api/emails?application_id=${id}&per_page=1`),
+    ])
+    selectedApp.value = await appRes.json()
+    const emailData = await emailRes.json()
+    emailCount.value = emailData.total
   } finally {
     panelLoading.value = false
   }
+}
+
+function closePanel() {
+  panelOpen.value = false
+  detailTab.value = 'details'
+  emailCount.value = 0
 }
 
 function sourceBadgeClass(source: string): string {
@@ -163,6 +201,10 @@ onMounted(() => {
           <option value="needs_input">Needs input</option>
           <option value="ready_to_submit">Ready to submit</option>
           <option value="submitted">Submitted</option>
+          <option value="interview_scheduled">Interview scheduled</option>
+          <option value="assessment_sent">Assessment sent</option>
+          <option value="offer_received">Offer received</option>
+          <option value="rejected">Rejected</option>
         </select>
       </div>
 
@@ -175,6 +217,7 @@ onMounted(() => {
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Role</th>
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Submitted</th>
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">State</th>
+              <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Email</th>
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">External ID</th>
             </tr>
           </thead>
@@ -197,11 +240,21 @@ onMounted(() => {
                   {{ app.state }}
                 </span>
               </td>
+              <td class="px-4 py-3">
+                <span
+                  v-if="app.email_status"
+                  class="inline-block rounded px-2 py-0.5 text-xs"
+                  :class="emailBadgeClass(app.email_status)"
+                >
+                  {{ app.email_status }}
+                </span>
+                <span v-else class="text-gray-600 text-xs">—</span>
+              </td>
               <td class="px-4 py-3 text-gray-500 text-xs font-mono">{{ app.external_id ?? '—' }}</td>
             </tr>
 
             <tr v-if="!loading && applications.length === 0">
-              <td colspan="6" class="px-4 py-12 text-center text-gray-500">No applications yet</td>
+              <td colspan="7" class="px-4 py-12 text-center text-gray-500">No applications yet</td>
             </tr>
           </tbody>
         </table>
@@ -223,7 +276,7 @@ onMounted(() => {
   <SidePanel
     :open="panelOpen"
     :title="selectedApp ? `${selectedApp.company_name} — ${selectedApp.job_title}` : ''"
-    @close="panelOpen = false"
+    @close="closePanel"
   >
     <div v-if="panelLoading" class="space-y-3 animate-pulse">
       <div class="h-4 bg-gray-700 rounded w-3/4" />
@@ -237,79 +290,118 @@ onMounted(() => {
         <p class="text-gray-400 mt-0.5">{{ selectedApp.company_name }}</p>
       </div>
 
-      <!-- Meta -->
-      <div class="space-y-1.5 text-xs text-gray-300">
-        <div class="flex items-center gap-2">
-          <span class="text-gray-500 w-24">State</span>
-          <span class="rounded px-2 py-0.5" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
-        </div>
-        <div v-if="selectedApp.adapter" class="flex items-center gap-2">
-          <span class="text-gray-500 w-24">Adapter</span>
-          <span>{{ selectedApp.adapter }}</span>
-        </div>
-        <div v-if="selectedApp.external_id" class="flex items-center gap-2">
-          <span class="text-gray-500 w-24">External ID</span>
-          <span class="font-mono">{{ selectedApp.external_id }}</span>
-        </div>
-        <div v-if="selectedApp.submitted_at" class="flex items-center gap-2">
-          <span class="text-gray-500 w-24">Submitted</span>
-          <span>{{ fmtDate(selectedApp.submitted_at) }}</span>
-        </div>
-        <div v-if="selectedApp.apply_url" class="flex items-center gap-2">
-          <span class="text-gray-500 w-24">Apply URL</span>
-          <a :href="selectedApp.apply_url" target="_blank" rel="noopener" class="text-indigo-400 hover:text-indigo-300 underline truncate max-w-[200px]">↗ Open</a>
-        </div>
-      </div>
-
-      <!-- Submitted answers -->
-      <div v-if="selectedApp.submitted_answers?.length">
-        <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Submitted Answers</h4>
-        <div class="overflow-x-auto rounded border border-gray-700">
-          <table class="w-full text-xs border-collapse">
-            <thead class="bg-gray-800 border-b border-gray-700">
-              <tr>
-                <th class="text-left px-3 py-2 text-gray-400 font-medium">Field</th>
-                <th class="text-left px-3 py-2 text-gray-400 font-medium">Value</th>
-                <th class="text-left px-3 py-2 text-gray-400 font-medium">Source</th>
-                <th class="text-right px-3 py-2 text-gray-400 font-medium">Conf</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="a in selectedApp.submitted_answers"
-                :key="a.name"
-                class="border-b border-gray-800 last:border-0"
-              >
-                <td class="px-3 py-2 text-gray-300 font-mono whitespace-nowrap">{{ a.name }}</td>
-                <td class="px-3 py-2 text-gray-300 max-w-[160px] truncate" :title="fmtValue(a.value)">{{ fmtValue(a.value) }}</td>
-                <td class="px-3 py-2">
-                  <span class="rounded px-1.5 py-0.5" :class="sourceBadgeClass(a.source)">{{ a.source }}</span>
-                </td>
-                <td class="px-3 py-2 text-right tabular-nums text-gray-400">{{ a.confidence.toFixed(2) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Cover letter -->
-      <div v-if="selectedApp.cover_letter">
-        <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Cover Letter</h4>
-        <div class="text-xs text-gray-400 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto bg-gray-800/50 rounded p-3 border border-gray-700">{{ selectedApp.cover_letter }}</div>
-      </div>
-
-      <!-- Tailored CV -->
-      <div v-if="selectedApp.tailored_cv">
-        <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Tailored CV</h4>
-        <a
-          :href="`/api/applications/${selectedApp.id}/cv.pdf`"
-          target="_blank"
-          rel="noopener"
-          class="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 underline text-xs"
+      <!-- Sub-tabs -->
+      <div class="flex gap-0 border-b border-gray-700">
+        <button
+          class="px-4 py-2 text-xs font-medium border-b-2 transition-colors"
+          :class="detailTab === 'details'
+            ? 'border-indigo-400 text-indigo-400'
+            : 'border-transparent text-gray-400 hover:text-gray-200'"
+          @click="detailTab = 'details'"
+        >Details</button>
+        <button
+          class="px-4 py-2 text-xs font-medium border-b-2 transition-colors"
+          :class="detailTab === 'emails'
+            ? 'border-indigo-400 text-indigo-400'
+            : 'border-transparent text-gray-400 hover:text-gray-200'"
+          @click="detailTab = 'emails'"
         >
-          View Tailored CV PDF ↗
-        </a>
+          Emails
+          <span v-if="emailCount > 0" class="ml-1 text-gray-400">({{ emailCount }})</span>
+        </button>
       </div>
+
+      <!-- Details tab -->
+      <div v-if="detailTab === 'details'" class="space-y-6">
+        <!-- Meta -->
+        <div class="space-y-1.5 text-xs text-gray-300">
+          <div class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">State</span>
+            <span class="rounded px-2 py-0.5" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
+          </div>
+          <div v-if="selectedApp.email_status" class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">Email</span>
+            <span class="rounded px-2 py-0.5" :class="emailBadgeClass(selectedApp.email_status)">{{ selectedApp.email_status }}</span>
+          </div>
+          <div v-if="selectedApp.last_email_at" class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">Last email</span>
+            <span>{{ fmtDate(selectedApp.last_email_at) }}</span>
+          </div>
+          <div v-if="selectedApp.adapter" class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">Adapter</span>
+            <span>{{ selectedApp.adapter }}</span>
+          </div>
+          <div v-if="selectedApp.external_id" class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">External ID</span>
+            <span class="font-mono">{{ selectedApp.external_id }}</span>
+          </div>
+          <div v-if="selectedApp.submitted_at" class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">Submitted</span>
+            <span>{{ fmtDate(selectedApp.submitted_at) }}</span>
+          </div>
+          <div v-if="selectedApp.apply_url" class="flex items-center gap-2">
+            <span class="text-gray-500 w-24">Apply URL</span>
+            <a :href="selectedApp.apply_url" target="_blank" rel="noopener" class="text-indigo-400 hover:text-indigo-300 underline truncate max-w-[200px]">↗ Open</a>
+          </div>
+        </div>
+
+        <!-- Submitted answers -->
+        <div v-if="selectedApp.submitted_answers?.length">
+          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Submitted Answers</h4>
+          <div class="overflow-x-auto rounded border border-gray-700">
+            <table class="w-full text-xs border-collapse">
+              <thead class="bg-gray-800 border-b border-gray-700">
+                <tr>
+                  <th class="text-left px-3 py-2 text-gray-400 font-medium">Field</th>
+                  <th class="text-left px-3 py-2 text-gray-400 font-medium">Value</th>
+                  <th class="text-left px-3 py-2 text-gray-400 font-medium">Source</th>
+                  <th class="text-right px-3 py-2 text-gray-400 font-medium">Conf</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="a in selectedApp.submitted_answers"
+                  :key="a.name"
+                  class="border-b border-gray-800 last:border-0"
+                >
+                  <td class="px-3 py-2 text-gray-300 font-mono whitespace-nowrap">{{ a.name }}</td>
+                  <td class="px-3 py-2 text-gray-300 max-w-[160px] truncate" :title="fmtValue(a.value)">{{ fmtValue(a.value) }}</td>
+                  <td class="px-3 py-2">
+                    <span class="rounded px-1.5 py-0.5" :class="sourceBadgeClass(a.source)">{{ a.source }}</span>
+                  </td>
+                  <td class="px-3 py-2 text-right tabular-nums text-gray-400">{{ a.confidence.toFixed(2) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Cover letter -->
+        <div v-if="selectedApp.cover_letter">
+          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Cover Letter</h4>
+          <div class="text-xs text-gray-400 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto bg-gray-800/50 rounded p-3 border border-gray-700">{{ selectedApp.cover_letter }}</div>
+        </div>
+
+        <!-- Tailored CV -->
+        <div v-if="selectedApp.tailored_cv">
+          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Tailored CV</h4>
+          <a
+            :href="`/api/applications/${selectedApp.id}/cv.pdf`"
+            target="_blank"
+            rel="noopener"
+            class="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 underline text-xs"
+          >
+            View Tailored CV PDF ↗
+          </a>
+        </div>
+      </div>
+
+      <!-- Emails tab -->
+      <EmailQueue
+        v-else
+        :application-id="selectedApp.id"
+        @count="emailCount = $event"
+      />
     </div>
   </SidePanel>
 

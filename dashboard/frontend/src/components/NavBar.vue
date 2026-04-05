@@ -6,6 +6,8 @@ import { useOverviewStore } from '../stores/overview'
 const store = useOverviewStore()
 const route = useRoute()
 const blockedCount = computed(() => store.blockedCount)
+const needsAttention = computed(() => store.data?.needs_attention ?? 0)
+const navBadge = computed(() => blockedCount.value + needsAttention.value)
 
 onMounted(() => store.startPolling())
 onUnmounted(() => store.stopPolling())
@@ -37,10 +39,10 @@ function isActive(path: string) {
       >
         {{ link.label }}
         <span
-          v-if="link.label === 'Applications' && blockedCount > 0"
+          v-if="link.label === 'Applications' && navBadge > 0"
           class="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white"
         >
-          {{ blockedCount > 9 ? '9+' : blockedCount }}
+          {{ navBadge > 9 ? '9+' : navBadge }}
         </span>
       </RouterLink>
     </div>

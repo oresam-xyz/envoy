@@ -1,11 +1,9 @@
 """
-Email monitor — Phase 5a/5b: Gmail infrastructure + email classification.
+Email monitor — Phase 5a/5b/5c: Gmail infrastructure + email classification + notifications.
 
 Polls the candidate's Gmail inbox for employer responses, links them to
 application records via the +app{id} addressing scheme, classifies them,
-and persists them to email_log.
-
-Phase 5c stubs (notifications) are present but raise NotImplementedError.
+persists them to email_log, and fires Discord notifications for notable emails.
 """
 
 from __future__ import annotations
@@ -20,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from job_agent.email.classifier import EmailClassifier
 from job_agent.email.gmail_client import GmailClient, GmailClientError
+from job_agent.email.notifier import DiscordNotifier
 
 if TYPE_CHECKING:
     from job_agent.credentials.store import CredentialsStore
@@ -131,6 +130,7 @@ class EmailMonitor:
         self._db = db
         self._candidate_email = candidate_email
         self._classifier = EmailClassifier(llm_client)
+        self._notifier = DiscordNotifier(credentials_store.get("discord_webhook_url"))
 
     # ------------------------------------------------------------------
     # Public API
@@ -196,9 +196,14 @@ class EmailMonitor:
         """Classify an email dict. Returns (category, confidence). Never raises."""
         return self._classifier.classify(email)
 
-    def notify(self, email: dict, category: str) -> None:
-        # TODO Phase 5c: Discord webhook, browser push, dashboard alert queue
-        raise NotImplementedError("EmailMonitor.notify() — Phase 5c")
+    def notify(self, email: dict, category: str, job_title: str = "", company: str = "") -> None:
+        """Fire a Discord notification for the given email category. Never raises."""
+        self._notifier.notify(
+            category=category,
+            subject=email.get("subject", ""),
+            job_title=job_title,
+            company=company,
+        )
 
     # ------------------------------------------------------------------
     # Internal
@@ -249,6 +254,12 @@ class EmailMonitor:
                     },
                 )
 
+        # Notify regardless of linkage — fires for interview_invite, offer, etc.
+        # Linked emails get job context; unlinked get empty strings.
+        if confidence >= 0.7:
+            title, company = (self._get_job_info(app_id) if app_id is not None else ("", ""))
+            self._notifier.notify(category, parsed["subject"], title, company)
+
         return {**parsed, "application_id": app_id}
 
     # Category → application state mapping
@@ -280,6 +291,22 @@ class EmailMonitor:
                 exc,
                 extra={"phase": "email_monitor", "action": "state_advance", "app_id": app_id},
             )
+
+    def _get_job_info(self, app_id: int) -> tuple[str, str]:
+        """Return (job_title, company_name) for the given application id."""
+        row = self._db._conn.execute(
+            """
+            SELECT j.title, COALESCE(c.name, j.company) AS company
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            LEFT JOIN companies c ON j.company_id = c.id
+            WHERE a.id = ?
+            """,
+            (app_id,),
+        ).fetchone()
+        if row:
+            return row["title"] or "", row["company"] or ""
+        return "", ""
 
     def _link_application(self, email: dict) -> int | None:
         """Try to link the email to an application record via +app{id} addressing."""

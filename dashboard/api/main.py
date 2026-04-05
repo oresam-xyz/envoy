@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from job_agent.config import load_config, load_config_from_db
 from job_agent.database.migration import apply_migration
 from job_agent.database.tracker import DatabaseTracker, _DEFAULT_DB
-from .routes import applications, companies, jobs, overview, profile, settings as settings_router
+from .routes import applications, companies, emails, jobs, overview, profile, settings as settings_router
 from .routes.profile import portfolio_router
 
 
@@ -49,3 +49,4 @@ app.include_router(applications.router,      prefix="/api/applications")
 app.include_router(profile.router,           prefix="/api/profile")
 app.include_router(portfolio_router,         prefix="/api/portfolio")
 app.include_router(settings_router.router,   prefix="/api/settings")
+app.include_router(emails.router,            prefix="/api/emails")

@@ -952,6 +952,80 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    def get_email_log(
+        self,
+        *,
+        application_id: int | None = None,
+        category: str | None = None,
+        actioned: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        """Paginated email_log joined to job title + company. ORDER BY received_at DESC."""
+        conditions: list[str] = []
+        params: list = []
+
+        if application_id is not None:
+            conditions.append("el.application_id = ?")
+            params.append(application_id)
+        if category is not None:
+            conditions.append("el.category = ?")
+            params.append(category)
+        if actioned is not None:
+            conditions.append("el.actioned = ?")
+            params.append(1 if actioned else 0)
+
+        where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+
+        return self._conn.execute(
+            f"""
+            SELECT el.*,
+                   j.title AS job_title,
+                   COALESCE(c.name, j.company) AS company_name
+            FROM email_log el
+            LEFT JOIN applications a ON el.application_id = a.id
+            LEFT JOIN jobs j ON a.job_id = j.id
+            LEFT JOIN companies c ON j.company_id = c.id
+            {where}
+            ORDER BY el.received_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            params + [limit, offset],
+        ).fetchall()
+
+    def count_email_log(
+        self,
+        *,
+        application_id: int | None = None,
+        category: str | None = None,
+        actioned: bool | None = None,
+    ) -> int:
+        """Return total count matching the given filters."""
+        conditions: list[str] = []
+        params: list = []
+
+        if application_id is not None:
+            conditions.append("application_id = ?")
+            params.append(application_id)
+        if category is not None:
+            conditions.append("category = ?")
+            params.append(category)
+        if actioned is not None:
+            conditions.append("actioned = ?")
+            params.append(1 if actioned else 0)
+
+        where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        return self._conn.execute(
+            f"SELECT COUNT(*) FROM email_log {where}", params
+        ).fetchone()[0]
+
+    def action_email(self, email_log_id: int) -> None:
+        """Set actioned=1 on an email_log row."""
+        self._conn.execute(
+            "UPDATE email_log SET actioned = 1 WHERE id = ?", (email_log_id,)
+        )
+        self._conn.commit()
+
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str
     ) -> None:

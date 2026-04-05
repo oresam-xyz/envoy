@@ -1,6 +1,6 @@
 # Job Agent
 
-An autonomous agent that discovers job listings across multiple job boards, applies to them, monitors a dedicated email inbox for responses, classifies inbound emails (rejection vs. non-rejection), and forwards non-rejections to your personal email.
+An autonomous agent that discovers job listings, applies to them, monitors a dedicated Gmail inbox for employer responses, classifies and links incoming emails to applications, advances application state automatically, and sends Discord notifications for notable emails.
 
 Framework-agnostic — no MCP infrastructure required in the core pipeline.
 
@@ -11,7 +11,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 ```
 config.yaml          ← non-secret runtime settings (roles, limits, polling)
 credentials store    ← encrypted secrets (~/.job-agent/credentials.enc)
-database             ← SQLite (jobs, applications, companies, learned_answers, …)
+database             ← SQLite (jobs, applications, companies, email_log, learned_answers, …)
 ─────────────────────────────────────────────────────────────────────────────────────
 job_agent/
   discovery/
@@ -42,19 +42,23 @@ job_agent/
   llm/
     client.py        ← LLMClient — Ollama /api/generate wrapper (3 retries, backoff)
     answer.py        ← generate_answer(), normalize_answer(), is_same_question()
+  email/
+    monitor.py       ← EmailMonitor — History API polling, linking, classification, state advance
+    classifier.py    ← EmailClassifier — keyword heuristics + LLM fallback
+    gmail_client.py  ← GmailClient — thin Gmail v1 REST API wrapper
+    notifier.py      ← DiscordNotifier — best-effort Discord webhook for notable emails
   utils/
     ip_rotator.py    ← IPRotator — shell-command-based VPN/proxy rotation
-  email/             ← stub — Phase 5
   database/
     tracker.py       ← DatabaseTracker (SQLite wrapper)
-    migration.py     ← apply_migration() → apply_phase4_migration() → apply_settings_migration() → apply_phase4e_migration()
+    migration.py     ← incremental migrations: base → phase4 → settings → phase4e → phase5a
   credentials/
     store.py         ← CredentialsStore (encrypted get/set/delete)
   config.py          ← AppConfig, load_config()
 ─────────────────────────────────────────────────────────────────────────────────────
 dashboard/
   api/main.py        ← FastAPI app (port 8000)
-  api/routes/        ← overview, jobs, companies, applications, profile, settings
+  api/routes/        ← overview, jobs, companies, applications, emails, profile, settings
   frontend/          ← Vue 3 + Vite SPA (port 5173)
 ─────────────────────────────────────────────────────────────────────────────────────
 tools/
@@ -253,9 +257,9 @@ with DatabaseTracker(db_path) as db:
     save_profile(db, CandidateProfile(
         first_name="Jane",
         last_name="Doe",
-        email="jane@example.com",
+        email="jane@gmail.com",          # must be a Gmail address for email monitor
         phone="+27 82 000 0000",
-        work_authorizations=["ZA"],   # ISO 3166-1 alpha-2 codes
+        work_authorizations=["ZA"],       # ISO 3166-1 alpha-2 codes
         requires_sponsorship=False,
         salary_floor=80_000,
         salary_currency="ZAR",
@@ -263,7 +267,7 @@ with DatabaseTracker(db_path) as db:
         locations=["Cape Town"],
         linkedin_url="https://linkedin.com/in/janedoe",
         resume_path="/home/jane/resume.pdf",
-        currently_employed=False,     # True (default) fills current_company on forms
+        currently_employed=False,         # True (default) fills current_company on forms
     ))
 ```
 
@@ -288,11 +292,13 @@ Blocked questions are stored in the `blocked_questions` table and the applicatio
 ### Application state machine
 
 ```
-pending → form_fetched → ready_to_submit → submitted
-                       ↘ needs_input → ready_to_submit
+pending → form_fetched → ready_to_submit → submitted ─┬─► interview_scheduled
+                       ↘ needs_input → ready_to_submit  ├─► assessment_sent
+                                                        ├─► offer_received
+                                                        └─► rejected
 ```
 
-Transitions are forward-only. `ApplicationRunner.run(job_id)` returns the final state string.
+Post-submission transitions are driven by the email monitor classifying inbound emails. Transitions are forward-only. `ApplicationRunner.run(job_id)` returns the final state string.
 
 ### Submission audit log
 
@@ -316,6 +322,98 @@ Inject into `AnswerResolver` and `ApplicationRunner` via constructor. All three 
 
 ---
 
+## Email Monitor
+
+Polls a dedicated Gmail inbox for employer responses using the **Gmail History API** (cursor-based, independent of read/unread state). Classifies inbound emails, links them to application records, advances application state, and fires Discord notifications.
+
+### How it works
+
+```
+EmailMonitor.poll()
+      │
+      ├─ list_message_ids_since(history_id)   ← History API — only new messages
+      │
+      │  for each new message:
+      ├─ _link_application()
+      │    1. +app{id} tag in To: header      ← direct DB lookup
+      │    2. gmail_thread_id match           ← stored at auto-ack time
+      │    3. unlinked                        ← logged for manual review
+      │
+      ├─ EmailClassifier.classify()
+      │    1. keyword heuristics (fast, ~80% coverage)
+      │    2. LLM fallback for ambiguous cases (if LLM available)
+      │    → (category, confidence)
+      │
+      ├─ if confidence ≥ 0.7 and linked:
+      │    update_application_email_status()  ← email_status + last_email_at
+      │    _advance_application_state()       ← state machine transition
+      │
+      └─ if confidence ≥ 0.7:
+           DiscordNotifier.notify()           ← fires for all notable categories
+```
+
+### Email categories
+
+| Category | State transition | Discord |
+|----------|-----------------|---------|
+| `interview_invite` | → `interview_scheduled` | 📅 Interview Invite |
+| `offer` | → `offer_received` | 🎉 Job Offer (@here) |
+| `assessment` | → `assessment_sent` | 📝 Assessment |
+| `follow_up_needed` | — | ❗ Follow-up Needed |
+| `unknown` | — | ❓ Unknown Email |
+| `automated_ack` | — | silent |
+| `rejection` | → `rejected` | silent |
+
+### `+app{id}` addressing
+
+`ApplicationRunner` fills the form email field with `{user}+app{application_id}@gmail.com`. Gmail routes all `+*` variants to the same inbox; the `To:` header preserves the tag so the monitor can link replies directly to the application without any text parsing.
+
+This is opportunistic — some ATS platforms strip `+` suffixes. The thread-id fallback handles those cases.
+
+### Gmail credentials setup
+
+1. Create a Google Cloud project and enable the Gmail API
+2. Create OAuth 2.0 credentials (Desktop app)
+3. Run the OAuth flow and obtain a refresh token with scopes:
+   - `https://www.googleapis.com/auth/gmail.readonly`
+   - `https://www.googleapis.com/auth/gmail.modify`
+4. Store credentials:
+
+```python
+from job_agent.credentials.store import CredentialsStore
+store = CredentialsStore()
+store.set("gmail_client_id",     "<client_id>")
+store.set("gmail_client_secret", "<client_secret>")
+store.set("gmail_refresh_token", "<refresh_token>")
+```
+
+### Discord notifications setup
+
+```python
+from job_agent.credentials.store import CredentialsStore
+CredentialsStore().set("discord_webhook_url", "https://discord.com/api/webhooks/...")
+```
+
+Rejections and automated acks are silent. Offers trigger `@here`. All errors are swallowed and logged — a failed Discord post never interrupts the monitor.
+
+### Running the monitor
+
+```python
+from job_agent.email.monitor import EmailMonitor
+from job_agent.database.tracker import DatabaseTracker
+from job_agent.credentials.store import CredentialsStore
+from job_agent.candidate.profile import load_profile
+
+db = DatabaseTracker()
+store = CredentialsStore()
+profile = load_profile(db)
+
+monitor = EmailMonitor(db=db, credentials_store=store, candidate_email=profile.email)
+results = monitor.poll()   # call on a schedule (e.g. every 5 minutes via orchestrator)
+```
+
+---
+
 ## Dashboard
 
 A local Vue 3 + FastAPI web UI for monitoring and controlling the agent.
@@ -333,14 +431,29 @@ cd dashboard/frontend && npm run dev
 
 | View | Description |
 |------|-------------|
-| Overview | KPIs (discovered, applied, response rate, interviews), blocked alert |
+| Overview | KPIs: discovered, applied, interviews, offers, rejections, response rate, blocked count, needs-attention count |
 | Jobs | Filterable job table, score breakdown side panel, click-through to ATS |
 | Companies | Enriched company profiles (Glassdoor, layoff risk, Levels salary) |
-| Applications | Submission history + blocked queue; click any row to open audit trail (answers + source + confidence), cover letter, and tailored CV PDF link |
+| Applications | Submission history with state + email status badges; blocked queue; click any row to open audit trail |
 | Profile | Candidate profile editor + portfolio CRUD |
 | Settings | Score weight sliders, application limits, candidate defaults |
 
-When applications are blocked waiting for answers to custom ATS questions, they appear in the Applications view with pre-filled LLM suggestions. Accepting or editing an answer writes it to the learned answer bank for future applications.
+**Application detail panel tabs:**
+
+- **Details** — meta (state, email status, adapter, external ID, submitted date), submitted answers with source + confidence, cover letter, tailored CV PDF link
+- **Emails** — all classified emails linked to this application: category badges, relative timestamps, expandable body snippets, dismiss button for `follow_up_needed` / `unknown`
+
+The nav bar Applications link shows a combined badge: `blocked_count + needs_attention`. The badge clears as items are resolved or dismissed.
+
+**API routes:**
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/overview` | KPI counts including interviews, offers, rejections, needs_attention |
+| GET | `/api/applications` | Paginated list; `exclude_rejected=true` by default; pass `state=rejected&exclude_rejected=false` to see rejections |
+| GET | `/api/applications/{id}` | Full detail including email_status, last_email_at |
+| GET | `/api/emails` | Paginated email_log; filterable by application_id, category, actioned |
+| POST | `/api/emails/{id}/action` | Mark email actioned (clears needs_attention badge) |
 
 ---
 
@@ -394,6 +507,18 @@ store.set("airtable_layoffs_api_key", "key...")
 store.get("airtable_layoffs_api_key")
 store.delete("airtable_layoffs_api_key")
 ```
+
+### Credentials reference
+
+| Key | Used by |
+|-----|---------|
+| `airtable_layoffs_api_key` | Layoffs.fyi enrichment provider |
+| `gmail_client_id` | Email monitor |
+| `gmail_client_secret` | Email monitor |
+| `gmail_refresh_token` | Email monitor |
+| `discord_webhook_url` | Discord notifications |
+| `greenhouse_api_key` | Greenhouse ATS adapter (optional) |
+| `lever_api_key` | Lever ATS adapter (optional) |
 
 ### Configuration
 

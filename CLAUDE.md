@@ -39,8 +39,8 @@ dependency in core infrastructure.
 | 4e    | Application Submission Audit Log     | Complete    | —        |
 | 4f    | Phone Number Format Normalisation    | Pending     | Normal   |
 | 5a    | Email Monitor — Gmail Infrastructure | Complete    | —        |
-| 5b    | Email Monitor — Classification + Linking | Pending | Normal   |
-| 5c    | Email Monitor — Dashboard Integration | Pending    | Normal   |
+| 5b    | Email Monitor — Classification + Linking | Complete | —        |
+| 5c    | Email Monitor — Dashboard Integration | Complete   | —        |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
 | 7a    | Monitoring — Funnel Metrics + Time Axis | Pending  | Normal   |
@@ -739,10 +739,16 @@ Output (structured JSON stored in `applications.prep_kit_json`):
 Surfaced in the dashboard Applications view as a "Prep Kit" panel when the
 application status is `interview_scheduled` or later.
 
-### Email monitor (Phase 5)
+### Email monitor (Phase 5a/5b/5c)
 Monitors a dedicated Gmail inbox for employer responses. Inbox address comes
 from `CandidateProfile.email` — no separate config field. Gmail-only; validated
 at `EmailMonitor` init time.
+
+**Polling**: Gmail History API keyed on a stored `historyId` cursor
+(`settings["email.gmail_history_id"]`). Completely independent of read/unread
+state — the candidate can read emails in Gmail without breaking the monitor.
+First call seeds the cursor and returns empty; subsequent calls process
+everything from that point forward.
 
 **`+` alias addressing**: `ApplicationRunner` fills the form email field with
 `{user}+app{application_id}@gmail.com`. Gmail routes all `+*` variants to the
@@ -752,28 +758,49 @@ This is opportunistic — many ATS/job boards strip `+` suffixes.
 **Linking fallback chain** (in priority order):
 1. `+app{id}` tag in `To:` header — direct DB lookup
 2. Gmail `thread_id` — stored on `applications` at auto-ack time
-3. LLM extracts company + role from subject/body → fuzzy match against `applications`
-4. Unlinked — logged to `email_log`, flagged for review in dashboard
+3. Unlinked — logged to `email_log` with `application_id = NULL`
 
-**Email categories**: `automated_ack`, `rejection`, `interview_invite`,
-`assessment`, `offer`, `follow_up_needed`, `unknown`.
+**Email categories and state transitions**:
 
-**Classifier**: keyword heuristics first (fast, free, covers ~80%); LLM
-fallback for ambiguous cases (Phase 5b).
+| Category | State transition | Discord |
+|----------|-----------------|---------|
+| `interview_invite` | → `interview_scheduled` | 📅 Interview Invite |
+| `offer` | → `offer_received` | 🎉 Job Offer (@here) |
+| `assessment` | → `assessment_sent` | 📝 Assessment |
+| `follow_up_needed` | — | ❗ Follow-up Needed |
+| `unknown` | — | ❓ Unknown Email |
+| `automated_ack` | — | silent |
+| `rejection` | → `rejected` | silent |
 
-**Notifications** (non-rejection + unknown only — rejections are silent):
-- Discord webhook (`@here` for offers)
-- Browser push (Web Push API via dashboard)
-- Dashboard alert queue (persistent until dismissed)
+**Classifier**: keyword heuristics first (fast, covers ~80% of cases); LLM
+fallback for ambiguous inputs when an LLM client is available. Confidence
+threshold: only updates application state if `confidence >= 0.7`.
+
+**Discord notifier** (`job_agent/email/notifier.py` — `DiscordNotifier`):
+Best-effort POST to a webhook URL stored in `CredentialsStore` under
+`discord_webhook_url`. Fires for all notable categories regardless of whether
+the email is linked to an application. Rejections and automated acks are
+silent. All HTTP errors are swallowed and logged — never interrupts the monitor.
+Webhook URL: `CredentialsStore().get("discord_webhook_url")`.
+
+**Dashboard integration** (Phase 5c):
+- `GET /api/emails` — paginated `email_log` with job/company join; filterable
+  by `application_id`, `category`, `actioned`
+- `POST /api/emails/{id}/action` — marks an email actioned (clears badge)
+- Applications list/detail include `email_status` + `last_email_at`
+- Overview returns `interviews`, `offers`, `rejections`, `needs_attention`
+  (`needs_attention` = unactioned `follow_up_needed` / `unknown` count)
+- Application detail side panel has Details / Emails sub-tabs
+- Nav bar badge = `blocked_count + needs_attention`
 
 **No forwarding** — candidate replies directly from the job inbox. Notifications
 are the alert mechanism, not email forwarding.
 
 **OAuth**: `google-auth` library refreshes access tokens automatically using
 the stored refresh token. Manual re-auth only required if refresh token is
-revoked (surfaced as dashboard warning + one-time Discord alert).
+revoked.
 
-**DB additions**:
+**DB additions** (applied in `apply_phase5a_migration()`):
 ```sql
 ALTER TABLE applications ADD COLUMN gmail_thread_id TEXT;
 ALTER TABLE applications ADD COLUMN email_status TEXT;
@@ -793,17 +820,13 @@ CREATE TABLE email_log (
 );
 ```
 
-**Config additions** (settings table, not config.yaml):
-- `email.forward_to` — personal address for notifications context (optional)
-- `notifications.discord_webhook_url`
-- `notifications.ntfy_topic`
+**Credentials** (stored in `CredentialsStore`, not config.yaml):
+- `gmail_client_id`, `gmail_client_secret`, `gmail_refresh_token`
+- `discord_webhook_url`
 
 **Prompt injection**: email content is untrusted external input. All LLM calls
-in Phase 5b and 11a/11b must follow the prompt injection constraints in the
-Constraints section. Key requirements: strict Pydantic output schemas, separate
-classification and extraction calls, sanitised input, `<email>` tag wrapping,
-confidence threshold for state changes, credential isolation, and human approval
-before any draft reply is sent.
+in 11a/11b and any future email-touching LLM work must follow the prompt
+injection constraints in the Constraints section.
 
 ---
 

@@ -3,8 +3,11 @@ export interface Overview {
   applied: number
   responses: number
   interviews: number
+  offers: number
+  rejections: number
   response_rate: number
   blocked_count: number
+  needs_attention: number
 }
 
 export interface JobSummary {
@@ -121,6 +124,20 @@ export interface ApplicationDetail extends ApplicationSummary {
   tailored_cv: Record<string, unknown> | null
 }
 
+export interface EmailLog {
+  id: number
+  message_id: string
+  application_id: number | null
+  job_title: string | null
+  company_name: string | null
+  received_at: string
+  sender: string
+  subject: string
+  body_snippet: string
+  category: string
+  actioned: boolean
+}
+
 export interface ApplicationSummary {
   id: number
   job_id: number
@@ -130,6 +147,8 @@ export interface ApplicationSummary {
   adapter: string | null
   external_id: string | null
   submitted_at: string | null
+  email_status: string | null
+  last_email_at: string | null
 }
 
 export interface BlockedQuestion {

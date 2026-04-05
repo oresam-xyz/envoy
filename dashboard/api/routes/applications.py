@@ -38,6 +38,7 @@ def list_applications(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
     state: str | None = None,
+    exclude_rejected: bool = Query(True),
     db: DatabaseTracker = Depends(get_db),
 ):
     conn = db._conn
@@ -47,6 +48,8 @@ def list_applications(
     if state:
         conditions.append("COALESCE(a.state, 'pending') = ?")
         params.append(state)
+    elif exclude_rejected:
+        conditions.append("COALESCE(a.state, 'pending') != 'rejected'")
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
@@ -64,7 +67,7 @@ def list_applications(
     rows = conn.execute(
         f"""
         SELECT a.id, a.job_id, a.state, a.external_id, a.applied_at,
-               a.adapter, a.status,
+               a.adapter, a.status, a.email_status, a.last_email_at,
                j.title AS job_title,
                COALESCE(c.name, j.company) AS company_name
         FROM applications a
@@ -87,6 +90,8 @@ def list_applications(
             "adapter": r["adapter"],
             "external_id": r["external_id"],
             "submitted_at": r["applied_at"],
+            "email_status": r["email_status"],
+            "last_email_at": r["last_email_at"],
         }
         for r in rows
     ]
@@ -379,6 +384,7 @@ def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
         SELECT a.id, a.job_id, a.state, a.external_id, a.applied_at,
                a.adapter, a.status, a.cover_letter,
                a.submitted_form_json, a.tailored_cv_json,
+               a.email_status, a.last_email_at,
                j.title AS job_title, j.apply_url,
                COALESCE(c.name, j.company) AS company_name
         FROM applications a
@@ -416,6 +422,8 @@ def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
         "adapter": row["adapter"],
         "external_id": row["external_id"],
         "submitted_at": row["applied_at"],
+        "email_status": row["email_status"],
+        "last_email_at": row["last_email_at"],
         "cover_letter": row["cover_letter"],
         "submitted_answers": submitted_answers,
         "tailored_cv": tailored_cv,
