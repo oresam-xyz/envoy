@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from job_agent.database.tracker import DatabaseTracker
@@ -336,6 +337,89 @@ def _propagate_answer(
                 logger.debug("Application %d already past needs_input", app_id)
 
     return len(resolved_apps)
+
+
+# ------------------------------------------------------------------
+# GET /api/applications/{id}/cv.pdf
+# ------------------------------------------------------------------
+
+@router.get("/{app_id}/cv.pdf")
+def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db)):
+    row = db._conn.execute(
+        "SELECT tailored_cv_json FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None or not row["tailored_cv_json"]:
+        raise HTTPException(status_code=404, detail="No tailored CV for this application")
+
+    tailored_cv = json.loads(row["tailored_cv_json"])
+
+    from job_agent.candidate.profile import load_profile
+    profile = load_profile(db)
+    photo_path = profile.photo_path if profile else None
+
+    from job_agent.resume.renderer import render_pdf
+    pdf_bytes = render_pdf(tailored_cv, photo_path=photo_path)
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename=cv_app_{app_id}.pdf"},
+    )
+
+
+# ------------------------------------------------------------------
+# GET /api/applications/{id}
+# ------------------------------------------------------------------
+
+@router.get("/{app_id}")
+def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
+    conn = db._conn
+    row = conn.execute(
+        """
+        SELECT a.id, a.job_id, a.state, a.external_id, a.applied_at,
+               a.adapter, a.status, a.cover_letter,
+               a.submitted_form_json, a.tailored_cv_json,
+               j.title AS job_title, j.apply_url,
+               COALESCE(c.name, j.company) AS company_name
+        FROM applications a
+        LEFT JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN companies c ON j.company_id = c.id
+        WHERE a.id = ?
+        """,
+        (app_id,),
+    ).fetchone()
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+
+    submitted_answers = None
+    if row["submitted_form_json"]:
+        try:
+            submitted_answers = json.loads(row["submitted_form_json"]).get("answers")
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    tailored_cv = None
+    if row["tailored_cv_json"]:
+        try:
+            tailored_cv = json.loads(row["tailored_cv_json"])
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    return {
+        "id": row["id"],
+        "job_id": row["job_id"],
+        "job_title": row["job_title"],
+        "company_name": row["company_name"],
+        "apply_url": row["apply_url"],
+        "state": row["state"] or "pending",
+        "adapter": row["adapter"],
+        "external_id": row["external_id"],
+        "submitted_at": row["applied_at"],
+        "cover_letter": row["cover_letter"],
+        "submitted_answers": submitted_answers,
+        "tailored_cv": tailored_cv,
+    }
 
 
 def _normalize(raw: str, field_type: str) -> str:

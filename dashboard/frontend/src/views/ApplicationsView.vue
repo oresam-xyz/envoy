@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, computed } from 'vue'
-import type { ApplicationSummary, BlockedApplication } from '../types'
+import type { ApplicationSummary, ApplicationDetail, BlockedApplication } from '../types'
 import BlockedCard from '../components/BlockedCard.vue'
+import SidePanel from '../components/SidePanel.vue'
 import { useOverviewStore } from '../stores/overview'
 
 const store = useOverviewStore()
@@ -14,6 +15,11 @@ const applications = ref<ApplicationSummary[]>([])
 const total = ref(0)
 const blocked = ref<BlockedApplication[]>([])
 const loading = ref(false)
+
+// Side panel
+const selectedApp = ref<ApplicationDetail | null>(null)
+const panelOpen = ref(false)
+const panelLoading = ref(false)
 
 const hasBlocked = computed(() => blocked.value.length > 0)
 const PER_PAGE = 50
@@ -58,6 +64,34 @@ async function loadApplications() {
   }
 }
 
+async function openApplication(id: number) {
+  panelOpen.value = true
+  panelLoading.value = true
+  selectedApp.value = null
+  try {
+    const res = await fetch(`/api/applications/${id}`)
+    selectedApp.value = await res.json()
+  } finally {
+    panelLoading.value = false
+  }
+}
+
+function sourceBadgeClass(source: string): string {
+  const map: Record<string, string> = {
+    profile:          'bg-blue-900 text-blue-300',
+    learned_exact:    'bg-green-900 text-green-300',
+    learned_semantic: 'bg-teal-900 text-teal-300',
+    llm:              'bg-purple-900 text-purple-300',
+    unknown:          'bg-gray-800 text-gray-400',
+  }
+  return map[source] ?? 'bg-gray-800 text-gray-400'
+}
+
+function fmtValue(v: unknown): string {
+  if (Array.isArray(v)) return v.join(', ')
+  return String(v ?? '—')
+}
+
 function onResolved(_appId: number) {
   loadBlocked()
   store.fetch()  // refresh badge
@@ -73,8 +107,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto p-6">
+  <div class="h-full flex overflow-hidden">
 
+  <div class="flex-1 overflow-y-auto p-6">
     <!-- Tab bar -->
     <div class="flex gap-1 border-b border-gray-800 mb-6">
       <button
@@ -146,7 +181,8 @@ onMounted(() => {
             <tr
               v-for="app in applications"
               :key="app.id"
-              class="border-b border-gray-800 last:border-0"
+              class="border-b border-gray-800 last:border-0 hover:bg-gray-800/60 cursor-pointer transition-colors"
+              @click="openApplication(app.id)"
             >
               <td class="px-4 py-3 text-gray-100 font-medium truncate max-w-[160px]">{{ app.company_name }}</td>
               <td class="px-4 py-3 text-gray-300 truncate max-w-[200px]">{{ app.job_title }}</td>
@@ -178,6 +214,102 @@ onMounted(() => {
         </div>
       </div>
     </section>
+
+  </div>
+
+  <!-- Application detail side panel -->
+  <SidePanel
+    :open="panelOpen"
+    :title="selectedApp ? `${selectedApp.company_name} — ${selectedApp.job_title}` : ''"
+    @close="panelOpen = false"
+  >
+    <div v-if="panelLoading" class="space-y-3 animate-pulse">
+      <div class="h-4 bg-gray-700 rounded w-3/4" />
+      <div class="h-4 bg-gray-700 rounded w-1/2" />
+    </div>
+
+    <div v-else-if="selectedApp" class="space-y-6 text-sm">
+      <!-- Header -->
+      <div>
+        <h3 class="text-lg font-semibold text-gray-100">{{ selectedApp.job_title }}</h3>
+        <p class="text-gray-400 mt-0.5">{{ selectedApp.company_name }}</p>
+      </div>
+
+      <!-- Meta -->
+      <div class="space-y-1.5 text-xs text-gray-300">
+        <div class="flex items-center gap-2">
+          <span class="text-gray-500 w-24">State</span>
+          <span class="rounded px-2 py-0.5" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
+        </div>
+        <div v-if="selectedApp.adapter" class="flex items-center gap-2">
+          <span class="text-gray-500 w-24">Adapter</span>
+          <span>{{ selectedApp.adapter }}</span>
+        </div>
+        <div v-if="selectedApp.external_id" class="flex items-center gap-2">
+          <span class="text-gray-500 w-24">External ID</span>
+          <span class="font-mono">{{ selectedApp.external_id }}</span>
+        </div>
+        <div v-if="selectedApp.submitted_at" class="flex items-center gap-2">
+          <span class="text-gray-500 w-24">Submitted</span>
+          <span>{{ fmtDate(selectedApp.submitted_at) }}</span>
+        </div>
+        <div v-if="selectedApp.apply_url" class="flex items-center gap-2">
+          <span class="text-gray-500 w-24">Apply URL</span>
+          <a :href="selectedApp.apply_url" target="_blank" rel="noopener" class="text-indigo-400 hover:text-indigo-300 underline truncate max-w-[200px]">↗ Open</a>
+        </div>
+      </div>
+
+      <!-- Submitted answers -->
+      <div v-if="selectedApp.submitted_answers?.length">
+        <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Submitted Answers</h4>
+        <div class="overflow-x-auto rounded border border-gray-700">
+          <table class="w-full text-xs border-collapse">
+            <thead class="bg-gray-800 border-b border-gray-700">
+              <tr>
+                <th class="text-left px-3 py-2 text-gray-400 font-medium">Field</th>
+                <th class="text-left px-3 py-2 text-gray-400 font-medium">Value</th>
+                <th class="text-left px-3 py-2 text-gray-400 font-medium">Source</th>
+                <th class="text-right px-3 py-2 text-gray-400 font-medium">Conf</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="a in selectedApp.submitted_answers"
+                :key="a.name"
+                class="border-b border-gray-800 last:border-0"
+              >
+                <td class="px-3 py-2 text-gray-300 font-mono whitespace-nowrap">{{ a.name }}</td>
+                <td class="px-3 py-2 text-gray-300 max-w-[160px] truncate" :title="fmtValue(a.value)">{{ fmtValue(a.value) }}</td>
+                <td class="px-3 py-2">
+                  <span class="rounded px-1.5 py-0.5" :class="sourceBadgeClass(a.source)">{{ a.source }}</span>
+                </td>
+                <td class="px-3 py-2 text-right tabular-nums text-gray-400">{{ a.confidence.toFixed(2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Cover letter -->
+      <div v-if="selectedApp.cover_letter">
+        <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Cover Letter</h4>
+        <div class="text-xs text-gray-400 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto bg-gray-800/50 rounded p-3 border border-gray-700">{{ selectedApp.cover_letter }}</div>
+      </div>
+
+      <!-- Tailored CV -->
+      <div v-if="selectedApp.tailored_cv">
+        <h4 class="text-xs uppercase tracking-widest text-gray-500 font-semibold mb-2">Tailored CV</h4>
+        <a
+          :href="`/api/applications/${selectedApp.id}/cv.pdf`"
+          target="_blank"
+          rel="noopener"
+          class="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 underline text-xs"
+        >
+          View Tailored CV PDF ↗
+        </a>
+      </div>
+    </div>
+  </SidePanel>
 
   </div>
 </template>

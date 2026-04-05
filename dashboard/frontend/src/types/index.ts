@@ -107,6 +107,20 @@ export interface ApplicationRef {
   adapter: string | null
 }
 
+export interface SubmittedAnswer {
+  name: string
+  value: string | number | string[]
+  source: string
+  confidence: number
+}
+
+export interface ApplicationDetail extends ApplicationSummary {
+  apply_url: string | null
+  cover_letter: string | null
+  submitted_answers: SubmittedAnswer[] | null
+  tailored_cv: Record<string, unknown> | null
+}
+
 export interface ApplicationSummary {
   id: number
   job_id: number
@@ -157,6 +171,7 @@ export interface CandidateProfile {
   salary_floor?: number | null
   salary_currency?: string | null
   current_company?: string | null
+  currently_employed?: boolean
   years_of_experience?: number | null
   linkedin_url?: string | null
   github_url?: string | null
