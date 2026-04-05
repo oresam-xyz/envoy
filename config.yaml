@@ -24,23 +24,27 @@ discovery:
   company_cache_ttl_days: 7
   remotive_cache_hours: 6
   sources:
-    remoteok: true
-    remotive: true
-    hn_who_is_hiring: true
-    greenhouse: true
-    lever: true
-    jobspy: true
+    remoteok: false
+    remotive: false
+    hn_who_is_hiring: false
+    greenhouse: false
+    lever: false
+    jobspy: false        # disabled during development — real job boards
+    mock_board: true     # safe local testing
   jobspy:
     search_terms: []
     location: ""
     results_wanted: 50
     hours_old: 72
+  mock_board:
+    base_url: "http://localhost:8889"
+    board_token: "mock"
 
 enrichment:
   providers:
-    layoffs_fyi: true
-    levels_fyi: true
-    glassdoor: true
+    layoffs_fyi: false   # disabled for mock board testing — fake companies don't exist
+    levels_fyi: false    # disabled for mock board testing — fake companies don't exist
+    glassdoor: false     # disabled for mock board testing — fake companies don't exist
     crunchbase: false         # Phase 2.2b
     blind: false              # Phase 2.2b
   glassdoor:

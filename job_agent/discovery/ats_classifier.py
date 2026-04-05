@@ -53,6 +53,10 @@ def classify_ats(apply_url: str) -> str:
     if host == "lever.co" or host.endswith(".lever.co"):
         return "lever"
 
+    # Mock board (local testing) — check host:port
+    if parsed.netloc.startswith("localhost:8889") or parsed.netloc.startswith("127.0.0.1:8889"):
+        return "mock_board"
+
     return "unknown"
 
 
@@ -66,6 +70,9 @@ def extract_board_token(apply_url: str, ats_type: str) -> str | None:
     Lever patterns:
       https://jobs.lever.co/<slug>/...               → "<slug>"
     """
+    if ats_type == "mock_board":
+        return "mock"
+
     if ats_type not in ("greenhouse", "lever"):
         return None
     if not apply_url:

@@ -63,6 +63,7 @@ class DiscoverySourcesConfig(BaseModel):
     greenhouse: bool = True
     lever: bool = True
     jobspy: bool = True
+    mock_board: bool = False  # safe local testing — never enable in production
 
 
 class IPRotationConfig(BaseModel):
@@ -71,12 +72,18 @@ class IPRotationConfig(BaseModel):
     wait_seconds: int = 10
 
 
+class MockBoardConfig(BaseModel):
+    base_url: str = "http://localhost:8889"
+    board_token: str = "mock"
+
+
 class DiscoveryConfig(BaseModel):
     sources: DiscoverySourcesConfig = Field(default_factory=DiscoverySourcesConfig)
     company_cache_ttl_days: int = Field(default=7, ge=1)
     remotive_cache_hours: int = Field(default=6, ge=1)
     jobspy: JobSpyConfig = Field(default_factory=JobSpyConfig)
     ip_rotation: IPRotationConfig = Field(default_factory=IPRotationConfig)
+    mock_board: MockBoardConfig = Field(default_factory=MockBoardConfig)
 
 
 class GlassdoorEnrichmentConfig(BaseModel):
