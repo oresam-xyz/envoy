@@ -29,7 +29,7 @@ VALID_APPLICATION_STATES = {"pending", "form_fetched", "needs_input", "ready_to_
 _STATE_TRANSITIONS: dict[str, set[str]] = {
     "pending":          {"form_fetched"},
     "form_fetched":     {"needs_input", "ready_to_submit"},
-    "needs_input":      {"ready_to_submit"},
+    "needs_input":      {"ready_to_submit", "form_fetched"},  # form_fetched = retry after answers added
     "ready_to_submit":  {"submitted"},
     "submitted":        set(),
 }
@@ -737,6 +737,10 @@ class DatabaseTracker:
         _add("enrichment.glassdoor.timeout_seconds", config.enrichment.glassdoor.timeout_seconds)
         _add("enrichment.glassdoor.max_retries",     config.enrichment.glassdoor.max_retries)
 
+        # LLM
+        _add("llm.base_url", config.llm.base_url)
+        _add("llm.model",    config.llm.model)
+
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
             [(k, v, now) for k, v in seeds],
@@ -794,6 +798,83 @@ class DatabaseTracker:
             (form_json, cv_json, application_id),
         )
         self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 6: Orchestrator queries
+    # ------------------------------------------------------------------
+
+    def get_applicable_jobs(self, limit: int) -> list[sqlite3.Row]:
+        """Return jobs eligible for application, ordered by score DESC.
+
+        Eligibility criteria:
+        - score >= limits.min_match_score (from settings, default 0.6)
+        - status != 'disqualified'
+        - no existing application row in any state for this job_id
+        """
+        row = self._conn.execute(
+            "SELECT value FROM settings WHERE key = 'limits.min_match_score'"
+        ).fetchone()
+        min_score: float = json.loads(row["value"]) if row else 0.6
+
+        return self._conn.execute(
+            """
+            SELECT j.*
+            FROM jobs j
+            WHERE j.score >= ?
+              AND j.status != 'disqualified'
+              AND NOT EXISTS (
+                  SELECT 1 FROM applications a WHERE a.job_id = j.id
+              )
+            ORDER BY j.score DESC, j.discovered_at DESC
+            LIMIT ?
+            """,
+            (min_score, limit),
+        ).fetchall()
+
+    def get_submitted_today(self) -> int:
+        """Return count of applications submitted today (UTC)."""
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) AS n
+            FROM applications
+            WHERE state = 'submitted'
+              AND DATE(last_updated) = DATE('now')
+            """
+        ).fetchone()
+        return row["n"] if row else 0
+
+    def get_needs_input_applications(self) -> list[sqlite3.Row]:
+        """Return application rows in state 'needs_input', joined with job data."""
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, j.apply_url
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'needs_input'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+    def get_unresolved_blocked_questions(self, app_id: int) -> list[sqlite3.Row]:
+        """Return blocked questions for app_id that have no matching learned answer.
+
+        A blocked question is considered resolved if learned_answers contains a
+        row whose question_label matches (case-insensitive, trimmed).
+        Returns an empty list when all blocked questions are answerable.
+        """
+        return self._conn.execute(
+            """
+            SELECT bq.*
+            FROM blocked_questions bq
+            WHERE bq.application_id = ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM learned_answers la
+                  WHERE LOWER(TRIM(la.question_label)) = LOWER(TRIM(bq.question_label))
+              )
+            """,
+            (app_id,),
+        ).fetchall()
 
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str

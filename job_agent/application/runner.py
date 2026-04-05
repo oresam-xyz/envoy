@@ -227,9 +227,13 @@ class ApplicationRunner:
         return next((a for a in self._adapters if a.detect(apply_url)), None)
 
     def _get_pending_application_id(self, job_id: int) -> int | None:
-        """Return the most-recent application id in state 'pending' for job_id."""
+        """Return the most-recent application id in state 'pending' or 'needs_input' for job_id.
+
+        'needs_input' is included so the orchestrator can retry an existing application
+        after the user supplies answers — no new application row is created for retries.
+        """
         rows = self._db._conn.execute(
-            "SELECT id FROM applications WHERE job_id = ? AND state = 'pending'"
+            "SELECT id FROM applications WHERE job_id = ? AND state IN ('pending', 'needs_input')"
             " ORDER BY id DESC LIMIT 1",
             (job_id,),
         ).fetchone()

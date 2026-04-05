@@ -214,6 +214,10 @@ def load_config_from_db(db) -> AppConfig:
                 "max_retries":      get("enrichment.glassdoor.max_retries", 3),
             },
         },
+        "llm": {
+            "base_url": get("llm.base_url", "http://localhost:11434"),
+            "model":    get("llm.model",    "qwen2.5"),
+        },
     }
     return AppConfig.model_validate(raw)
 
