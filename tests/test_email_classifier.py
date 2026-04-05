@@ -163,7 +163,8 @@ def test_classify_updates_email_log():
             },
         },
     }
-    mock_gmail.list_unread_message_ids.return_value = ["msg001"]
+    mock_db.get_settings.return_value = {"email.gmail_history_id": "h1"}
+    mock_gmail.list_message_ids_since.return_value = (["msg001"], "h2")
     mock_gmail.get_message.return_value = raw_msg
 
     with patch("envoy.email.monitor.GmailClient", return_value=mock_gmail):
@@ -212,7 +213,8 @@ def test_low_confidence_skips_state_update():
             },
         },
     }
-    mock_gmail.list_unread_message_ids.return_value = ["msg002"]
+    mock_db.get_settings.return_value = {"email.gmail_history_id": "h1"}
+    mock_gmail.list_message_ids_since.return_value = (["msg002"], "h2")
     mock_gmail.get_message.return_value = raw_msg
 
     # Return a valid application row for the +app42 tag lookup

@@ -136,8 +136,15 @@ class DiscoveryHandler:
 
     def _build_candidate_profile(self) -> "CandidateProfile":
         from envoy.candidate.profile import CandidateProfile, load_profile
-        return load_profile(self._db) or CandidateProfile(
+        profile = load_profile(self._db)
+        if profile is not None:
+            return profile
+        # No profile saved yet — seed filtering preferences from config
+        return CandidateProfile(
             first_name="", last_name="", email="",
+            roles=self._config.candidate.roles,
+            locations=self._config.candidate.locations,
+            remote_ok=self._config.candidate.remote_ok,
         )
 
     def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:

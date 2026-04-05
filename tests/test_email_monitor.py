@@ -29,6 +29,8 @@ def _make_db(
     db = MagicMock()
     db.get_email_log_by_message_id.return_value = email_log_row
     db.get_application.return_value = application_row
+    db.get_application_by_thread_id.return_value = None
+    db.get_settings.return_value = {"email.gmail_history_id": "h1"}
     db.log_email.return_value = 1
     return db
 
@@ -94,23 +96,22 @@ def _raw_message(
 
 
 def test_poll_skips_already_logged_message():
-    """Messages already in email_log are skipped; mark_read is still called."""
+    """Messages already in email_log are skipped."""
     db = _make_db(email_log_row={"id": 99, "message_id": "msg1"})
     monitor = _make_monitor(db=db)
-    monitor._client.list_unread_message_ids.return_value = ["msg1"]
+    monitor._client.list_message_ids_since.return_value = (["msg1"], "h2")
 
     results = monitor.poll()
 
     assert results == []
     monitor._client.get_message.assert_not_called()
-    monitor._client.mark_read.assert_called_once_with("msg1")
 
 
 def test_poll_continues_on_message_failure():
     """A failure on one message does not prevent others from being processed."""
     db = _make_db()
     monitor = _make_monitor(db=db)
-    monitor._client.list_unread_message_ids.return_value = ["fail_msg", "ok_msg"]
+    monitor._client.list_message_ids_since.return_value = (["fail_msg", "ok_msg"], "h2")
     monitor._client.get_message.side_effect = [
         RuntimeError("network error"),
         _raw_message(msg_id="ok_msg", to="user@gmail.com"),
