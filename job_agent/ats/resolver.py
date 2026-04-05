@@ -131,6 +131,8 @@ class AnswerResolver:
         self._llm = llm_client
         # Cache learned answers once on init — they don't change mid-session
         self._learned = list(self._db.get_learned_answers())
+        # Cache portfolio items for LLM context — loaded once per resolver instance
+        self._portfolio: list[dict] = [dict(r) for r in self._db.get_portfolio_items()]
 
     # ------------------------------------------------------------------
     # Public API
@@ -336,7 +338,10 @@ class AnswerResolver:
     def _level3_llm(self, question: FormQuestion, job: dict) -> Resolution | None:
         from job_agent.llm.answer import generate_answer
         try:
-            text = generate_answer(question, job, self._candidate, self._llm)
+            text = generate_answer(
+                question, job, self._candidate, self._llm,
+                portfolio_items=self._portfolio,
+            )
             if text:
                 return Resolution(answer=text, confidence=0.7, source="llm")
         except Exception:

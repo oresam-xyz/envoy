@@ -24,15 +24,41 @@ if TYPE_CHECKING:
 logger = logging.getLogger("job_agent.llm.answer")
 
 
+def _build_portfolio_section(portfolio_items: list[dict]) -> str:
+    """Format portfolio items as a concise bullet list for prompt inclusion."""
+    if not portfolio_items:
+        return ""
+    lines = []
+    for item in portfolio_items:
+        title = item.get("title") or ""
+        desc = (item.get("description") or "").strip()
+        tech = item.get("tech_stack") or []
+        if isinstance(tech, str):
+            import json as _json
+            try:
+                tech = _json.loads(tech)
+            except Exception:
+                tech = []
+        line = f"- {title}"
+        if desc:
+            # Cap each project description to keep total portfolio section manageable
+            line += f": {desc[:150].rstrip()}"
+        if tech:
+            line += f" [{', '.join(tech)}]"
+        lines.append(line)
+    return "\nPORTFOLIO PROJECTS:\n" + "\n".join(lines) + "\n"
+
+
 def generate_answer(
     question: "FormQuestion",
     job: dict,
     profile: "CandidateProfile",
     llm: "LLMClient",
+    portfolio_items: list[dict] | None = None,
 ) -> str:
     """Generate a professional answer for an open-ended form question.
 
-    Grounds the answer in the candidate's profile and the specific job context.
+    Grounds the answer in the candidate's profile, resume, portfolio, and job context.
     Instructs the model to avoid generic filler and be specific and concise.
     """
     company = job.get("company") or "the company"
@@ -57,6 +83,8 @@ def generate_answer(
         # Trim to ~2000 chars — enough for experience + projects without blowing context
         resume_section = f"\nRESUME:\n{profile.resume_text[:2000]}\n"
 
+    portfolio_section = _build_portfolio_section(portfolio_items or [])
+
     prompt = textwrap.dedent(f"""
         You are helping a job applicant fill out a job application form.
 
@@ -66,7 +94,7 @@ def generate_answer(
         Description excerpt: {description_excerpt}
 
         CANDIDATE PROFILE:
-        {profile_summary}{resume_section}
+        {profile_summary}{resume_section}{portfolio_section}
         QUESTION:
         {question.label}
 
