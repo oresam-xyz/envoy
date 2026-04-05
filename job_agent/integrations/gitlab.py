@@ -117,7 +117,11 @@ class GitLabClient:
         ):
             try:
                 projects = self._get(endpoint, params=params).json()
-                return [self._project_to_portfolio(p) for p in projects if isinstance(p, dict)]
+                return [
+                    self._project_to_portfolio(p)
+                    for p in projects
+                    if isinstance(p, dict) and not p.get("marked_for_deletion_at")
+                ]
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     continue

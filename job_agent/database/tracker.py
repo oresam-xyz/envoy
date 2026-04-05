@@ -701,11 +701,6 @@ class DatabaseTracker:
         _add("limits.max_applications_per_day", config.limits.max_applications_per_day)
         _add("limits.min_match_score",          config.limits.min_match_score)
 
-        # Candidate
-        _add("candidate.roles",     config.candidate.roles)
-        _add("candidate.locations", config.candidate.locations)
-        _add("candidate.remote_ok", config.candidate.remote_ok)
-
         # Polling
         _add("polling.discovery_interval_seconds",  config.polling.discovery_interval_seconds)
         _add("polling.email_poll_interval_seconds",  config.polling.email_poll_interval_seconds)

@@ -54,7 +54,8 @@ class CandidateProfile(BaseModel):
     work_authorizations: list[str] = []     # ["ZA", "EU", "GB"] — countries authorised to work in
     requires_sponsorship: bool = False
 
-    # Job preferences (used by scorer — replaces ScoringCandidateProfile)
+    # Job preferences (used by scorer and discovery filter)
+    roles: list[str] = []                   # target job titles for discovery filtering
     remote_ok: bool = True
     locations: list[str] = []               # preferred work locations for on-site matching
 

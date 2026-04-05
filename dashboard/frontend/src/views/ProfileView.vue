@@ -20,6 +20,7 @@ const { show: showToast } = useToast()
 // About tab — profile form
 // ------------------------------------------------------------------
 const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> & {
+  roles: string[]
   work_authorizations: string[]
   locations: string[]
   ethnicity: string[]
@@ -33,6 +34,7 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   country: '',
   work_authorizations: [],
   requires_sponsorship: false,
+  roles: [],
   remote_ok: true,
   locations: [],
   salary_floor: undefined,
@@ -58,6 +60,7 @@ function removeTag(list: string[], index: number) {
 }
 
 const workAuthInput = ref('')
+const rolesInput = ref('')
 const prefLocInput = ref('')
 const ethnicityInput = ref('')
 
@@ -65,6 +68,11 @@ function addWorkAuthTag() {
   const val = workAuthInput.value.trim()
   if (val && !profileForm.work_authorizations.includes(val)) profileForm.work_authorizations.push(val)
   workAuthInput.value = ''
+}
+function addRolesTag() {
+  const val = rolesInput.value.trim()
+  if (val && !profileForm.roles.includes(val)) profileForm.roles.push(val)
+  rolesInput.value = ''
 }
 function addPrefLocTag() {
   const val = prefLocInput.value.trim()
@@ -84,6 +92,7 @@ async function loadProfile() {
   if (data.exists === false) return
   Object.assign(profileForm, {
     ...data,
+    roles: data.roles ?? [],
     work_authorizations: data.work_authorizations ?? [],
     locations: data.locations ?? [],
     ethnicity: data.ethnicity ?? [],
@@ -455,6 +464,27 @@ onMounted(async () => {
         <!-- Job Preferences -->
         <section>
           <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Job Preferences</h2>
+
+          <div class="mb-4">
+            <label class="block text-xs text-gray-400 mb-1">Target Roles</label>
+            <div class="flex flex-wrap gap-1 mb-2">
+              <span
+                v-for="(tag, i) in profileForm.roles"
+                :key="i"
+                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
+              >
+                {{ tag }}
+                <button @click="removeTag(profileForm.roles, i)" class="hover:text-white">&times;</button>
+              </span>
+            </div>
+            <input
+              v-model="rolesInput"
+              class="input w-full"
+              placeholder="Software Engineer… press Enter to add"
+              @keydown.enter.prevent="addRolesTag"
+            />
+          </div>
+
           <label class="flex items-center gap-2 text-sm cursor-pointer select-none mb-4">
             <input type="checkbox" v-model="profileForm.remote_ok" class="rounded border-gray-600 bg-gray-800 text-indigo-500" />
             <span class="text-gray-300">Open to remote</span>

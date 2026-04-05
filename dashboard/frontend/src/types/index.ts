@@ -151,6 +151,7 @@ export interface CandidateProfile {
   country?: string | null
   work_authorizations?: string[]
   requires_sponsorship?: boolean
+  roles?: string[]
   remote_ok?: boolean
   locations?: string[]
   salary_floor?: number | null
@@ -198,11 +199,6 @@ export interface Settings {
   limits: {
     max_applications_per_day: number
     min_match_score: number
-  }
-  candidate: {
-    remote_ok: boolean
-    roles: string[]
-    locations: string[]
   }
   application: {
     referral_source: string

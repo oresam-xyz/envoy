@@ -44,11 +44,6 @@ def _read_settings(db: DatabaseTracker) -> dict:
             "max_applications_per_day": get("limits.max_applications_per_day", 20),
             "min_match_score":          get("limits.min_match_score", 0.6),
         },
-        "candidate": {
-            "remote_ok": get("candidate.remote_ok", True),
-            "roles":     get("candidate.roles", []),
-            "locations": get("candidate.locations", []),
-        },
         "application": {
             "referral_source": get("application.referral_source", ""),
         },
@@ -93,14 +88,8 @@ def _touches_scoring(body: dict) -> bool:
     """Return True if the update contains any scoring-relevant changes.
 
     scoring.* weights and blend directly affect every score.
-    candidate.remote_ok and candidate.locations affect the remote signal
-    and location disqualifier. candidate.roles and limit/application keys
-    do not change scores so they don't warrant a rescore.
     """
-    if "scoring" in body:
-        return True
-    cand = body.get("candidate", {})
-    return bool({"remote_ok", "locations"} & cand.keys())
+    return "scoring" in body
 
 
 def _background_rescore(db_path: Path) -> None:
@@ -149,11 +138,6 @@ def put_settings(
         db.set_setting("limits.min_match_score", float(limits["min_match_score"]))
     if "max_applications_per_day" in limits:
         db.set_setting("limits.max_applications_per_day", int(limits["max_applications_per_day"]))
-
-    candidate = body.get("candidate", {})
-    for key in ("remote_ok", "roles", "locations"):
-        if key in candidate:
-            db.set_setting(f"candidate.{key}", candidate[key])
 
     application = body.get("application", {})
     if "referral_source" in application:

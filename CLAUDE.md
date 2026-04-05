@@ -39,8 +39,28 @@ dependency in core infrastructure.
 | 5c    | Email Monitor — Dashboard Integration | Pending    | Normal   |
 | 6     | Orchestration                        | Pending     | Normal   |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
-| 7     | Dashboard — Advanced Monitoring      | Pending     | Normal   |
+| 7a    | Monitoring — Funnel Metrics + Time Axis | Pending  | Normal   |
+| 7b    | Monitoring — Segmented Metrics       | Pending     | Normal   |
+| 7c    | Monitoring — Answer Quality Analysis | Pending     | Normal   |
+| 7d    | Monitoring — Ghosting Analytics      | Pending     | Normal   |
+| 7e    | Monitoring — Interview + Offer Conversion | Pending | Normal   |
+| 7f    | Monitoring — Profile Gap Analysis    | Pending     | Normal   |
+| 7f.1  | Gap — Salary Floor vs. Market        | Pending     | Low      |
+| 7f.2  | Gap — Title Mismatch                 | Pending     | Low      |
+| 7f.3  | Gap — Location/Remote Mismatch       | Pending     | Low      |
+| 7f.4  | Market — ATS Distribution            | Pending     | Low      |
+| 7f.5  | Market — Posting Velocity by Company | Pending     | Low      |
+| 7f.6  | Market — Score Distribution of Discovered Jobs | Pending | Low  |
+| 7f.7  | Scoring — Disqualifier Hit Rate      | Pending     | Low      |
+| 7f.8  | Scoring — Score Band vs. Application Rate | Pending | Low      |
 | 8     | Proactive Outreach                   | Pending     | Normal   |
+| 9     | Self-Improvement (LLM Feedback Loop) | Pending     | Low      |
+| 10a   | Application Timing Optimisation      | Pending     | Low      |
+| 10b   | Cover Letter Generation              | Pending     | Low      |
+| 10c   | Referral Detection                   | Pending     | Low      |
+| 10d   | Rejection Pattern Analysis           | Pending     | Low      |
+| 10e   | Company Blacklist / Whitelist        | Pending     | Low      |
+| 10f   | Application Pacing + Rate Limiting   | Pending     | Medium   |
 
 Always check this table before starting work. Do not implement ahead of the
 current phase without being explicitly asked.
@@ -259,6 +279,107 @@ Settings exposed in the dashboard UI:
 Mullvad VPN rotation script available for rate-limited sources. Interface:
 `IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
 to any specific adapter.
+
+### Profile gap analysis (Phase 7f)
+Aggregates structured requirements extracted from processed job descriptions
+and diffs them against the candidate profile to surface what's consistently
+required but missing.
+
+**How it works:**
+- LLM pass over each job description extracts structured requirements:
+  skills, certifications, tools, years of experience, degree requirements
+- Requirements are normalised and counted across the full job corpus
+- Diffed against `CandidateProfile` fields (skills, experience, certifications)
+- Frequency threshold filters noise (e.g. only surface if present in >20% of jobs)
+
+**Output (dashboard panel):**
+```
+AWS certification     67% of processed jobs   [not in profile]
+Kubernetes            54% of processed jobs   [not in profile]
+5+ years Python       41% of processed jobs   [profile: 3 years]
+```
+
+**Why it matters:**
+Surfaces what's filtering you out before a human ever sees your application —
+empirical gap data rather than guesswork. Also feeds Phase 9 self-improvement
+(prompting profile updates rather than just answer prompt changes).
+
+Requires a meaningful job corpus to be useful (~100+ processed jobs).
+
+#### 7f.1 — Salary Floor vs. Market
+Compare `salary_floor` in candidate profile against salary ranges extracted
+from job descriptions and Levels.fyi enrichment data. Surface: % of discovered
+jobs below floor (you're filtering them out), and median market rate for your
+target titles. Tells you if your floor is miscalibrated — too high cuts volume,
+too low means leaving money on the table.
+
+#### 7f.2 — Title Mismatch
+Extract job titles from all discovered listings and cluster by frequency. Diff
+against `candidate.roles` in settings. Surface titles that appear frequently
+in relevant listings but aren't in your search terms — e.g. you search
+"Backend Engineer" but "Platform Engineer" and "Infrastructure Engineer" appear
+in 40% of matching listings. Actionable: add missing titles to `candidate.roles`.
+
+#### 7f.3 — Location/Remote Mismatch
+Aggregate `remote` / `hybrid` / `onsite` flags across discovered jobs. Cross
+with `remote_ok` and `candidate.locations`. Surface: what % of relevant jobs
+are being filtered by location preference, and what the dominant location
+patterns are. Tells you if your location constraints are cutting meaningful
+volume.
+
+#### 7f.4 — ATS Distribution
+Count discovered jobs by `ats_type` (already classified at discovery time).
+Surface: which ATS platforms dominate your target market. If Workday accounts
+for 40% of relevant listings and the Workday adapter is weak or missing, that's
+a priority signal for Phase 2.3e adapter work.
+
+#### 7f.5 — Posting Velocity by Company
+Track how frequently each company posts new listings over time. High velocity
+signals rapid growth or high churn — both worth factoring into application
+priority. Surface top 20 most active companies in your target market. Feeds
+into scorer as a soft signal if desired.
+
+#### 7f.6 — Score Distribution of Discovered Jobs
+Histogram of scores across all discovered jobs. If the bulk of listings score
+well below `min_match_score`, the search terms or scorer weights may be
+miscalibrated rather than the market being genuinely thin. Surface: % of jobs
+above threshold, median score, and which scoring signals are most frequently
+dragging scores down.
+
+#### 7f.7 — Disqualifier Hit Rate
+Count how often each disqualifier fires across all scored jobs. Surface as a
+ranked list: "salary_below_floor knocked out 68% of jobs, requires_sponsorship
+knocked out 12%." Tells you which constraints are actually binding and whether
+any are miscalibrated. A disqualifier firing on <2% of jobs is probably fine;
+one firing on 70% warrants review.
+
+#### 7f.8 — Score Band vs. Application Rate
+Cross-tab of score bands (0.5–0.6, 0.6–0.7, 0.7–0.8, 0.8+) against
+application rate and response rate. Tells you if the scorer is over-filtering
+(most applications clustering in a narrow high band, few low-band applications
+to compare against) and whether higher-scored applications actually convert
+better. Key input for Phase 9 scorer calibration.
+
+### Self-improvement feedback loop (Phase 9)
+Uses accumulated response data to improve LLM answer quality and scorer
+calibration over time. Requires Phase 7 analytics to have been running long
+enough to produce statistically meaningful signal (~500+ applications).
+
+**Inputs:**
+- `submitted_form_json` (Phase 4e) — answers submitted + resolution source
+- Email classifications (Phase 5b) — interview invite / rejection / ghost per application
+- Answer quality metrics (Phase 7c) — answer source vs. response rate correlation
+- Score band vs. response rate (Phase 7b)
+
+**What it can improve:**
+- **Answer prompts** — style, tone, length adjustments based on what correlates with interview invites
+- **Answer bank reinforcement** — upweight `learned_answers` entries that led to interview invites
+- **Scorer weight calibration** — adjust `min_match_score` and signal weights based on observed conversion rates
+- **Disqualifier refinement** — promote persistent ghosting patterns (by ATS type, company size) to soft disqualifiers
+
+**Safeguard:** system proposes changes, candidate approves before anything is
+committed. Never auto-applies prompt or weight changes — causality is too noisy
+to trust without human review.
 
 ### Ghosting signal (Phase 2.2b.1)
 Ghosting is tracked at the **company** level so it applies to all future

@@ -184,8 +184,6 @@ def rescore_all(config: AppConfig, db: DatabaseTracker) -> dict:
 
     profile = load_profile(db) or CandidateProfile(
         first_name="", last_name="", email="",
-        remote_ok=config.candidate.remote_ok,
-        locations=list(config.candidate.locations),
     )
 
     # Lazy weekly refresh — only when stored conversions are stale or missing

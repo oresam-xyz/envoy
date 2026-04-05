@@ -54,18 +54,21 @@ def test_defaults_applied_when_sections_absent(config_file):
     assert cfg.email.dedicated_inbox == ""
 
 
-def test_missing_candidate_section_raises(config_file):
+def test_missing_candidate_section_uses_defaults(config_file):
+    # candidate section is now optional; roles/locations/remote_ok live in CandidateProfile
     path = config_file("""
         limits:
           max_applications_per_day: 5
     """)
-    with pytest.raises((ValidationError, ValueError)):
-        load_config(path)
+    cfg = load_config(path)
+    assert cfg.candidate.roles == []
+    assert cfg.candidate.remote_ok is True
 
 
-def test_empty_roles_raises():
-    with pytest.raises(ValidationError):
-        CandidateConfig(roles=[], locations=[])
+def test_empty_roles_is_valid():
+    # roles moved to CandidateProfile; CandidateConfig allows empty list
+    cfg = CandidateConfig(roles=[], locations=[])
+    assert cfg.roles == []
 
 
 def test_empty_locations_is_valid():

@@ -28,35 +28,12 @@ const form = reactive<Settings>({
     max_applications_per_day: 20,
     min_match_score: 0.6,
   },
-  candidate: {
-    remote_ok: true,
-    roles: [],
-    locations: [],
-  },
   application: {
     referral_source: '',
   },
 })
 
 const errors = ref<Record<string, string>>({})
-
-// Tag inputs
-const rolesInput = ref('')
-const locationsInput = ref('')
-
-function addRoleTag() {
-  const val = rolesInput.value.trim()
-  if (val && !form.candidate.roles.includes(val)) form.candidate.roles.push(val)
-  rolesInput.value = ''
-}
-function addLocationTag() {
-  const val = locationsInput.value.trim()
-  if (val && !form.candidate.locations.includes(val)) form.candidate.locations.push(val)
-  locationsInput.value = ''
-}
-function removeTag(list: string[], index: number) {
-  list.splice(index, 1)
-}
 
 // ------------------------------------------------------------------
 // Computed sums for weight validation warnings
@@ -88,11 +65,6 @@ async function loadSettings() {
   Object.assign(form.scoring, data.scoring)
   Object.assign(form.scoring.weights, data.scoring.weights)
   Object.assign(form.limits, data.limits)
-  Object.assign(form.candidate, {
-    remote_ok:  data.candidate.remote_ok,
-    roles:      data.candidate.roles ?? [],
-    locations:  data.candidate.locations ?? [],
-  })
   Object.assign(form.application, {
     referral_source: data.application?.referral_source ?? '',
   })
@@ -254,59 +226,6 @@ onMounted(loadSettings)
           />
         </div>
         <p class="text-xs text-gray-600 mt-2 ml-52">Set to 0 to disable the daily limit</p>
-      </section>
-
-      <!-- ============================================================ -->
-      <!-- Candidate Defaults -->
-      <!-- ============================================================ -->
-      <section>
-        <h2 class="text-sm font-semibold text-gray-200 mb-1">Candidate Defaults</h2>
-        <p class="text-xs text-gray-500 mb-6">Discovery and scoring defaults. Full profile is managed in the Profile view.</p>
-
-        <label class="flex items-center gap-2 text-sm cursor-pointer select-none mb-4">
-          <input type="checkbox" v-model="form.candidate.remote_ok" class="rounded border-gray-600 bg-gray-800 text-indigo-500" />
-          <span class="text-gray-300">Open to remote</span>
-        </label>
-
-        <div class="mb-4">
-          <label class="block text-xs text-gray-400 mb-1">Target Roles</label>
-          <div class="flex flex-wrap gap-1 mb-2">
-            <span
-              v-for="(tag, i) in form.candidate.roles"
-              :key="i"
-              class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
-            >
-              {{ tag }}
-              <button @click="removeTag(form.candidate.roles, i)" class="hover:text-white">&times;</button>
-            </span>
-          </div>
-          <input
-            v-model="rolesInput"
-            class="input w-full"
-            placeholder="Software Engineer… press Enter to add"
-            @keydown.enter.prevent="addRoleTag"
-          />
-        </div>
-
-        <div>
-          <label class="block text-xs text-gray-400 mb-1">Preferred Locations</label>
-          <div class="flex flex-wrap gap-1 mb-2">
-            <span
-              v-for="(tag, i) in form.candidate.locations"
-              :key="i"
-              class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
-            >
-              {{ tag }}
-              <button @click="removeTag(form.candidate.locations, i)" class="hover:text-white">&times;</button>
-            </span>
-          </div>
-          <input
-            v-model="locationsInput"
-            class="input w-full"
-            placeholder="Remote, New York… press Enter to add"
-            @keydown.enter.prevent="addLocationTag"
-          />
-        </div>
       </section>
 
       <!-- ============================================================ -->

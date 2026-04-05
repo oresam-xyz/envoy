@@ -66,8 +66,10 @@ class DiscoveryHandler:
             companies_updated=0,
         )
 
+        candidate = self._build_candidate_profile()
+
         for job in jobs:
-            if self._should_filter(job):
+            if self._should_filter(job, candidate):
                 result.filtered += 1
                 logger.debug(
                     "Filtered job: %s @ %s",
@@ -123,7 +125,7 @@ class DiscoveryHandler:
                 raw_json=job.raw,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
-            self._score_and_persist(job_id, job, company)
+            self._score_and_persist(job_id, job, company, candidate)
             result.new += 1
 
         return result
@@ -134,21 +136,18 @@ class DiscoveryHandler:
 
     def _build_candidate_profile(self) -> "CandidateProfile":
         from job_agent.candidate.profile import CandidateProfile, load_profile
-        c = self._config.candidate
         return load_profile(self._db) or CandidateProfile(
             first_name="", last_name="", email="",
-            remote_ok=c.remote_ok,
-            locations=list(c.locations),
         )
 
-    def _score_and_persist(self, job_id: int, job: "Job", company: "Company") -> None:
+    def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:
         """Score job and persist result. Never raises."""
         try:
             from job_agent.scoring.scorer import JobScorer
             from job_agent.utils.currency import CurrencyConverter
             converter = CurrencyConverter(self._db)
             result = JobScorer(self._config.scoring, converter=converter).score(
-                job, company, self._build_candidate_profile()
+                job, company, candidate
             )
             self._db.update_job_score(
                 job_id=job_id,
@@ -179,10 +178,8 @@ class DiscoveryHandler:
     # Filtering
     # ------------------------------------------------------------------
 
-    def _should_filter(self, job: Job) -> bool:
+    def _should_filter(self, job: Job, candidate: "CandidateProfile") -> bool:
         """Return True if the job should be excluded from storage."""
-        candidate = self._config.candidate
-
         # Role filter: title must contain at least one target role as a whole word.
         # Uses word-boundary matching so "Engineer" matches "Senior Engineer" but
         # not "Recruiter — Engineering" (department qualifier, not the role itself).

@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Annotated
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 
 class CandidateConfig(BaseModel):
-    roles: list[str] = Field(..., min_length=1, description="Target job titles to search for")
+    roles: list[str] = Field(default_factory=list, description="Target job titles to search for")
     locations: list[str] = Field(default_factory=list, description="Preferred locations")
     remote_ok: bool = True
 
@@ -127,7 +127,7 @@ class LLMConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
-    candidate: CandidateConfig
+    candidate: CandidateConfig = Field(default_factory=CandidateConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
     polling: PollingConfig = Field(default_factory=PollingConfig)
     email: EmailConfig = Field(default_factory=EmailConfig)
@@ -135,13 +135,6 @@ class AppConfig(BaseModel):
     enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
-
-    @field_validator("candidate", mode="before")
-    @classmethod
-    def candidate_required(cls, v: object) -> object:
-        if v is None:
-            raise ValueError("candidate section is required")
-        return v
 
 
 def load_config_from_db(db) -> AppConfig:
@@ -157,11 +150,6 @@ def load_config_from_db(db) -> AppConfig:
         return flat.get(key, default)
 
     raw = {
-        "candidate": {
-            "roles":      get("candidate.roles", []),
-            "locations":  get("candidate.locations", []),
-            "remote_ok":  get("candidate.remote_ok", True),
-        },
         "limits": {
             "max_applications_per_day": get("limits.max_applications_per_day", 20),
             "min_match_score":          get("limits.min_match_score", 0.6),

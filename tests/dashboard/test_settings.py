@@ -30,14 +30,10 @@ class TestTouchesScoring:
         # Any "scoring" key in the body triggers a rescore, even if empty
         assert _touches_scoring({"scoring": {}}) is True
 
-    def test_candidate_remote_ok_triggers(self):
-        assert _touches_scoring({"candidate": {"remote_ok": False}}) is True
-
-    def test_candidate_locations_triggers(self):
-        assert _touches_scoring({"candidate": {"locations": ["Cape Town"]}}) is True
-
-    def test_candidate_roles_does_not_trigger(self):
-        # roles is a discovery filter, not a scoring signal
+    def test_candidate_body_does_not_trigger(self):
+        # candidate fields moved to profile — settings no longer handles them
+        assert _touches_scoring({"candidate": {"remote_ok": False}}) is False
+        assert _touches_scoring({"candidate": {"locations": ["Cape Town"]}}) is False
         assert _touches_scoring({"candidate": {"roles": ["Engineer"]}}) is False
 
     def test_limits_does_not_trigger(self):
@@ -56,9 +52,9 @@ class TestTouchesScoring:
         }
         assert _touches_scoring(body) is True
 
-    def test_candidate_remote_ok_and_roles_triggers(self):
-        # remote_ok should trigger even when roles is also present
-        body = {"candidate": {"remote_ok": True, "roles": ["Developer"]}}
+    def test_candidate_does_not_trigger_with_scoring(self):
+        # candidate keys no longer affect scoring; only the scoring block does
+        body = {"scoring": {"weights": {"salary": 0.5}}, "candidate": {"remote_ok": True}}
         assert _touches_scoring(body) is True
 
 
@@ -84,8 +80,6 @@ def test_app(tmp_path):
     DatabaseTracker(db_path).close()
     apply_migration(db_path)
     db = DatabaseTracker(db_path)
-    # Seed at least one role so load_config_from_db passes CandidateConfig validation
-    db.set_setting("candidate.roles", ["Engineer"])
 
     app = FastAPI()
     app.state.db = db
@@ -107,7 +101,7 @@ class TestPutSettings:
         data = resp.json()
         assert "scoring" in data
         assert "limits" in data
-        assert "candidate" in data
+        assert "application" in data
 
     def test_put_non_scoring_does_not_enqueue_rescore(self, test_app):
         client, app, _ = test_app
@@ -147,28 +141,6 @@ class TestPutSettings:
         # so we just verify the response came back and settings were saved
         data = resp.json()
         assert data["scoring"]["weights"]["stability"] == pytest.approx(0.5)
-
-    def test_put_candidate_remote_ok_persists(self, test_app):
-        client, _, db = test_app
-        resp = client.put("/api/settings", json={"candidate": {"remote_ok": False}})
-        assert resp.status_code == 200
-        assert resp.json()["candidate"]["remote_ok"] is False
-
-    def test_put_candidate_roles_does_not_trigger_rescore(self, test_app):
-        client, _, _ = test_app
-        called = []
-        with patch(
-            "dashboard.api.routes.settings._background_rescore",
-            side_effect=lambda *a, **kw: called.append(True),
-        ):
-            resp = client.put(
-                "/api/settings",
-                json={"candidate": {"roles": ["Engineer", "Developer"]}},
-            )
-        assert resp.status_code == 200
-        # BackgroundTasks.add_task should not have been called with _background_rescore
-        # (TestClient would have executed it synchronously if added)
-        assert called == []
 
     def test_put_referral_source_persists(self, test_app):
         client, _, _ = test_app

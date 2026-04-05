@@ -92,13 +92,28 @@ def _import_gitlab_namespace_if_needed(body: dict, db: DatabaseTracker) -> int:
     return count
 
 
+def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) -> bool:
+    if old is None:
+        return bool(new.salary_floor)
+    return old.salary_floor != new.salary_floor or old.salary_currency != new.salary_currency
+
+
 @router.put("")
 def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+    existing = load_profile(db)
     try:
         profile = CandidateProfile.model_validate(body)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors())
     save_profile(db, profile)
+
+    if _salary_fields_changed(existing, profile):
+        # If the currency itself changed, stale conversions for the old currency are invalid
+        if existing and existing.salary_currency != profile.salary_currency:
+            db.clear_salary_floor_conversions()
+        from job_agent.candidate.salary import compute_and_store_floor_conversions
+        compute_and_store_floor_conversions(profile, db)
+
     imported = _import_gitlab_namespace_if_needed(body, db)
     result = profile.model_dump()
     if imported:
