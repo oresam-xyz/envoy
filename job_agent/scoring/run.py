@@ -194,10 +194,10 @@ def rescore_all(config: AppConfig, db: DatabaseTracker) -> dict:
                 row["id"],
                 result.final_score,
                 result.breakdown_as_dict(),
-                result.disqualified,
+                result.status,
                 result.disqualify_reason,
             )
-            if result.disqualified:
+            if result.status == "disqualified":
                 disqualified += 1
             else:
                 rescored += 1

@@ -20,7 +20,7 @@ class ScoringResult:
     job_score:     float
     final_score:   float        # weighted blend: blend*company + (1-blend)*job
     signals:       list[SignalResult] = field(default_factory=list)
-    disqualified:  bool = False
+    status:        str = "active"   # "active" | "disqualified"
     disqualify_reason: str | None = None
 
     def breakdown_as_dict(self) -> dict:
@@ -28,7 +28,7 @@ class ScoringResult:
             "company_score":     self.company_score,
             "job_score":         self.job_score,
             "final_score":       self.final_score,
-            "disqualified":      self.disqualified,
+            "status":            self.status,
             "disqualify_reason": self.disqualify_reason,
             "signals": [
                 {

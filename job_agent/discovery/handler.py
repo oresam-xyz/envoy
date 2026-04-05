@@ -151,10 +151,10 @@ class DiscoveryHandler:
                 job_id=job_id,
                 score=result.final_score,
                 score_breakdown=result.breakdown_as_dict(),
-                disqualified=result.disqualified,
+                status=result.status,
                 disqualify_reason=result.disqualify_reason,
             )
-            if not result.disqualified and company.id is not None:
+            if result.status != "disqualified" and company.id is not None:
                 self._db.update_company_match_score(company.id, result.final_score)
         except Exception:
             logger.exception(

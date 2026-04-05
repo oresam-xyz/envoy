@@ -38,7 +38,7 @@ export interface ScoreBreakdown {
   company_score: number | null
   job_score: number | null
   final_score: number | null
-  disqualified: boolean
+  status: string
   disqualify_reason: string | null
   signals: SignalResult[]
 }

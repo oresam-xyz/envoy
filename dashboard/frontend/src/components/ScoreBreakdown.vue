@@ -24,7 +24,7 @@ function barColor(value: number | null): string {
       <span>Final: <span class="text-gray-200 font-semibold">{{ breakdown.final_score?.toFixed(2) ?? '—' }}</span></span>
     </div>
 
-    <div v-if="breakdown.disqualified" class="text-xs text-red-400 bg-red-900/30 rounded px-2 py-1">
+    <div v-if="breakdown.status === 'disqualified'" class="text-xs text-red-400 bg-red-900/30 rounded px-2 py-1">
       Disqualified: {{ breakdown.disqualify_reason ?? 'unknown' }}
     </div>
 

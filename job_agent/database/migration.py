@@ -115,6 +115,31 @@ def apply_migration(db_path: Path) -> None:
             if col not in existing_cols:
                 conn.execute(ddl)
 
+        # Phase 2.2b-r: disqualified boolean → status text
+        if "status" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+            conn.execute("UPDATE jobs SET status = 'disqualified' WHERE disqualified = 1")
+            # Backfill score_breakdown JSON: swap "disqualified" bool for "status" str
+            import json as _json
+            for row in conn.execute(
+                "SELECT id, score_breakdown FROM jobs WHERE score_breakdown IS NOT NULL"
+            ).fetchall():
+                try:
+                    bd = _json.loads(row[1])
+                    if "disqualified" in bd:
+                        bd["status"] = "disqualified" if bd.pop("disqualified") else "active"
+                        conn.execute(
+                            "UPDATE jobs SET score_breakdown=? WHERE id=?",
+                            (_json.dumps(bd), row[0]),
+                        )
+                except Exception:
+                    pass
+            # Drop old column — requires SQLite 3.35+; silently ignored on older versions
+            try:
+                conn.execute("ALTER TABLE jobs DROP COLUMN disqualified")
+            except Exception:
+                pass
+
         # 3. Unique partial index on dedup_hash (NULLs excluded — pre-existing rows safe)
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_dedup_hash "

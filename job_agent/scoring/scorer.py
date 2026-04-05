@@ -92,7 +92,6 @@ class JobScorer:
                 company_score=0.0,
                 job_score=0.0,
                 final_score=0.0,
-                disqualified=False,
             )
 
     # ------------------------------------------------------------------
@@ -115,7 +114,7 @@ class JobScorer:
                 company_score=0.0,
                 job_score=0.0,
                 final_score=0.0,
-                disqualified=True,
+                status="disqualified",
                 disqualify_reason=disqualify_reason,
             )
 

@@ -101,7 +101,7 @@ def test_rescore_all_writes_disqualified(scored_db, cfg):
     db, (j1, j2, j3) = scored_db
     rescore_all(cfg, db)
     row3 = db.get_job(j3)
-    assert row3["disqualified"] == 1
+    assert row3["status"] == "disqualified"
     assert row3["disqualify_reason"] is not None
 
 

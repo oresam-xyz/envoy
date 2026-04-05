@@ -139,10 +139,10 @@ def mdb(tmp_path):
 def test_update_job_score(mdb):
     job_id = mdb.upsert_job("test", "s1", title="SWE")
     breakdown = {"final_score": 0.75, "signals": []}
-    mdb.update_job_score(job_id, 0.75, breakdown, False, None)
+    mdb.update_job_score(job_id, 0.75, breakdown, "active", None)
     row = mdb.get_job(job_id)
     assert row["score"] == pytest.approx(0.75)
-    assert row["disqualified"] == 0
+    assert row["status"] == "active"
     assert row["disqualify_reason"] is None
     parsed = json.loads(row["score_breakdown"])
     assert parsed["final_score"] == pytest.approx(0.75)
@@ -150,8 +150,8 @@ def test_update_job_score(mdb):
 
 def test_update_job_score_disqualified(mdb):
     job_id = mdb.upsert_job("test", "s2", title="PM")
-    mdb.update_job_score(job_id, 0.0, {}, True, "company_blacklisted: fraud")
+    mdb.update_job_score(job_id, 0.0, {}, "disqualified", "company_blacklisted: fraud")
     row = mdb.get_job(job_id)
-    assert row["disqualified"] == 1
+    assert row["status"] == "disqualified"
     assert row["disqualify_reason"] == "company_blacklisted: fraud"
     assert row["score"] == pytest.approx(0.0)

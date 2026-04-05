@@ -68,7 +68,7 @@ def test_blacklisted_company_disqualifies(scorer, candidate):
     company = Company(name="BadCo", blacklisted=True, blacklist_reason="fraud")
     job = _make_job()
     result = scorer.score(job, company, candidate)
-    assert result.disqualified
+    assert result.status == "disqualified"
     assert result.final_score == 0.0
     assert "company_blacklisted" in result.disqualify_reason
 
@@ -80,7 +80,7 @@ def test_previously_applied_rejected_disqualifies(scorer, candidate):
         previous_application_outcome="rejected",
     )
     result = scorer.score(_make_job(), company, candidate)
-    assert result.disqualified
+    assert result.status == "disqualified"
     assert "previously_applied" in result.disqualify_reason
     assert "rejected" in result.disqualify_reason
 
@@ -92,14 +92,14 @@ def test_previously_applied_interviewed_not_disqualified(scorer, candidate):
         previous_application_outcome="interviewed",
     )
     result = scorer.score(_make_job(), company, candidate)
-    assert not result.disqualified
+    assert result.status == "active"
 
 
 def test_salary_below_floor_disqualifies(scorer):
     candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=100_000)
     job = _make_job(salary_max=80_000)
     result = scorer.score(job, Company(name="Acme"), candidate)
-    assert result.disqualified
+    assert result.status == "disqualified"
     assert result.disqualify_reason == "salary_below_floor"
 
 
@@ -107,7 +107,7 @@ def test_salary_at_floor_not_disqualified(scorer):
     candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=100_000)
     job = _make_job(salary_max=100_000)
     result = scorer.score(job, Company(name="Acme"), candidate)
-    assert not result.disqualified
+    assert result.status == "active"
 
 
 def test_location_mismatch_disqualifies(scorer):
@@ -119,7 +119,7 @@ def test_location_mismatch_disqualifies(scorer):
     )
     job = _make_job(remote=False, location="London")
     result = scorer.score(job, Company(name="Acme"), candidate)
-    assert result.disqualified
+    assert result.status == "disqualified"
     assert result.disqualify_reason == "location_mismatch"
 
 
@@ -132,7 +132,7 @@ def test_location_substring_match_not_disqualified(scorer):
     )
     job = _make_job(remote=False, location="cape town, SA")
     result = scorer.score(job, Company(name="Acme"), candidate)
-    assert not result.disqualified
+    assert result.status == "active"
 
 
 # ------------------------------------------------------------------

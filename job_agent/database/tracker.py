@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     discovered_at TEXT NOT NULL,
     score         REAL,
     score_breakdown   TEXT,       -- JSON ScoringResult breakdown
-    disqualified      INTEGER NOT NULL DEFAULT 0,
+    status            TEXT NOT NULL DEFAULT 'active',
     disqualify_reason TEXT,
     UNIQUE (source, external_id)
 );
@@ -329,14 +329,14 @@ class DatabaseTracker:
         job_id: int,
         score: float,
         score_breakdown: dict,
-        disqualified: bool,
+        status: str,
         disqualify_reason: str | None,
     ) -> None:
         """Write scoring results to the jobs row. Owned by the scorer — never
         touched by the upsert path."""
         self._conn.execute(
-            "UPDATE jobs SET score=?, score_breakdown=?, disqualified=?, disqualify_reason=? WHERE id=?",
-            (score, json.dumps(score_breakdown), int(disqualified), disqualify_reason, job_id),
+            "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=? WHERE id=?",
+            (score, json.dumps(score_breakdown), status, disqualify_reason, job_id),
         )
         self._conn.commit()
 
@@ -364,7 +364,7 @@ class DatabaseTracker:
                    c.name AS company_obj_name,
                    c.domain AS company_obj_domain
             FROM jobs j JOIN companies c ON j.company_id = c.id
-            WHERE j.disqualified = 0
+            WHERE j.status != 'disqualified'
             ORDER BY j.discovered_at DESC
             """
         ).fetchall()
