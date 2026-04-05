@@ -91,7 +91,7 @@ class ApplicationRunner:
 
         # 5. Resolve answers
         resolver = AnswerResolver(self._db, self._candidate, self._llm)
-        answers, blocked = resolver.resolve_form(form_spec, job)
+        answers, blocked = resolver.resolve_form(form_spec, job, app_id=app_id)
 
         # 6. Blocked questions → needs_input
         if blocked:
@@ -146,8 +146,12 @@ class ApplicationRunner:
                     items = [dict(r) for r in self._db.get_portfolio_items()]
                     _selected_projects = select_projects(items, job, self._llm)
                     _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm)
-                    # Always use the profile email so recruiters reach the tracked inbox
-                    _tailored_cv["email"] = self._candidate.email
+                    # Tag the CV email with +app{id} so replies link back to this application
+                    if self._candidate.email:
+                        user, _, domain = self._candidate.email.partition("@")
+                        _tailored_cv["email"] = f"{user}+app{app_id}@{domain}"
+                    else:
+                        _tailored_cv["email"] = self._candidate.email
                     pdf_bytes = render_pdf(
                         _tailored_cv,
                         photo_path=self._candidate.photo_path,

@@ -40,7 +40,7 @@ dependency in core infrastructure.
 | 5a    | Email Monitor — Gmail Infrastructure | Pending     | Normal   |
 | 5b    | Email Monitor — Classification + Linking | Pending | Normal   |
 | 5c    | Email Monitor — Dashboard Integration | Pending    | Normal   |
-| 6     | Orchestration                        | Pending     | Normal   |
+| 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
 | 7a    | Monitoring — Funnel Metrics + Time Axis | Pending  | Normal   |
 | 7b    | Monitoring — Segmented Metrics       | Pending     | Normal   |
@@ -948,6 +948,24 @@ enrichment:
     timeout_seconds: 15
     max_retries: 3
 ```
+
+---
+
+## Working Pattern — Implementation Prompts
+
+Non-trivial implementation tasks (new phases, significant features) are handed off
+via detailed prompt files written to `~/Downloads/`. This window handles design and
+conceptualisation; separate windows pick up the prompt files and execute them.
+
+Prompt files follow the naming convention `<phase_id>_<description>_prompt.md`:
+
+| File | Phase |
+|------|-------|
+| `~/Downloads/phase6_orchestrator_prompt.md` | Phase 6 — Orchestrator |
+| `~/Downloads/phase5a_email_monitor_prompt.md` | Phase 5a — Gmail Infrastructure |
+
+When a user says "let's do X next", discuss the design here then write the prompt
+to `~/Downloads/`. Do not start editing project files directly.
 
 ---
 

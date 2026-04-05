@@ -170,6 +170,7 @@ onMounted(() => {
         <table class="w-full text-sm border-collapse">
           <thead class="border-b border-gray-700">
             <tr>
+              <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Job ID</th>
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Company</th>
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Role</th>
               <th class="text-left px-4 py-3 text-xs text-gray-400 font-medium">Submitted</th>
@@ -184,6 +185,7 @@ onMounted(() => {
               class="border-b border-gray-800 last:border-0 hover:bg-gray-800/60 cursor-pointer transition-colors"
               @click="openApplication(app.id)"
             >
+              <td class="px-4 py-3 text-gray-500 text-xs font-mono">{{ app.job_id }}</td>
               <td class="px-4 py-3 text-gray-100 font-medium truncate max-w-[160px]">{{ app.company_name }}</td>
               <td class="px-4 py-3 text-gray-300 truncate max-w-[200px]">{{ app.job_title }}</td>
               <td class="px-4 py-3 text-gray-400 text-xs tabular-nums">{{ fmtDate(app.submitted_at) }}</td>
@@ -199,7 +201,7 @@ onMounted(() => {
             </tr>
 
             <tr v-if="!loading && applications.length === 0">
-              <td colspan="5" class="px-4 py-12 text-center text-gray-500">No applications yet</td>
+              <td colspan="6" class="px-4 py-12 text-center text-gray-500">No applications yet</td>
             </tr>
           </tbody>
         </table>

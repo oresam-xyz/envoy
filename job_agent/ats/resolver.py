@@ -139,7 +139,10 @@ class AnswerResolver:
     # ------------------------------------------------------------------
 
     def resolve_form(
-        self, form_spec: FormSpec, job: dict | None = None
+        self,
+        form_spec: FormSpec,
+        job: dict | None = None,
+        app_id: int | None = None,
     ) -> tuple[list[FilledAnswer], list[FormQuestion]]:
         """Resolve all questions in form_spec.
 
@@ -148,6 +151,7 @@ class AnswerResolver:
             blocked_questions are required fields that could not be resolved.
         """
         job = job or {}
+        self._app_id = app_id  # used by _level1_profile to tag the email field
         filled: list[FilledAnswer] = []
         blocked: list[FormQuestion] = []
 
@@ -249,6 +253,14 @@ class AnswerResolver:
         if "sponsor" in label_lower:
             val = _bool_to_yes_no(self._candidate.requires_sponsorship)
             return Resolution(answer=val, confidence=1.0, source="profile")
+
+        # Special case: email — tag with +app{id} for inbox linking (Phase 5a)
+        if "email" in label_lower and self._candidate.email:
+            app_id = getattr(self, "_app_id", None)
+            if app_id is not None:
+                user, _, domain = self._candidate.email.partition("@")
+                tagged = f"{user}+app{app_id}@{domain}"
+                return Resolution(answer=tagged, confidence=1.0, source="profile")
 
         # General mappings
         for substring, attr, transform in _L1_MAPPINGS:

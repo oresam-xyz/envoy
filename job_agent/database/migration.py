@@ -347,3 +347,45 @@ def apply_phase4e_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_phase5a_migration(db_path)
+
+
+_EMAIL_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS email_log (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id      TEXT UNIQUE NOT NULL,
+    application_id  INTEGER REFERENCES applications(id),
+    received_at     TEXT NOT NULL,
+    sender          TEXT,
+    subject         TEXT,
+    body_snippet    TEXT,
+    category        TEXT,
+    actioned        INTEGER NOT NULL DEFAULT 0,
+    raw_json        TEXT
+);
+"""
+
+
+def apply_phase5a_migration(db_path: Path) -> None:
+    """Apply Phase 5a schema: email_log table + email columns on applications.
+
+    Idempotent: safe to call on an existing database or a fresh one.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(_EMAIL_LOG_DDL)
+
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(applications)")}
+        for col, ddl in [
+            ("gmail_thread_id", "ALTER TABLE applications ADD COLUMN gmail_thread_id TEXT"),
+            ("email_status",    "ALTER TABLE applications ADD COLUMN email_status TEXT"),
+            ("last_email_at",   "ALTER TABLE applications ADD COLUMN last_email_at TEXT"),
+        ]:
+            if col not in existing:
+                conn.execute(ddl)
+
+        conn.commit()
+    finally:
+        conn.close()

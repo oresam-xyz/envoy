@@ -10,7 +10,7 @@ Cycle steps:
     2. rescore_all()           — score any unscored jobs
     3. retry_needs_input()     — re-attempt applications where blocked questions are now resolved
     4. apply_to_candidates()   — apply to qualifying jobs up to the daily limit
-    5. _poll_email()           — no-op stub (Phase 5)
+    5. _poll_email()           — poll Gmail inbox for employer responses (Phase 5a)
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from job_agent.application.runner import ApplicationRunner
 from job_agent.ats.mock_board import MockBoardATSAdapter
 from job_agent.candidate.profile import load_profile
 from job_agent.config import AppConfig, load_config, load_config_from_db
+from job_agent.credentials.store import CredentialsStore
 from job_agent.database.migration import apply_migration
 from job_agent.database.tracker import DatabaseTracker, _DEFAULT_DB
 from job_agent.discovery.run import run_discovery
@@ -46,9 +47,15 @@ logger = logging.getLogger("job_agent.orchestrator")
 class Orchestrator:
     """Coordinates discovery, scoring, and application submission."""
 
-    def __init__(self, config: AppConfig, db: DatabaseTracker) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        db: DatabaseTracker,
+        credentials_store: CredentialsStore | None = None,
+    ) -> None:
         self._config = config
         self._db = db
+        self._credentials_store = credentials_store or CredentialsStore()
 
         # ATS adapters — explicit list, not auto-discovered
         self._adapters = [MockBoardATSAdapter()]
@@ -68,6 +75,39 @@ class Orchestrator:
                 "Ollama unreachable — LLM features disabled",
                 extra={"phase": "orchestrator", "action": "llm_init"},
             )
+
+        # Email monitor — optional; skipped if credentials/profile unavailable
+        self._monitor = self._init_email_monitor()
+
+    # ------------------------------------------------------------------
+    # Initialisation helpers
+    # ------------------------------------------------------------------
+
+    def _init_email_monitor(self):
+        """Try to build an EmailMonitor. Returns None if credentials/address unavailable."""
+        from job_agent.email.monitor import EmailMonitor
+
+        try:
+            profile = load_profile(self._db)
+            if not profile or not profile.email:
+                logger.info(
+                    "Email monitor skipped: no candidate email in profile",
+                    extra={"phase": "orchestrator", "action": "email_monitor_init"},
+                )
+                return None
+            monitor = EmailMonitor(self._db, self._credentials_store, profile.email)
+            logger.info(
+                "Email monitor initialised",
+                extra={"phase": "orchestrator", "action": "email_monitor_init", "email": profile.email},
+            )
+            return monitor
+        except Exception as exc:
+            logger.warning(
+                "Email monitor unavailable: %s",
+                exc,
+                extra={"phase": "orchestrator", "action": "email_monitor_init"},
+            )
+            return None
 
     # ------------------------------------------------------------------
     # Public API
@@ -135,7 +175,7 @@ class Orchestrator:
         retried, retry_failed = self._retry_needs_input(runner)
         applied, needs_input, apply_failed = self._apply_to_candidates(runner)
 
-        self._poll_email()
+        emails = self._poll_email()
 
         return {
             **discovery_summary,
@@ -145,6 +185,7 @@ class Orchestrator:
             "applied": applied,
             "needs_input": needs_input,
             "apply_failed": apply_failed,
+            "emails_processed": len(emails),
         }
 
     # ------------------------------------------------------------------
@@ -247,9 +288,18 @@ class Orchestrator:
 
         return applied, needs_input, failed
 
-    def _poll_email(self) -> None:
-        # TODO Phase 5: initialise EmailMonitor and poll for new messages
-        pass
+    def _poll_email(self) -> list[dict]:
+        """Poll the Gmail inbox. Returns processed email dicts (empty if monitor unavailable)."""
+        if self._monitor is None:
+            return []
+        try:
+            return self._monitor.poll()
+        except Exception:
+            logger.exception(
+                "Email poll failed",
+                extra={"phase": "orchestrator", "action": "email_poll"},
+            )
+            return []
 
 
 # ------------------------------------------------------------------

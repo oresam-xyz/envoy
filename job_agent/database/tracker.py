@@ -876,6 +876,61 @@ class DatabaseTracker:
             (app_id,),
         ).fetchall()
 
+    # ------------------------------------------------------------------
+    # Phase 5a: Email
+    # ------------------------------------------------------------------
+
+    def log_email(
+        self,
+        message_id: str,
+        app_id: int | None,
+        received_at: str,
+        sender: str,
+        subject: str,
+        body_snippet: str,
+        raw_json: str,
+    ) -> int:
+        """Insert a new email_log row. Returns the inserted row id.
+
+        Skips silently if message_id already exists (idempotent).
+        """
+        cur = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO email_log
+                (message_id, application_id, received_at, sender, subject, body_snippet, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (message_id, app_id, received_at, sender, subject, body_snippet, raw_json),
+        )
+        self._conn.commit()
+        return cur.lastrowid or 0
+
+    def get_email_log_by_message_id(self, message_id: str) -> sqlite3.Row | None:
+        """Return the email_log row for message_id, or None (used for dedup)."""
+        return self._conn.execute(
+            "SELECT * FROM email_log WHERE message_id = ?", (message_id,)
+        ).fetchone()
+
+    def update_application_email_status(
+        self,
+        app_id: int,
+        gmail_thread_id: str | None,
+        email_status: str,
+        last_email_at: str,
+    ) -> None:
+        """Update email-related fields on an application row."""
+        self._conn.execute(
+            """
+            UPDATE applications
+            SET gmail_thread_id = COALESCE(?, gmail_thread_id),
+                email_status    = ?,
+                last_email_at   = ?
+            WHERE id = ?
+            """,
+            (gmail_thread_id, email_status, last_email_at, app_id),
+        )
+        self._conn.commit()
+
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str
     ) -> None:
