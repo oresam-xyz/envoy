@@ -95,18 +95,36 @@ class ApplicationRunner:
 
         # 6. Blocked questions → needs_input
         if blocked:
-            blocked_dicts = [
-                {
-                    "question_label": q.label,
-                    "field_type":     q.field_type,
-                    "required":       q.required,
-                    "options_json":   (
-                        json.dumps([{"label": o.label, "value": o.value} for o in q.options])
-                        if q.options else None
-                    ),
-                }
-                for q in blocked
-            ]
+            blocked_dicts = []
+            for q in blocked:
+                suggestion = None
+                if self._llm:
+                    try:
+                        from job_agent.llm.answer import generate_answer
+                        # For select fields, append options to the label so the LLM
+                        # can pick a valid value rather than inventing free text.
+                        hint_q = q
+                        if q.options:
+                            from dataclasses import replace
+                            option_list = ", ".join(o.label for o in q.options)
+                            hint_q = replace(q, label=f"{q.label} (options: {option_list})")
+                        suggestion = generate_answer(hint_q, job, self._candidate, self._llm)
+                    except Exception:
+                        logger.debug(
+                            "Suggestion generation failed for %r", q.label, exc_info=True
+                        )
+                blocked_dicts.append(
+                    {
+                        "question_label":  q.label,
+                        "field_type":      q.field_type,
+                        "required":        q.required,
+                        "options_json":    (
+                            json.dumps([{"label": o.label, "value": o.value} for o in q.options])
+                            if q.options else None
+                        ),
+                        "suggested_answer": suggestion,
+                    }
+                )
             self._db.save_blocked_questions(app_id, job_id, blocked_dicts)
             self._db.update_application_state(app_id, "needs_input")
             logger.info(

@@ -221,7 +221,7 @@ def resolve_application(
             )
         else:
             # accept or edit — normalize via LLM if available, else use raw
-            normalized = _normalize(item.answer, bq["field_type"])
+            normalized = _normalize(item.answer, bq["field_type"], db)
             conn.execute(
                 """
                 UPDATE blocked_questions
@@ -422,7 +422,91 @@ def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
     }
 
 
-def _normalize(raw: str, field_type: str) -> str:
+# ------------------------------------------------------------------
+# POST /api/applications/{id}/suggest
+# ------------------------------------------------------------------
+
+class SuggestBody(BaseModel):
+    blocked_question_id: int
+
+
+@router.post("/{app_id}/suggest")
+def suggest_answer(
+    app_id: int,
+    body: SuggestBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Generate an LLM suggestion for a blocked question on demand."""
+    conn = db._conn
+
+    bq = conn.execute(
+        "SELECT * FROM blocked_questions WHERE id = ? AND application_id = ?",
+        (body.blocked_question_id, app_id),
+    ).fetchone()
+    if bq is None:
+        raise HTTPException(status_code=404, detail="Blocked question not found")
+
+    job_row = conn.execute(
+        "SELECT j.* FROM applications a JOIN jobs j ON a.job_id = j.id WHERE a.id = ?",
+        (app_id,),
+    ).fetchone()
+    if job_row is None:
+        raise HTTPException(status_code=404, detail="Job not found for application")
+
+    from job_agent.candidate.profile import load_profile
+    from job_agent.llm.client import LLMClient
+    from job_agent.llm.answer import generate_answer
+    from job_agent.ats.schemas import FormQuestion, QuestionOption
+
+    profile = load_profile(db)
+    if profile is None:
+        raise HTTPException(status_code=400, detail="No candidate profile configured")
+
+    options: list[QuestionOption] = []
+    if bq["options_json"]:
+        try:
+            raw_opts = json.loads(bq["options_json"])
+            for opt in raw_opts:
+                if isinstance(opt, str):
+                    options.append(QuestionOption(label=opt, value=opt))
+                else:
+                    options.append(QuestionOption(label=opt["label"], value=opt["value"]))
+        except (json.JSONDecodeError, TypeError, KeyError):
+            pass
+
+    label = bq["question_label"]
+    if options:
+        option_list = ", ".join(o.label for o in options)
+        label = f"{label} (options: {option_list})"
+
+    question = FormQuestion(
+        name="answer",
+        label=label,
+        field_type=bq["field_type"],
+        required=bool(bq["required"]),
+        options=options,
+    )
+
+    try:
+        cfg = db.get_settings()
+        base_url = cfg.get("llm.base_url", "http://localhost:11434")
+        model = cfg.get("llm.model", "qwen2.5")
+        with LLMClient(base_url, model) as llm:
+            suggestion = generate_answer(question, dict(job_row), profile, llm)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"LLM generation failed: {exc}")
+
+    # Persist the suggestion back to the DB for next time
+    conn.execute(
+        "UPDATE blocked_questions SET suggested_answer = ? WHERE id = ?",
+        (suggestion, body.blocked_question_id),
+    )
+    conn.commit()
+
+    return {"suggested_answer": suggestion}
+
+
+def _normalize(raw: str, field_type: str, db: DatabaseTracker | None = None) -> str:
     """Attempt LLM normalization; fall back to raw on any failure."""
     try:
         from job_agent.llm.client import LLMClient
@@ -435,7 +519,10 @@ def _normalize(raw: str, field_type: str) -> str:
             field_type=field_type,
             required=True,
         )
-        with LLMClient() as llm:
+        cfg = db.get_settings() if db else {}
+        base_url = cfg.get("llm.base_url", "http://localhost:11434")
+        model = cfg.get("llm.model", "qwen2.5")
+        with LLMClient(base_url, model) as llm:
             return normalize_answer(raw, fq, llm)
     except Exception:
         return raw

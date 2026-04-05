@@ -10,13 +10,35 @@ const { show } = useToast()
 
 // Local answer state keyed by blocked_question id
 const answers = reactive<Record<number, string>>({})
+const generating = reactive<Record<number, boolean>>({})
 
-// Initialise answers from suggestions
+// Initialise answers from pre-computed suggestions
 for (const q of props.app.blocked_questions) {
   answers[q.id] = q.suggested_answer ?? ''
+  generating[q.id] = false
 }
 
 const submitting = ref(false)
+
+async function generateSuggestion(questionId: number) {
+  generating[questionId] = true
+  try {
+    const res = await fetch(`/api/applications/${props.app.id}/suggest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blocked_question_id: questionId }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Generation failed' }))
+      show(err.detail ?? 'Generation failed', 'error')
+      return
+    }
+    const data = await res.json()
+    answers[questionId] = data.suggested_answer ?? ''
+  } finally {
+    generating[questionId] = false
+  }
+}
 
 async function submitAnswers() {
   submitting.value = true
@@ -108,10 +130,15 @@ function clearAnswer(id: number) {
 
         <div class="flex gap-2">
           <button
-            class="text-xs px-2 py-1 rounded bg-indigo-700 hover:bg-indigo-600 text-white transition-colors"
-            @click="answers[q.id] = q.suggested_answer ?? ''"
+            class="text-xs px-2 py-1 rounded bg-indigo-700 hover:bg-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-colors flex items-center gap-1"
+            :disabled="generating[q.id]"
+            @click="generateSuggestion(q.id)"
           >
-            Use suggestion
+            <svg v-if="generating[q.id]" class="animate-spin h-3 w-3" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
+              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+            </svg>
+            {{ generating[q.id] ? 'Generating…' : 'Use suggestion' }}
           </button>
           <button
             class="text-xs px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors"
