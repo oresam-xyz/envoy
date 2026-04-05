@@ -162,6 +162,11 @@ class ApplicationRunner:
                     job, None, self._candidate, _selected_projects, _tailored_cv, self._llm
                 )
                 logger.info("Cover letter generated for job_id=%s", job_id)
+                self._db._conn.execute(
+                    "UPDATE applications SET cover_letter = ? WHERE id = ?",
+                    (cover_letter_text, app_id),
+                )
+                self._db._conn.commit()
             except Exception:
                 logger.warning(
                     "Cover letter generation failed for job_id=%s", job_id, exc_info=True
