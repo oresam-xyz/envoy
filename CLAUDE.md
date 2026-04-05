@@ -15,6 +15,7 @@ in core infrastructure.
 | 2.1   | Discovery Infrastructure             | Complete    | —        |
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
+| 2.2c  | Company Enrichment History           | Pending     | Normal   |
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
 | 2.3e  | Remaining job board adapters         | Pending     | Normal   |
