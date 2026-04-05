@@ -43,7 +43,6 @@ def _make_candidate(**kwargs) -> CandidateProfile:
         salary_currency="ZAR",
         remote_ok=True,
         locations=["Cape Town"],
-        referral_source="LinkedIn",
         gender_identity="Woman",
         veteran_status="I am not a veteran",
         disability_status="I don't have a disability",

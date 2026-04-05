@@ -5,11 +5,13 @@ PUT /api/settings
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
-from job_agent.database.tracker import DatabaseTracker
+from job_agent.database.tracker import DatabaseTracker, _DEFAULT_DB
+from job_agent.config import load_config_from_db
 from ..deps import get_db
 
 router = APIRouter()
@@ -84,6 +86,32 @@ def _validate_settings(body: dict) -> list[str]:
 
 
 # ------------------------------------------------------------------
+# Background rescore
+# ------------------------------------------------------------------
+
+def _touches_scoring(body: dict) -> bool:
+    """Return True if the update contains any scoring-relevant changes.
+
+    scoring.* weights and blend directly affect every score.
+    candidate.remote_ok and candidate.locations affect the remote signal
+    and location disqualifier. candidate.roles and limit/application keys
+    do not change scores so they don't warrant a rescore.
+    """
+    if "scoring" in body:
+        return True
+    cand = body.get("candidate", {})
+    return bool({"remote_ok", "locations"} & cand.keys())
+
+
+def _background_rescore(db_path: Path) -> None:
+    """Rescore all jobs with a fresh DB connection. Runs in a background thread."""
+    from job_agent.scoring.run import rescore_all
+    with DatabaseTracker(db_path) as db:
+        config = load_config_from_db(db)
+        rescore_all(config, db)
+
+
+# ------------------------------------------------------------------
 # GET /api/settings
 # ------------------------------------------------------------------
 
@@ -97,7 +125,12 @@ def get_settings(db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @router.put("")
-def put_settings(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+def put_settings(
+    body: dict[str, Any],
+    background_tasks: BackgroundTasks,
+    request: Request,
+    db: DatabaseTracker = Depends(get_db),
+):
     errors = _validate_settings(body)
     if errors:
         raise HTTPException(status_code=422, detail=errors)
@@ -125,5 +158,11 @@ def put_settings(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
     application = body.get("application", {})
     if "referral_source" in application:
         db.set_setting("application.referral_source", application["referral_source"])
+
+    # Keep app-level config in sync so future in-process scoring uses new weights
+    request.app.state.config = load_config_from_db(db)
+
+    if _touches_scoring(body):
+        background_tasks.add_task(_background_rescore, _DEFAULT_DB)
 
     return _read_settings(db)

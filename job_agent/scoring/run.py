@@ -89,6 +89,10 @@ def _row_to_job(row: sqlite3.Row) -> Job:
     if "company" in keys and row["company"] is not None:
         d["company_name"] = row["company"]
 
+    # Map DB column "salary_currency" → Job field "currency"
+    if "salary_currency" in keys and row["salary_currency"] is not None:
+        d["currency"] = row["salary_currency"]
+
     for field in _JOB_FIELDS:
         if field in d:
             continue  # already set via alias
@@ -176,12 +180,22 @@ def rescore_all(config: AppConfig, db: DatabaseTracker) -> dict:
 
     Returns ``{"rescored": n, "disqualified": n}``.
     """
-    scorer = JobScorer(config.scoring)
+    from job_agent.candidate.salary import compute_and_store_floor_conversions, refresh_due
+
     profile = load_profile(db) or CandidateProfile(
         first_name="", last_name="", email="",
         remote_ok=config.candidate.remote_ok,
         locations=list(config.candidate.locations),
     )
+
+    # Lazy weekly refresh — only when stored conversions are stale or missing
+    if refresh_due(db):
+        compute_and_store_floor_conversions(profile, db)
+
+    stored = db.get_salary_floor_conversions()
+    floor_cache = {k: v[0] for k, v in stored.items()}
+
+    scorer = JobScorer(config.scoring, floor_cache=floor_cache)
     rows = db.get_jobs_for_scoring()
     rescored = disqualified = 0
     for row in rows:

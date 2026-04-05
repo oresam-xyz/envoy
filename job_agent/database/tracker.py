@@ -128,6 +128,7 @@ class DatabaseTracker:
         ats_type: str | None = None,
         salary_min: int | None = None,
         salary_max: int | None = None,
+        salary_currency: str | None = None,
         description: str | None = None,
         raw_json: dict | None = None,
         score: float | None = None,
@@ -139,23 +140,26 @@ class DatabaseTracker:
             """
             INSERT INTO jobs
                 (source, external_id, title, company, location, url, apply_url,
-                 ats_type, salary_min, salary_max, description, raw_json, discovered_at, score)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ats_type, salary_min, salary_max, salary_currency,
+                 description, raw_json, discovered_at, score)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, external_id) DO UPDATE SET
-                title        = excluded.title,
-                company      = excluded.company,
-                location     = excluded.location,
-                url          = excluded.url,
-                apply_url    = excluded.apply_url,
-                ats_type     = excluded.ats_type,
-                salary_min   = excluded.salary_min,
-                salary_max   = excluded.salary_max,
-                description  = excluded.description,
-                raw_json     = excluded.raw_json,
-                score        = excluded.score
+                title           = excluded.title,
+                company         = excluded.company,
+                location        = excluded.location,
+                url             = excluded.url,
+                apply_url       = excluded.apply_url,
+                ats_type        = excluded.ats_type,
+                salary_min      = excluded.salary_min,
+                salary_max      = excluded.salary_max,
+                salary_currency = excluded.salary_currency,
+                description     = excluded.description,
+                raw_json        = excluded.raw_json,
+                score           = excluded.score
             """,
             (source, external_id, title, company, location, url, apply_url,
-             ats_type, salary_min, salary_max, description, raw, now, score),
+             ats_type, salary_min, salary_max, salary_currency,
+             description, raw, now, score),
         )
         self._conn.commit()
         if cur.lastrowid:
@@ -168,6 +172,78 @@ class DatabaseTracker:
 
     def get_job(self, job_id: int) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+    # ------------------------------------------------------------------
+    # Exchange rates
+    # ------------------------------------------------------------------
+
+    def get_exchange_rate(
+        self, from_currency: str, to_currency: str
+    ) -> tuple[float, str] | None:
+        """Return (rate, fetched_at ISO string) or None if not cached."""
+        row = self._conn.execute(
+            "SELECT rate, fetched_at FROM exchange_rates "
+            "WHERE from_currency = ? AND to_currency = ?",
+            (from_currency.upper(), to_currency.upper()),
+        ).fetchone()
+        return (row["rate"], row["fetched_at"]) if row else None
+
+    def save_exchange_rate(
+        self, from_currency: str, to_currency: str, rate: float
+    ) -> None:
+        """Upsert an exchange rate, updating fetched_at to now."""
+        self._conn.execute(
+            """
+            INSERT INTO exchange_rates (from_currency, to_currency, rate, fetched_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(from_currency, to_currency) DO UPDATE SET
+                rate       = excluded.rate,
+                fetched_at = excluded.fetched_at
+            """,
+            (from_currency.upper(), to_currency.upper(), rate, _now()),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Salary floor conversions
+    # ------------------------------------------------------------------
+
+    def get_salary_floor_conversions(self) -> dict[str, tuple[float, str]]:
+        """Return {target_currency: (converted_amount, computed_at ISO string)}."""
+        rows = self._conn.execute(
+            "SELECT target_currency, converted_amount, computed_at "
+            "FROM salary_floor_conversions"
+        ).fetchall()
+        return {r["target_currency"]: (r["converted_amount"], r["computed_at"]) for r in rows}
+
+    def save_salary_floor_conversions(self, conversions: dict[str, float]) -> None:
+        """Upsert {target_currency: amount}, stamping computed_at to now."""
+        now = _now()
+        for currency, amount in conversions.items():
+            self._conn.execute(
+                """
+                INSERT INTO salary_floor_conversions
+                    (target_currency, converted_amount, computed_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(target_currency) DO UPDATE SET
+                    converted_amount = excluded.converted_amount,
+                    computed_at      = excluded.computed_at
+                """,
+                (currency.upper(), amount, now),
+            )
+        self._conn.commit()
+
+    def get_distinct_job_currencies(self) -> list[str]:
+        """Return all distinct non-null currency codes found in the jobs table."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT salary_currency FROM jobs WHERE salary_currency IS NOT NULL"
+        ).fetchall()
+        return [r["salary_currency"].upper() for r in rows if r["salary_currency"]]
+
+    def clear_salary_floor_conversions(self) -> None:
+        """Delete all stored floor conversions (called when salary_currency changes)."""
+        self._conn.execute("DELETE FROM salary_floor_conversions")
+        self._conn.commit()
 
     # ------------------------------------------------------------------
     # Applications

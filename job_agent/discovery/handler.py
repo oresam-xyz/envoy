@@ -15,6 +15,7 @@ Knows nothing about where jobs came from — that is the orchestrator's concern.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -117,6 +118,7 @@ class DiscoveryHandler:
                 ats_type=ats_type,
                 salary_min=job.salary_min,
                 salary_max=job.salary_max,
+                salary_currency=job.currency,
                 description=job.description,
                 raw_json=job.raw,
             )
@@ -143,7 +145,9 @@ class DiscoveryHandler:
         """Score job and persist result. Never raises."""
         try:
             from job_agent.scoring.scorer import JobScorer
-            result = JobScorer(self._config.scoring).score(
+            from job_agent.utils.currency import CurrencyConverter
+            converter = CurrencyConverter(self._db)
+            result = JobScorer(self._config.scoring, converter=converter).score(
                 job, company, self._build_candidate_profile()
             )
             self._db.update_job_score(
@@ -179,10 +183,15 @@ class DiscoveryHandler:
         """Return True if the job should be excluded from storage."""
         candidate = self._config.candidate
 
-        # Role filter: title must contain at least one target role
+        # Role filter: title must contain at least one target role as a whole word.
+        # Uses word-boundary matching so "Engineer" matches "Senior Engineer" but
+        # not "Recruiter — Engineering" (department qualifier, not the role itself).
         if candidate.roles:
             title_lower = job.title.lower()
-            if not any(role.lower() in title_lower for role in candidate.roles):
+            if not any(
+                re.search(r'\b' + re.escape(role.lower()) + r'\b', title_lower)
+                for role in candidate.roles
+            ):
                 return True
 
         # Location / remote filter

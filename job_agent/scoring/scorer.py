@@ -13,6 +13,8 @@ import logging
 import math
 from datetime import date, datetime, timezone
 
+from typing import TYPE_CHECKING
+
 from job_agent.config import ScoringConfig
 from job_agent.discovery.schemas import Company, HeadcountTrend, Job
 from job_agent.candidate.profile import CandidateProfile
@@ -20,6 +22,9 @@ from job_agent.scoring.schemas import (
     ScoringResult,
     SignalResult,
 )
+
+if TYPE_CHECKING:
+    from job_agent.utils.currency import CurrencyConverter
 
 logger = logging.getLogger("job_agent.scoring.scorer")
 
@@ -66,8 +71,15 @@ def _days_ago(dt: datetime | None) -> float | None:
 class JobScorer:
     """Score a (job, company, candidate) triple deterministically."""
 
-    def __init__(self, config: ScoringConfig) -> None:
+    def __init__(
+        self,
+        config: ScoringConfig,
+        converter: "CurrencyConverter | None" = None,
+        floor_cache: dict[str, float] | None = None,
+    ) -> None:
         self._config = config
+        self._converter = converter
+        self._floor_cache: dict[str, float] = floor_cache or {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -166,9 +178,12 @@ class JobScorer:
         if (
             job.salary_max is not None
             and (candidate.salary_floor or 0) > 0
-            and job.salary_max < candidate.salary_floor
         ):
-            return "salary_below_floor"
+            floor_in_job_currency = self._floor_in_currency(
+                job.currency, candidate.salary_floor, candidate.salary_currency
+            )
+            if job.salary_max < floor_in_job_currency:
+                return "salary_below_floor"
 
         if (
             not job.remote
@@ -358,6 +373,7 @@ class JobScorer:
 
         salary_min = job.salary_min
         salary_max = job.salary_max
+        job_currency = job.currency
 
         # Fallback: use company p50 as a proxy
         if salary_min is None and salary_max is None:
@@ -372,14 +388,19 @@ class JobScorer:
                 )
             salary_min = p50
             salary_max = p50
+            job_currency = None  # p50 currency unknown, skip conversion
 
-        if salary_min is not None and salary_min > floor * 1.2:
+        # Convert the candidate's floor into the job's currency for comparison.
+        # Job salary values stay in their native currency.
+        floor_jc = self._floor_in_currency(job_currency, floor, candidate.salary_currency)
+
+        if salary_min is not None and salary_min > floor_jc * 1.2:
             value = 1.0
-        elif salary_min is not None and salary_min >= floor:
+        elif salary_min is not None and salary_min >= floor_jc:
             value = 0.7
-        elif salary_max is not None and salary_max >= floor:
+        elif salary_max is not None and salary_max >= floor_jc:
             value = 0.4
-        elif salary_max is not None and salary_max < floor:
+        elif salary_max is not None and salary_max < floor_jc:
             value = 0.0
         else:
             return SignalResult(
@@ -390,12 +411,18 @@ class JobScorer:
                 note="insufficient salary data",
             )
 
+        cand_currency = candidate.salary_currency
+        currency_note = (
+            f" (floor converted {cand_currency}→{job_currency})"
+            if job_currency and cand_currency and job_currency != cand_currency
+            else ""
+        )
         return SignalResult(
             name="salary",
             value=value,
             weight=weight,
             contributed=True,
-            note=f"min={salary_min}, max={salary_max}, floor={floor}",
+            note=f"min={salary_min}, max={salary_max}, floor={floor}{currency_note}",
         )
 
     def _recency_signal(self, job: Job, weight: float) -> SignalResult:
@@ -453,6 +480,55 @@ class JobScorer:
             contributed=True,
             note=note,
         )
+
+    # ------------------------------------------------------------------
+    # Currency helpers
+    # ------------------------------------------------------------------
+
+    def _floor_in_currency(
+        self,
+        job_currency: str | None,
+        raw_floor: float,
+        candidate_currency: str | None,
+    ) -> float:
+        """Return the candidate's salary floor expressed in *job_currency*.
+
+        Lookup order:
+        1. Pre-computed floor_cache (populated before the scoring loop) — zero API calls.
+        2. On-the-fly conversion via self._converter — fallback for unit tests or
+           first-run edge cases where the cache hasn't been populated yet.
+        3. Raw floor unchanged — if no currency info or no converter available.
+        """
+        if job_currency:
+            cached = self._floor_cache.get(job_currency.upper())
+            if cached is not None:
+                return cached
+        # Fallback: convert floor from candidate currency to job currency
+        if not job_currency or not candidate_currency:
+            return raw_floor
+        if job_currency.upper() == candidate_currency.upper():
+            return raw_floor
+        if self._converter is None:
+            return raw_floor
+        return self._converter.convert(raw_floor, candidate_currency, job_currency)
+
+    def _to_candidate_currency(
+        self,
+        amount: float,
+        from_currency: str | None,
+        to_currency: str | None,
+    ) -> float:
+        """Convert *amount* to the candidate's currency if a converter is available.
+
+        Kept for backwards-compatibility with external callers and tests.
+        """
+        if not from_currency or not to_currency:
+            return amount
+        if from_currency.upper() == to_currency.upper():
+            return amount
+        if self._converter is None:
+            return amount
+        return self._converter.convert(amount, from_currency, to_currency)
 
     # ------------------------------------------------------------------
     # Weighted average helper

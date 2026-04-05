@@ -152,6 +152,30 @@ def apply_migration(db_path: Path) -> None:
             "ON companies(normalised_name)"
         )
 
+        # 5. jobs.salary_currency — ISO 4217 code for the job's salary values
+        if "salary_currency" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN salary_currency TEXT")
+
+        # 6. exchange_rates cache table
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS exchange_rates (
+                from_currency  TEXT NOT NULL,
+                to_currency    TEXT NOT NULL,
+                rate           REAL NOT NULL,
+                fetched_at     TEXT NOT NULL,
+                PRIMARY KEY (from_currency, to_currency)
+            )
+        """)
+
+        # 7. Pre-converted candidate salary floor per target currency
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS salary_floor_conversions (
+                target_currency  TEXT PRIMARY KEY,
+                converted_amount REAL NOT NULL,
+                computed_at      TEXT NOT NULL
+            )
+        """)
+
         conn.commit()
     finally:
         conn.close()

@@ -9,7 +9,11 @@ from job_agent.database.tracker import DatabaseTracker
 
 @pytest.fixture
 def db(tmp_path):
-    tracker = DatabaseTracker(db_path=tmp_path / "test.db")
+    from job_agent.database.migration import apply_migration
+    db_path = tmp_path / "test.db"
+    DatabaseTracker(db_path=db_path).close()  # create base schema
+    apply_migration(db_path)
+    tracker = DatabaseTracker(db_path=db_path)
     yield tracker
     tracker.close()
 

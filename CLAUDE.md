@@ -3,9 +3,9 @@
 ## Project Overview
 
 Autonomous job application agent. Discovers listings, enriches company data,
-scores opportunities, applies, monitors a dedicated inbox, and forwards
-non-rejections to the candidate. Framework-agnostic — no Claude/MCP dependency
-in core infrastructure.
+scores opportunities, applies, monitors a dedicated inbox, and notifies the
+candidate of emails needing a response. Framework-agnostic — no Claude/MCP
+dependency in core infrastructure.
 
 ## Current Phase Status
 
@@ -15,6 +15,7 @@ in core infrastructure.
 | 2.1   | Discovery Infrastructure             | Complete    | —        |
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
+| 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2c  | Company Enrichment History           | Pending     | Normal   |
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
@@ -23,15 +24,19 @@ in core infrastructure.
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
+| 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
-| 3b    | Dashboard Settings (weights, prefs)  | Pending     | Normal   |
+| 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Pending     | Normal   |
-| 5     | Email Monitor                        | Pending     | Normal   |
+| 4e    | Application Submission Audit Log     | Pending     | Normal   |
+| 5a    | Email Monitor — Gmail Infrastructure | Pending     | Normal   |
+| 5b    | Email Monitor — Classification + Linking | Pending | Normal   |
+| 5c    | Email Monitor — Dashboard Integration | Pending    | Normal   |
 | 6     | Orchestration                        | Pending     | Normal   |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
 | 7     | Dashboard — Advanced Monitoring      | Pending     | Normal   |
@@ -217,6 +222,22 @@ dashboard/
     routes/     ← one file per view domain
 ```
 
+### Application submission audit log (Phase 4e)
+At submit time, `ApplicationRunner` stores the full `FilledForm` as JSON in a new
+`submitted_form_json` column on the `applications` table. Each answer includes the
+resolution source (`profile` | `learned_exact` | `learned_semantic` | `llm`) and
+confidence so the dashboard can render a per-question audit trail.
+
+Schema addition:
+```sql
+ALTER TABLE applications ADD COLUMN submitted_form_json TEXT;
+```
+
+Dashboard (Applications view — detail panel) renders this as a table:
+  Question | Answer | Source | Confidence
+
+This feeds into Phase 7 advanced monitoring (answer quality trends, LLM usage rate).
+
 ### Settings persistence (Phase 3b)
 `config.yaml` is loaded as defaults on first run and seeded into a `settings` table
 in SQLite. After that the DB is the live source of truth — `config.yaml` is not
@@ -238,6 +259,106 @@ Settings exposed in the dashboard UI:
 Mullvad VPN rotation script available for rate-limited sources. Interface:
 `IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
 to any specific adapter.
+
+### Ghosting signal (Phase 2.2b.1)
+Ghosting is tracked at the **company** level so it applies to all future
+listings from that company automatically.
+
+Signals added to the `Company` record:
+- `ghosted_count` — applications with no response after `ghosting_threshold_days`
+- `response_rate` — `responses / total_applications` for this company
+- `avg_response_days` — mean days to first response
+- `last_ghosted_at` — date of most recent ghost (used for decay)
+
+`ghosting_threshold_days` is a settings value (default 21). The clock starts
+at submission date, but resets if an `automated_ack` email is received (Phase
+5a) — a received ack means they at least processed the application.
+
+Scoring behaviour:
+- `ghosted_count >= 2` → hard disqualifier (configurable threshold)
+- `response_rate < 0.5` → soft penalty
+- Decay: ghosting events older than 12 months carry reduced weight
+
+Depends on Phase 5a email data to reset the clock accurately; can run on
+submission date alone before Phase 5 is implemented.
+
+### Interview prep kit (Phase 3c)
+When an application transitions to `interview_scheduled`, the agent generates
+a prep kit via LLM and stores it on the application record.
+
+Inputs to the LLM call:
+- Job description
+- Company enrichment data (Glassdoor, Levels, layoff history)
+- Candidate profile + portfolio
+- Application answers submitted (from `submitted_form_json`)
+
+Output (structured JSON stored in `applications.prep_kit_json`):
+- Likely interview questions (technical + behavioural)
+- Suggested talking points per question
+- Company-specific context (recent news, culture signals, known interview style)
+- Questions the candidate should ask the interviewer
+
+Surfaced in the dashboard Applications view as a "Prep Kit" panel when the
+application status is `interview_scheduled` or later.
+
+### Email monitor (Phase 5)
+Monitors a dedicated Gmail inbox for employer responses. Inbox address comes
+from `CandidateProfile.email` — no separate config field. Gmail-only; validated
+at `EmailMonitor` init time.
+
+**`+` alias addressing**: `ApplicationRunner` fills the form email field with
+`{user}+app{application_id}@gmail.com`. Gmail routes all `+*` variants to the
+same inbox; the `To:` header preserves the tag for instant application linking.
+This is opportunistic — many ATS/job boards strip `+` suffixes.
+
+**Linking fallback chain** (in priority order):
+1. `+app{id}` tag in `To:` header — direct DB lookup
+2. Gmail `thread_id` — stored on `applications` at auto-ack time
+3. LLM extracts company + role from subject/body → fuzzy match against `applications`
+4. Unlinked — logged to `email_log`, flagged for review in dashboard
+
+**Email categories**: `automated_ack`, `rejection`, `interview_invite`,
+`assessment`, `offer`, `follow_up_needed`, `unknown`.
+
+**Classifier**: keyword heuristics first (fast, free, covers ~80%); LLM
+fallback for ambiguous cases (Phase 5b).
+
+**Notifications** (non-rejection + unknown only — rejections are silent):
+- Discord webhook (`@here` for offers)
+- Browser push (Web Push API via dashboard)
+- Dashboard alert queue (persistent until dismissed)
+
+**No forwarding** — candidate replies directly from the job inbox. Notifications
+are the alert mechanism, not email forwarding.
+
+**OAuth**: `google-auth` library refreshes access tokens automatically using
+the stored refresh token. Manual re-auth only required if refresh token is
+revoked (surfaced as dashboard warning + one-time Discord alert).
+
+**DB additions**:
+```sql
+ALTER TABLE applications ADD COLUMN gmail_thread_id TEXT;
+ALTER TABLE applications ADD COLUMN email_status TEXT;
+ALTER TABLE applications ADD COLUMN last_email_at TIMESTAMP;
+
+CREATE TABLE email_log (
+    id INTEGER PRIMARY KEY,
+    message_id TEXT UNIQUE,
+    application_id INTEGER,
+    received_at TIMESTAMP,
+    sender TEXT,
+    subject TEXT,
+    body_snippet TEXT,
+    category TEXT,
+    actioned INTEGER DEFAULT 0,
+    raw_json TEXT
+);
+```
+
+**Config additions** (settings table, not config.yaml):
+- `email.forward_to` — personal address for notifications context (optional)
+- `notifications.discord_webhook_url`
+- `notifications.ntfy_topic`
 
 ---
 

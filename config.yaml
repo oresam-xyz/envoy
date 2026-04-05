@@ -1,10 +1,14 @@
 candidate:
   roles:
-    - "Software Engineer"
-    - "Backend Engineer"
+    - "Engineer"
+    - "Developer"
+    - "Architect"
   locations:
     - "Remote"
     - "New York, NY"
+    - "Cape Town"
+    - "Johannesburg"
+    - "Austin"
   remote_ok: true
   salary_floor: 120000
 
@@ -51,3 +55,7 @@ enrichment:
     use_playwright: false     # set true if plain HTTP fails (pip install playwright)
     timeout_seconds: 15
     max_retries: 3
+
+llm:
+  base_url: "http://localhost:11434"
+  model: "qwen2.5:7b"

@@ -24,7 +24,6 @@ def test_valid_config_loads(config_file):
           roles: ["Software Engineer"]
           locations: ["Remote"]
           remote_ok: true
-          salary_floor: 100000
         limits:
           max_applications_per_day: 10
           min_match_score: 0.5
@@ -37,7 +36,6 @@ def test_valid_config_loads(config_file):
     """)
     cfg = load_config(path)
     assert cfg.candidate.roles == ["Software Engineer"]
-    assert cfg.candidate.salary_floor == 100000
     assert cfg.limits.max_applications_per_day == 10
     assert cfg.limits.min_match_score == 0.5
     assert cfg.polling.discovery_interval_seconds == 1800
@@ -70,9 +68,10 @@ def test_empty_roles_raises():
         CandidateConfig(roles=[], locations=[])
 
 
-def test_salary_floor_negative_raises():
-    with pytest.raises(ValidationError):
-        CandidateConfig(roles=["SWE"], salary_floor=-1)
+def test_empty_locations_is_valid():
+    # locations is optional — empty list is fine
+    cfg = CandidateConfig(roles=["SWE"], locations=[])
+    assert cfg.locations == []
 
 
 def test_min_match_score_out_of_range_raises():

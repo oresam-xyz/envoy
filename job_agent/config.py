@@ -121,6 +121,11 @@ class ScoringConfig(BaseModel):
     weights: ScoringWeightsConfig = Field(default_factory=ScoringWeightsConfig)
 
 
+class LLMConfig(BaseModel):
+    base_url: str = "http://localhost:11434"
+    model: str = "qwen2.5"
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
@@ -129,6 +134,7 @@ class AppConfig(BaseModel):
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
 
     @field_validator("candidate", mode="before")
     @classmethod

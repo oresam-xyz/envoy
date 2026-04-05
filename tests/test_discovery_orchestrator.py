@@ -119,7 +119,7 @@ def test_run_one_adapter_passes_jobs_to_handler(migrated_db):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
         summary = orchestrator.run()
 
-    mock_handler.process.assert_called_once_with(jobs, source="jobspy")
+    mock_handler.process.assert_called_once_with(jobs, source="jobspy", skip_enrichment=False)
     assert summary.discovered == 3
     assert summary.new == 3
     assert summary.companies_created == 3
