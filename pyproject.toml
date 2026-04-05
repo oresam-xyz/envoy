@@ -17,6 +17,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+dashboard = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+]
 playwright = [
     "playwright>=1.44",
 ]

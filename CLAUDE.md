@@ -21,7 +21,7 @@ in core infrastructure.
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
 | 3     | ATS Adapter Layer                    | Pending     | Normal   |
-| 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Pending     | Normal   |
+| 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Pending     | Normal   |
 | 4     | Application Flow (core)              | Complete    | —        |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
@@ -30,6 +30,7 @@ in core infrastructure.
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 5     | Email Monitor                        | Pending     | Normal   |
 | 6     | Orchestration                        | Pending     | Normal   |
+| 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
 | 7     | Dashboard — Advanced Monitoring      | Pending     | Normal   |
 | 8     | Proactive Outreach                   | Pending     | Normal   |
 

@@ -1,0 +1,292 @@
+"""
+GET  /api/applications
+GET  /api/applications/blocked
+POST /api/applications/{id}/resolve
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+
+from job_agent.database.tracker import DatabaseTracker
+from ..deps import get_db
+
+router = APIRouter()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _fingerprint(label: str) -> str:
+    return hashlib.sha256(label.lower().strip().encode()).hexdigest()
+
+
+# ------------------------------------------------------------------
+# GET /api/applications
+# ------------------------------------------------------------------
+
+@router.get("")
+def list_applications(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(50, ge=1, le=200),
+    state: str | None = None,
+    db: DatabaseTracker = Depends(get_db),
+):
+    conn = db._conn
+    conditions: list[str] = []
+    params: list[Any] = []
+
+    if state:
+        conditions.append("COALESCE(a.state, 'pending') = ?")
+        params.append(state)
+
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+
+    total = conn.execute(
+        f"""
+        SELECT COUNT(*)
+        FROM applications a
+        JOIN jobs j ON a.job_id = j.id
+        {where}
+        """,
+        params,
+    ).fetchone()[0]
+
+    offset = (page - 1) * per_page
+    rows = conn.execute(
+        f"""
+        SELECT a.id, a.job_id, a.state, a.external_id, a.applied_at,
+               a.adapter, a.status,
+               j.title AS job_title,
+               COALESCE(c.name, j.company) AS company_name
+        FROM applications a
+        JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN companies c ON j.company_id = c.id
+        {where}
+        ORDER BY a.id DESC
+        LIMIT ? OFFSET ?
+        """,
+        params + [per_page, offset],
+    ).fetchall()
+
+    items = [
+        {
+            "id": r["id"],
+            "job_id": r["job_id"],
+            "job_title": r["job_title"],
+            "company_name": r["company_name"],
+            "state": r["state"] or "pending",
+            "adapter": r["adapter"],
+            "external_id": r["external_id"],
+            "submitted_at": r["applied_at"],
+        }
+        for r in rows
+    ]
+    return {"total": total, "page": page, "items": items}
+
+
+# ------------------------------------------------------------------
+# GET /api/applications/blocked
+# ------------------------------------------------------------------
+
+@router.get("/blocked")
+def get_blocked(db: DatabaseTracker = Depends(get_db)):
+    conn = db._conn
+
+    rows = conn.execute(
+        """
+        SELECT a.id AS app_id,
+               j.title AS job_title,
+               COALESCE(c.name, j.company) AS company_name,
+               bq.id AS bq_id,
+               bq.question_label,
+               bq.field_type,
+               bq.required,
+               bq.options_json,
+               bq.suggested_answer,
+               bq.status AS bq_status
+        FROM applications a
+        JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN companies c ON j.company_id = c.id
+        JOIN blocked_questions bq ON bq.application_id = a.id
+        WHERE a.state = 'needs_input' AND bq.status = 'pending'
+        ORDER BY a.id ASC, bq.id ASC
+        """
+    ).fetchall()
+
+    # Group by application
+    apps: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        aid = r["app_id"]
+        if aid not in apps:
+            apps[aid] = {
+                "id": aid,
+                "job_title": r["job_title"],
+                "company_name": r["company_name"],
+                "blocked_questions": [],
+            }
+        options: list[dict] = []
+        if r["options_json"]:
+            try:
+                raw_options = json.loads(r["options_json"])
+                # options_json may be list[str] or list[{label,value}]
+                for opt in raw_options:
+                    if isinstance(opt, str):
+                        options.append({"label": opt, "value": opt})
+                    else:
+                        options.append(opt)
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+        apps[aid]["blocked_questions"].append(
+            {
+                "id": r["bq_id"],
+                "question_label": r["question_label"],
+                "field_type": r["field_type"],
+                "required": bool(r["required"]),
+                "options": options,
+                "suggested_answer": r["suggested_answer"],
+                "status": r["bq_status"],
+            }
+        )
+
+    return list(apps.values())
+
+
+# ------------------------------------------------------------------
+# POST /api/applications/{id}/resolve
+# ------------------------------------------------------------------
+
+class AnswerItem(BaseModel):
+    blocked_question_id: int
+    answer: str
+    action: Literal["accept", "edit", "skip"]
+
+
+class ResolveBody(BaseModel):
+    answers: list[AnswerItem]
+
+
+@router.post("/{app_id}/resolve")
+def resolve_application(
+    app_id: int,
+    body: ResolveBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    conn = db._conn
+
+    # Validate application exists and is in needs_input state
+    app_row = conn.execute(
+        "SELECT id, state FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if app_row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if (app_row["state"] or "pending") != "needs_input":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application is in state '{app_row['state']}', not 'needs_input'",
+        )
+
+    now = _now()
+
+    for item in body.answers:
+        bq = conn.execute(
+            "SELECT * FROM blocked_questions WHERE id = ? AND application_id = ?",
+            (item.blocked_question_id, app_id),
+        ).fetchone()
+        if bq is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Blocked question {item.blocked_question_id} not found for this application",
+            )
+
+        if item.action == "skip":
+            if bq["required"]:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cannot skip required question {item.blocked_question_id}",
+                )
+            conn.execute(
+                "UPDATE blocked_questions SET status = 'skipped', resolved_at = ? WHERE id = ?",
+                (now, item.blocked_question_id),
+            )
+        else:
+            # accept or edit — normalize via LLM if available, else use raw
+            normalized = _normalize(item.answer, bq["field_type"])
+            conn.execute(
+                """
+                UPDATE blocked_questions
+                SET resolved_answer = ?, resolved_at = ?, status = 'resolved'
+                WHERE id = ?
+                """,
+                (normalized, now, item.blocked_question_id),
+            )
+            fingerprint = _fingerprint(bq["question_label"])
+            db.save_learned_answer(
+                fingerprint=fingerprint,
+                label=bq["question_label"],
+                field_type=bq["field_type"],
+                answer_value=normalized,
+                answer_raw=item.answer,
+                source="user_input",
+            )
+
+    conn.commit()
+
+    # Check if all required blocked questions are resolved or skipped
+    pending_required = conn.execute(
+        """
+        SELECT COUNT(*) FROM blocked_questions
+        WHERE application_id = ? AND required = 1 AND status = 'pending'
+        """,
+        (app_id,),
+    ).fetchone()[0]
+
+    if pending_required == 0:
+        try:
+            db.update_application_state(app_id, "ready_to_submit")
+        except ValueError:
+            pass  # already in a later state
+
+    remaining = conn.execute(
+        """
+        SELECT COUNT(*) FROM blocked_questions
+        WHERE application_id = ? AND required = 1 AND status = 'pending'
+        """,
+        (app_id,),
+    ).fetchone()[0]
+
+    updated_app = conn.execute(
+        "SELECT state FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+
+    return {
+        "state": updated_app["state"] if updated_app else "ready_to_submit",
+        "remaining_blocked": remaining,
+    }
+
+
+def _normalize(raw: str, field_type: str) -> str:
+    """Attempt LLM normalization; fall back to raw on any failure."""
+    try:
+        from job_agent.llm.client import LLMClient
+        from job_agent.llm.answer import normalize_answer
+        from job_agent.ats.schemas import FormQuestion
+
+        fq = FormQuestion(
+            name="answer",
+            label="answer",
+            field_type=field_type,
+            required=True,
+        )
+        with LLMClient() as llm:
+            return normalize_answer(raw, fq, llm)
+    except Exception:
+        return raw
