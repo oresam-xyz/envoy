@@ -52,6 +52,11 @@ def generate_answer(
         profile_lines.append(f"GitHub: {profile.github_url}")
     profile_summary = "\n".join(profile_lines)
 
+    resume_section = ""
+    if profile.resume_text:
+        # Trim to ~2000 chars — enough for experience + projects without blowing context
+        resume_section = f"\nRESUME:\n{profile.resume_text[:2000]}\n"
+
     prompt = textwrap.dedent(f"""
         You are helping a job applicant fill out a job application form.
 
@@ -61,8 +66,7 @@ def generate_answer(
         Description excerpt: {description_excerpt}
 
         CANDIDATE PROFILE:
-        {profile_summary}
-
+        {profile_summary}{resume_section}
         QUESTION:
         {question.label}
 

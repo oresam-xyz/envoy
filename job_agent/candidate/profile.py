@@ -18,12 +18,24 @@ jurisdiction-specific questions correctly.
 from __future__ import annotations
 
 import json
+import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from job_agent.database.tracker import DatabaseTracker
+
+logger = logging.getLogger("job_agent.candidate.profile")
+
+# Directories searched when resume_path is not absolute
+_RESUME_SEARCH_DIRS = [
+    Path.home() / ".job-agent",
+    Path.home() / ".job-agent" / "resumes",
+    Path.home() / "Documents" / "Jobs",
+    Path.home() / "Documents",
+]
 
 
 class CandidateProfile(BaseModel):
@@ -56,7 +68,9 @@ class CandidateProfile(BaseModel):
     linkedin_url: str | None = None
     github_url: str | None = None
     portfolio_url: str | None = None
-    resume_path: str | None = None          # absolute path to PDF
+    resume_path: str | None = None          # absolute or relative path to PDF
+    # Extracted resume text — populated at load time, never persisted to DB or API.
+    resume_text: str | None = Field(default=None, exclude=True)
 
     # EEO / demographic (all optional — candidate chooses what to disclose)
     gender_identity: str | None = None
@@ -65,12 +79,43 @@ class CandidateProfile(BaseModel):
     disability_status: str | None = None
 
 
+def _resolve_resume_path(resume_path: str) -> Path | None:
+    """Return an absolute Path for resume_path, searching common locations."""
+    p = Path(resume_path)
+    if p.is_absolute():
+        return p if p.exists() else None
+    for directory in _RESUME_SEARCH_DIRS:
+        candidate = directory / p.name
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def extract_resume_text(resume_path: str | None) -> str | None:
+    """Extract plain text from a PDF resume. Returns None on any failure."""
+    if not resume_path:
+        return None
+    resolved = _resolve_resume_path(resume_path)
+    if resolved is None:
+        logger.debug("Resume PDF not found: %s", resume_path)
+        return None
+    try:
+        import pdfplumber
+        with pdfplumber.open(resolved) as pdf:
+            return "\n".join(page.extract_text() or "" for page in pdf.pages).strip() or None
+    except Exception:
+        logger.debug("Failed to extract resume text from %s", resolved, exc_info=True)
+        return None
+
+
 def load_profile(db: "DatabaseTracker") -> CandidateProfile | None:
     """Load the candidate profile from the database, or return None if not set."""
     row = db.load_candidate_profile()
     if row is None:
         return None
-    return CandidateProfile.model_validate(row)
+    profile = CandidateProfile.model_validate(row)
+    profile.resume_text = extract_resume_text(profile.resume_path)
+    return profile
 
 
 def save_profile(db: "DatabaseTracker", profile: CandidateProfile) -> None:
