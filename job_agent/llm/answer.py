@@ -39,14 +39,18 @@ def generate_answer(
     title = job.get("title") or "this role"
     description_excerpt = (job.get("description") or "")[:800]
 
-    profile_summary = textwrap.dedent(f"""
-        Candidate: {profile.first_name} {profile.last_name}
-        Email: {profile.email}
-        Years of experience: {profile.years_of_experience or "not specified"}
-        Current company: {profile.current_company or "not specified"}
-        LinkedIn: {profile.linkedin_url or "not specified"}
-        GitHub: {profile.github_url or "not specified"}
-    """).strip()
+    # Only include profile fields that are actually set — omitting a field
+    # is safer than passing "not specified", which can prompt hallucination.
+    profile_lines = [f"Candidate: {profile.first_name} {profile.last_name}"]
+    if profile.years_of_experience:
+        profile_lines.append(f"Years of experience: {profile.years_of_experience}")
+    if profile.current_company:
+        profile_lines.append(f"Current company: {profile.current_company}")
+    if profile.linkedin_url:
+        profile_lines.append(f"LinkedIn: {profile.linkedin_url}")
+    if profile.github_url:
+        profile_lines.append(f"GitHub: {profile.github_url}")
+    profile_summary = "\n".join(profile_lines)
 
     prompt = textwrap.dedent(f"""
         You are helping a job applicant fill out a job application form.
@@ -63,8 +67,10 @@ def generate_answer(
         {question.label}
 
         Write a professional, specific, and concise answer (2-4 sentences for most questions,
-        longer if the question requires it). Ground the answer in the candidate's actual
-        background. Avoid generic phrases like "I am passionate about" or "I am a team player".
+        longer if the question requires it). Use ONLY the facts provided above — do not invent
+        company names, job titles, dates, or any other details not explicitly stated.
+        If a specific fact is unavailable, speak in general terms about skills and goals instead.
+        Avoid generic phrases like "I am passionate about" or "I am a team player".
         Return only the answer text, nothing else.
     """).strip()
 
