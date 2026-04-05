@@ -78,6 +78,8 @@ _L1_MAPPINGS: list[tuple[str, str, object]] = [
     ("gender",          "gender_identity",  None),
     ("veteran",         "veteran_status",   None),
     ("disability",      "disability_status", None),
+    ("current company", "current_company",  None),
+    ("current employer","current_company",  None),
     ("hear about",      "referral_source",  None),
     ("referral",        "referral_source",  None),
     ("how did you",     "referral_source",  None),
