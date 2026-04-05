@@ -24,14 +24,21 @@ VALID_STATUSES = {"discovered", "applied", "rejected", "responded", "interviewin
 
 # Phase 4 application flow states (separate from VALID_STATUSES above).
 # Transitions are forward-only: pending → form_fetched → (needs_input | ready_to_submit) → submitted
+# Phase 5b adds post-submission states driven by email classification.
 ApplicationState = str
-VALID_APPLICATION_STATES = {"pending", "form_fetched", "needs_input", "ready_to_submit", "submitted"}
+VALID_APPLICATION_STATES = {
+    "pending", "form_fetched", "needs_input", "ready_to_submit", "submitted",
+    # Post-submission (Phase 5b — email-driven)
+    "rejected", "interview_scheduled", "assessment_sent", "offer_received",
+}
 _STATE_TRANSITIONS: dict[str, set[str]] = {
-    "pending":          {"form_fetched"},
-    "form_fetched":     {"needs_input", "ready_to_submit"},
-    "needs_input":      {"ready_to_submit", "form_fetched"},  # form_fetched = retry after answers added
-    "ready_to_submit":  {"submitted"},
-    "submitted":        set(),
+    "pending":              {"form_fetched"},
+    "form_fetched":         {"needs_input", "ready_to_submit"},
+    "needs_input":          {"ready_to_submit", "form_fetched"},
+    "ready_to_submit":      {"submitted"},
+    "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
+    "assessment_sent":      {"rejected", "interview_scheduled"},
+    "interview_scheduled":  {"rejected", "offer_received"},
 }
 
 _DDL = """
@@ -909,6 +916,20 @@ class DatabaseTracker:
         """Return the email_log row for message_id, or None (used for dedup)."""
         return self._conn.execute(
             "SELECT * FROM email_log WHERE message_id = ?", (message_id,)
+        ).fetchone()
+
+    def update_email_log_category(self, message_id: str, category: str) -> None:
+        """Write the classified category back to the email_log row."""
+        self._conn.execute(
+            "UPDATE email_log SET category = ? WHERE message_id = ?",
+            (category, message_id),
+        )
+        self._conn.commit()
+
+    def get_application_by_thread_id(self, thread_id: str) -> "sqlite3.Row | None":
+        """Return an application linked to this Gmail thread_id, or None."""
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE gmail_thread_id = ?", (thread_id,)
         ).fetchone()
 
     def update_application_email_status(

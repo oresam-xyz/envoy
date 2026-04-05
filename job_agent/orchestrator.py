@@ -95,7 +95,7 @@ class Orchestrator:
                     extra={"phase": "orchestrator", "action": "email_monitor_init"},
                 )
                 return None
-            monitor = EmailMonitor(self._db, self._credentials_store, profile.email)
+            monitor = EmailMonitor(self._db, self._credentials_store, profile.email, llm_client=self._llm)
             logger.info(
                 "Email monitor initialised",
                 extra={"phase": "orchestrator", "action": "email_monitor_init", "email": profile.email},

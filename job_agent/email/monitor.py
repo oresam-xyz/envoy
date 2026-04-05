@@ -1,12 +1,11 @@
 """
-Email monitor — Phase 5a: Gmail infrastructure.
+Email monitor — Phase 5a/5b: Gmail infrastructure + email classification.
 
 Polls the candidate's Gmail inbox for employer responses, links them to
-application records via the +app{id} addressing scheme, and persists them
-to email_log.
+application records via the +app{id} addressing scheme, classifies them,
+and persists them to email_log.
 
-Phase 5b stubs (classification) and Phase 5c stubs (notifications) are
-present but raise NotImplementedError — do not implement them here.
+Phase 5c stubs (notifications) are present but raise NotImplementedError.
 """
 
 from __future__ import annotations
@@ -19,11 +18,13 @@ from email.utils import parsedate_to_datetime
 from datetime import timezone
 from typing import TYPE_CHECKING
 
+from job_agent.email.classifier import EmailClassifier
 from job_agent.email.gmail_client import GmailClient, GmailClientError
 
 if TYPE_CHECKING:
     from job_agent.credentials.store import CredentialsStore
     from job_agent.database.tracker import DatabaseTracker
+    from job_agent.llm.client import LLMClient
 
 logger = logging.getLogger("job_agent.email.monitor")
 
@@ -103,6 +104,7 @@ class EmailMonitor:
         db: DatabaseTracker,
         credentials_store: CredentialsStore,
         candidate_email: str,
+        llm_client: "LLMClient | None" = None,
     ) -> None:
         if not _is_gmail_address(candidate_email):
             raise EmailMonitorError(
@@ -128,14 +130,52 @@ class EmailMonitor:
 
         self._db = db
         self._candidate_email = candidate_email
+        self._classifier = EmailClassifier(llm_client)
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     def poll(self) -> list[dict]:
-        """Fetch and process all unread inbox messages. Returns processed email dicts."""
-        message_ids = self._client.list_unread_message_ids()
+        """Fetch and process new inbox messages since the last poll.
+
+        Uses the Gmail History API keyed on a stored historyId cursor — completely
+        independent of read/unread state. The user can read emails in Gmail without
+        breaking the monitor.
+
+        On the very first call (no stored cursor) the current historyId is seeded
+        and no messages are processed — subsequent polls catch everything from that
+        point forward.
+        """
+        from job_agent.email.gmail_client import GmailClientError
+
+        history_id = self._db.get_settings().get("email.gmail_history_id")
+
+        if not history_id:
+            # First run — seed the cursor and return; process nothing retroactively
+            current = self._client.get_current_history_id()
+            self._db.set_setting("email.gmail_history_id", current)
+            logger.info(
+                "Gmail history cursor seeded at %s — will pick up new messages from next poll",
+                current,
+                extra={"phase": "email_monitor", "action": "seed_history_id"},
+            )
+            return []
+
+        try:
+            message_ids, new_history_id = self._client.list_message_ids_since(history_id)
+        except GmailClientError as exc:
+            # historyId may have expired (Gmail purges after ~30 days of inactivity)
+            logger.warning(
+                "History cursor stale (%s) — reseeding: %s",
+                history_id,
+                exc,
+                extra={"phase": "email_monitor", "action": "history_expired"},
+            )
+            current = self._client.get_current_history_id()
+            self._db.set_setting("email.gmail_history_id", current)
+            return []
+
         results: list[dict] = []
         for msg_id in message_ids:
             try:
@@ -147,11 +187,14 @@ class EmailMonitor:
                     "Failed to process message",
                     extra={"phase": "email_monitor", "action": "process_message", "message_id": msg_id},
                 )
+
+        # Advance cursor even if some messages failed — avoids reprocessing on next poll
+        self._db.set_setting("email.gmail_history_id", new_history_id)
         return results
 
-    def classify(self, email: dict) -> str:
-        # TODO Phase 5b: keyword heuristics + LLM fallback
-        raise NotImplementedError("EmailMonitor.classify() — Phase 5b")
+    def classify(self, email: dict) -> tuple[str, float]:
+        """Classify an email dict. Returns (category, confidence). Never raises."""
+        return self._classifier.classify(email)
 
     def notify(self, email: dict, category: str) -> None:
         # TODO Phase 5c: Discord webhook, browser push, dashboard alert queue
@@ -165,9 +208,7 @@ class EmailMonitor:
         """Process a single message. Returns the email dict or None if already logged."""
         existing = self._db.get_email_log_by_message_id(message_id)
         if existing:
-            # Already processed — mark read in case it was missed last time
-            self._client.mark_read(message_id)
-            return None
+            return None  # Already processed (history API can return duplicates on reseed)
 
         raw = self._client.get_message(message_id)
         parsed = _parse_message(raw)
@@ -183,18 +224,62 @@ class EmailMonitor:
             raw_json=json.dumps(raw),
         )
 
-        if app_id is not None:
-            self._db.update_application_email_status(
-                app_id=app_id,
-                gmail_thread_id=parsed["thread_id"] or None,
-                email_status="received",
-                last_email_at=parsed["received_at"],
-            )
+        # --- Phase 5b: classify and write back category ---
+        category, confidence = self._classifier.classify(parsed)
+        self._db.update_email_log_category(message_id, category)
 
-        # Mark read only after successful DB write
-        self._client.mark_read(message_id)
+        if app_id is not None:
+            if confidence >= 0.7:
+                self._db.update_application_email_status(
+                    app_id=app_id,
+                    gmail_thread_id=parsed["thread_id"] or None,
+                    email_status=category,
+                    last_email_at=parsed["received_at"],
+                )
+                self._advance_application_state(app_id, category)
+            else:
+                logger.warning(
+                    "Low confidence classification (%.2f) — not updating application state",
+                    confidence,
+                    extra={
+                        "phase": "email_monitor",
+                        "action": "classify",
+                        "category": category,
+                        "message_id": message_id,
+                    },
+                )
 
         return {**parsed, "application_id": app_id}
+
+    # Category → application state mapping
+    _CATEGORY_TO_STATE: dict[str, str] = {
+        "rejection":        "rejected",
+        "interview_invite": "interview_scheduled",
+        "assessment":       "assessment_sent",
+        "offer":            "offer_received",
+    }
+
+    def _advance_application_state(self, app_id: int, category: str) -> None:
+        """Attempt to advance application state based on email category. Logs and continues on failure."""
+        new_state = self._CATEGORY_TO_STATE.get(category)
+        if new_state is None:
+            return  # automated_ack, follow_up_needed, unknown — no state change
+        try:
+            self._db.update_application_state(app_id, new_state)
+            logger.info(
+                "Application %d advanced to %s",
+                app_id,
+                new_state,
+                extra={"phase": "email_monitor", "action": "state_advance", "app_id": app_id, "state": new_state},
+            )
+        except ValueError as exc:
+            logger.warning(
+                "Could not advance application %d to %s: %s",
+                app_id,
+                new_state,
+                exc,
+                extra={"phase": "email_monitor", "action": "state_advance", "app_id": app_id},
+            )
 
     def _link_application(self, email: dict) -> int | None:
         """Try to link the email to an application record via +app{id} addressing."""
@@ -216,5 +301,11 @@ class EmailMonitor:
                 return None
             return app_id
 
-        # TODO Phase 5b: thread_id lookup → fuzzy LLM match → flag unlinked
+        # Step 2: thread_id lookup
+        if email.get("thread_id"):
+            row = self._db.get_application_by_thread_id(email["thread_id"])
+            if row:
+                return row["id"]
+
+        # TODO Phase 5b step 3: fuzzy LLM match → flag unlinked
         return None

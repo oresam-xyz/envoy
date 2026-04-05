@@ -14,6 +14,7 @@ dependency in core infrastructure.
 | 1     | Scaffolding                          | Complete    | —        |
 | 2.1   | Discovery Infrastructure             | Complete    | —        |
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
+| 2.2a.1| Glassdoor SA enrichment scraper      | Pending     | Normal   |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Pending     | Normal   |
@@ -37,7 +38,7 @@ dependency in core infrastructure.
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Pending     | Normal   |
 | 4e    | Application Submission Audit Log     | Complete    | —        |
 | 4f    | Phone Number Format Normalisation    | Pending     | Normal   |
-| 5a    | Email Monitor — Gmail Infrastructure | Pending     | Normal   |
+| 5a    | Email Monitor — Gmail Infrastructure | Complete    | —        |
 | 5b    | Email Monitor — Classification + Linking | Pending | Normal   |
 | 5c    | Email Monitor — Dashboard Integration | Pending    | Normal   |
 | 6     | Orchestration                        | Complete    | —        |
@@ -201,6 +202,28 @@ All enrichment providers use free access:
 - Layoffs.fyi → Airtable backend (free, key extracted from devtools)
 - Glassdoor → HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
 - Levels.fyi → internal API endpoint (discovered via devtools)
+
+### Glassdoor SA enrichment scraper (Phase 2.2a.1)
+The existing `GlassdoorProvider` targets `glassdoor.com` only and returns no data
+for South African companies (Capitec, PBT Group, etc.). SA companies are listed on
+`glassdoor.co.za` with the same Employer ID scheme (e.g. Capitec = EI_IE426668).
+
+**What it does:** Adds a SA domain fallback to the existing scraper — if a
+`glassdoor.com` search returns no match, retry against `glassdoor.co.za`.
+
+**How it works:**
+1. Existing search logic unchanged for `.com`
+2. On empty result, reconstruct search URL with `glassdoor.co.za` base
+3. Parse response using the same BeautifulSoup selectors (page structure is
+   identical — same React app, same data attributes)
+4. Playwright fallback path updated identically
+5. Integration test: Capitec Bank (EI_IE426668) as canonical SA canary
+
+**Key dependencies:** `job_agent/enrichment/providers/glassdoor.py` only —
+no schema or runner changes required.
+
+**Caveat:** SA `.co.za` pages may have stricter bot detection than `.com`.
+Test both httpx and Playwright paths before shipping.
 
 ### ATS two-phase apply (Phase 3)
 Every ATS adapter exposes two methods, not one:

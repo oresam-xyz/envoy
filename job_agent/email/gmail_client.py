@@ -59,15 +59,49 @@ class GmailClient:
         """Return the authenticated user's Gmail profile."""
         return self._service.users().getProfile(userId="me").execute()
 
-    def list_unread_message_ids(self, max_results: int = 100) -> list[str]:
-        """Return IDs of unread messages in the inbox."""
-        result = (
-            self._service.users()
-            .messages()
-            .list(userId="me", q="is:unread in:inbox", maxResults=max_results)
-            .execute()
-        )
-        return [m["id"] for m in result.get("messages", [])]
+    def get_current_history_id(self) -> str:
+        """Return the inbox's current historyId (used to seed the cursor on first run)."""
+        return self.get_profile()["historyId"]
+
+    def list_message_ids_since(self, start_history_id: str) -> tuple[list[str], str]:
+        """Return (message_ids_added, new_history_id) since start_history_id.
+
+        Uses the Gmail History API — independent of read/unread state.
+        Returns an empty list (and the same history_id) if nothing new has arrived.
+        Raises GmailClientError if the history has expired (historyId too old).
+        """
+        message_ids: list[str] = []
+        new_history_id = start_history_id
+        page_token = None
+
+        while True:
+            kwargs: dict = {
+                "userId": "me",
+                "startHistoryId": start_history_id,
+                "historyTypes": ["messageAdded"],
+                "labelId": "INBOX",
+            }
+            if page_token:
+                kwargs["pageToken"] = page_token
+
+            try:
+                result = self._service.users().history().list(**kwargs).execute()
+            except Exception as exc:
+                # 404 means historyId has expired — caller should reseed
+                raise GmailClientError(f"History API error: {exc}") from exc
+
+            for record in result.get("history", []):
+                for added in record.get("messagesAdded", []):
+                    msg_id = added["message"]["id"]
+                    if msg_id not in message_ids:
+                        message_ids.append(msg_id)
+
+            new_history_id = result.get("historyId", new_history_id)
+            page_token = result.get("nextPageToken")
+            if not page_token:
+                break
+
+        return message_ids, new_history_id
 
     def get_message(self, message_id: str) -> dict:
         """Fetch a full message by ID (format='full')."""
