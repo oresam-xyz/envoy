@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.discovery.schemas import Company
-from job_agent.enrichment.providers.levels import LevelsFyiProvider
+from envoy.discovery.schemas import Company
+from envoy.enrichment.providers.levels import LevelsFyiProvider
 
 
 def _make_provider() -> LevelsFyiProvider:

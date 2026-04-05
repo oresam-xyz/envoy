@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from job_agent.discovery.dedup import compute_dedup_hash, is_duplicate
+from envoy.discovery.dedup import compute_dedup_hash, is_duplicate
 
 
 # ---------------------------------------------------------------------------

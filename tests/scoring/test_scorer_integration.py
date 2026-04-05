@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, ScoringConfig
-from job_agent.database.migration import apply_migration
-from job_agent.database.tracker import DatabaseTracker
-from job_agent.scoring.run import rescore_all
+from envoy.config import AppConfig, CandidateConfig, ScoringConfig
+from envoy.database.migration import apply_migration
+from envoy.database.tracker import DatabaseTracker
+from envoy.scoring.run import rescore_all
 
 
 @pytest.fixture

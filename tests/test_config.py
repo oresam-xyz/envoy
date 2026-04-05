@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from job_agent.config import load_config, AppConfig, CandidateConfig
+from envoy.config import load_config, AppConfig, CandidateConfig
 
 
 @pytest.fixture

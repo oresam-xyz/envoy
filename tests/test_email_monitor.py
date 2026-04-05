@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.email.monitor import (
+from envoy.email.monitor import (
     EmailMonitor,
     EmailMonitorError,
     _extract_body,
@@ -52,7 +52,7 @@ def _make_monitor(db=None, credentials_store=None) -> EmailMonitor:
     """Build an EmailMonitor with a mocked GmailClient."""
     db = db or _make_db()
     credentials_store = credentials_store or _make_credentials()
-    with patch("job_agent.email.monitor.GmailClient") as mock_client_cls:
+    with patch("envoy.email.monitor.GmailClient") as mock_client_cls:
         mock_client_cls.return_value = MagicMock()
         monitor = EmailMonitor(db, credentials_store, "user@gmail.com")
     return monitor
@@ -179,7 +179,7 @@ def test_invalid_email_raises():
     credentials_store = _make_credentials()
 
     with pytest.raises(EmailMonitorError, match="Gmail address"):
-        with patch("job_agent.email.monitor.GmailClient"):
+        with patch("envoy.email.monitor.GmailClient"):
             EmailMonitor(db, credentials_store, "user@outlook.com")
 
 
@@ -190,7 +190,7 @@ def test_missing_credentials_raises():
     store.get.return_value = None  # all keys missing
 
     with pytest.raises(EmailMonitorError) as exc_info:
-        with patch("job_agent.email.monitor.GmailClient"):
+        with patch("envoy.email.monitor.GmailClient"):
             EmailMonitor(db, store, "user@gmail.com")
 
     msg = str(exc_info.value)

@@ -8,11 +8,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from job_agent.ats.resolver import AnswerResolver
-from job_agent.ats.schemas import FormQuestion, FormSpec, QuestionOption
-from job_agent.candidate.profile import CandidateProfile
-from job_agent.database.migration import apply_migration
-from job_agent.database.tracker import DatabaseTracker
+from envoy.ats.resolver import AnswerResolver
+from envoy.ats.schemas import FormQuestion, FormSpec, QuestionOption
+from envoy.candidate.profile import CandidateProfile
+from envoy.database.migration import apply_migration
+from envoy.database.tracker import DatabaseTracker
 
 
 # ---------------------------------------------------------------------------

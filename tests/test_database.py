@@ -4,12 +4,12 @@ import json
 
 import pytest
 
-from job_agent.database.tracker import DatabaseTracker
+from envoy.database.tracker import DatabaseTracker
 
 
 @pytest.fixture
 def db(tmp_path):
-    from job_agent.database.migration import apply_migration
+    from envoy.database.migration import apply_migration
     db_path = tmp_path / "test.db"
     DatabaseTracker(db_path=db_path).close()  # create base schema
     apply_migration(db_path)
@@ -132,7 +132,7 @@ def test_get_pending_applications(db):
 
 @pytest.fixture
 def mdb(tmp_path):
-    from job_agent.database.migration import apply_migration
+    from envoy.database.migration import apply_migration
     db_path = tmp_path / "score_test.db"
     DatabaseTracker(db_path).close()
     apply_migration(db_path)

@@ -10,9 +10,9 @@ All tests marked @pytest.mark.integration will NOT run in CI.
 
 import pytest
 
-from job_agent.llm.client import LLMClient
-from job_agent.ats.schemas import FormQuestion, FormSpec
-from job_agent.candidate.profile import CandidateProfile
+from envoy.llm.client import LLMClient
+from envoy.ats.schemas import FormQuestion, FormSpec
+from envoy.candidate.profile import CandidateProfile
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +76,7 @@ def test_llm_client_structured(llm):
 
 @pytest.mark.integration
 def test_generate_answer(llm, candidate):
-    from job_agent.llm.answer import generate_answer
+    from envoy.llm.answer import generate_answer
 
     question = FormQuestion(
         name="why_company",
@@ -103,7 +103,7 @@ def test_generate_answer(llm, candidate):
 
 @pytest.mark.integration
 def test_normalize_answer(llm, candidate):
-    from job_agent.llm.answer import normalize_answer
+    from envoy.llm.answer import normalize_answer
 
     question = FormQuestion(
         name="background",
@@ -129,7 +129,7 @@ def test_normalize_answer(llm, candidate):
 
 @pytest.mark.integration
 def test_is_same_question_match(llm, candidate):
-    from job_agent.llm.answer import is_same_question
+    from envoy.llm.answer import is_same_question
 
     q1 = FormQuestion(name="q1", label="How did you hear about this role?",
                       field_type="input_text", required=True)
@@ -145,7 +145,7 @@ def test_is_same_question_match(llm, candidate):
 
 @pytest.mark.integration
 def test_is_same_question_jurisdiction_mismatch(llm, candidate):
-    from job_agent.llm.answer import is_same_question
+    from envoy.llm.answer import is_same_question
 
     q_za = FormQuestion(name="za", label="Are you authorised to work in South Africa?",
                         field_type="multi_value_single_select", required=True)
@@ -162,7 +162,7 @@ def test_is_same_question_jurisdiction_mismatch(llm, candidate):
 
 @pytest.mark.integration
 def test_is_same_question_company_mismatch(llm, candidate):
-    from job_agent.llm.answer import is_same_question
+    from envoy.llm.answer import is_same_question
 
     q1 = FormQuestion(name="q1", label="Why do you want to work at Stripe?",
                       field_type="textarea", required=True)
@@ -178,9 +178,9 @@ def test_is_same_question_company_mismatch(llm, candidate):
 
 @pytest.mark.integration
 def test_resolver_llm_level3(llm, candidate, tmp_path):
-    from job_agent.ats.resolver import AnswerResolver
-    from job_agent.database.tracker import DatabaseTracker
-    from job_agent.database.migration import apply_migration
+    from envoy.ats.resolver import AnswerResolver
+    from envoy.database.tracker import DatabaseTracker
+    from envoy.database.migration import apply_migration
 
     db_path = tmp_path / "test.db"
     DatabaseTracker(db_path).close()
@@ -216,9 +216,9 @@ def test_resolver_llm_level3(llm, candidate, tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_resolver_no_llm_blocks_textarea(candidate, tmp_path):
-    from job_agent.ats.resolver import AnswerResolver
-    from job_agent.database.tracker import DatabaseTracker
-    from job_agent.database.migration import apply_migration
+    from envoy.ats.resolver import AnswerResolver
+    from envoy.database.tracker import DatabaseTracker
+    from envoy.database.migration import apply_migration
 
     db_path = tmp_path / "test.db"
     DatabaseTracker(db_path).close()

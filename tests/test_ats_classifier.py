@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from job_agent.discovery.ats_classifier import classify_ats, extract_board_token
+from envoy.discovery.ats_classifier import classify_ats, extract_board_token
 
 
 # ---------------------------------------------------------------------------

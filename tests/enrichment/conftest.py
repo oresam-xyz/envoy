@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, EnrichmentConfig, EnrichmentProvidersConfig
-from job_agent.discovery.schemas import Company
-from job_agent.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
+from envoy.config import AppConfig, CandidateConfig, EnrichmentConfig, EnrichmentProvidersConfig
+from envoy.discovery.schemas import Company
+from envoy.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
 
 
 @pytest.fixture

@@ -1,4 +1,4 @@
-"""Unit tests for job_agent.enrichment.runner.EnrichmentRunner."""
+"""Unit tests for envoy.enrichment.runner.EnrichmentRunner."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, EnrichmentConfig, EnrichmentProvidersConfig
-from job_agent.discovery.schemas import Company
-from job_agent.enrichment.base import EnrichmentResult
-from job_agent.enrichment.runner import EnrichmentRunner
+from envoy.config import AppConfig, CandidateConfig, EnrichmentConfig, EnrichmentProvidersConfig
+from envoy.discovery.schemas import Company
+from envoy.enrichment.base import EnrichmentResult
+from envoy.enrichment.runner import EnrichmentRunner
 
 from tests.enrichment.conftest import (
     ExceptionProvider,
@@ -191,14 +191,14 @@ class TestEnrichmentRunnerBuildProviders:
         mock_creds = MagicMock()
         mock_creds.get.return_value = None
 
-        with patch("job_agent.enrichment.runner.EnrichmentRunner._build_providers") as mock_build:
+        with patch("envoy.enrichment.runner.EnrichmentRunner._build_providers") as mock_build:
             mock_build.return_value = []
             runner = EnrichmentRunner(config, credentials=mock_creds)
             assert runner._providers == []
 
     def test_runner_constructs_default_credentials_store_when_none_passed(self) -> None:
         config = _make_config()
-        with patch("job_agent.enrichment.runner.EnrichmentRunner._build_providers", return_value=[]):
-            with patch("job_agent.credentials.store.CredentialsStore.__init__", return_value=None):
+        with patch("envoy.enrichment.runner.EnrichmentRunner._build_providers", return_value=[]):
+            with patch("envoy.credentials.store.CredentialsStore.__init__", return_value=None):
                 runner = EnrichmentRunner(config)
                 assert runner._creds is not None

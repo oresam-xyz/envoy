@@ -1,0 +1,376 @@
+"""
+AnswerResolver — Phase 4 core.
+
+Resolves each FormQuestion through a 4-level priority chain:
+
+  Level 1 — CandidateProfile direct mapping (confidence 1.0)
+  Level 2a — learned_answers exact fingerprint match (confidence 0.9)
+  Level 2b — LLM semantic match against recent learned_answers (confidence 0.85)
+             (only when llm_client is provided)
+  Level 3  — LLM textarea generation (confidence 0.7)
+             (only when llm_client is provided, only for textarea fields)
+  Level 4  — BLOCKED (required with no answer) or SKIPPED (optional with no answer)
+
+The resolver works fully without an LLM client — Levels 1 and 2a are always active.
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from envoy.ats.schemas import FilledAnswer, FormQuestion, FormSpec
+
+if TYPE_CHECKING:
+    from envoy.candidate.profile import CandidateProfile
+    from envoy.database.tracker import DatabaseTracker
+
+logger = logging.getLogger("envoy.ats.resolver")
+
+# ---------------------------------------------------------------------------
+# Country name / code mapping for work-authorisation resolution
+# ---------------------------------------------------------------------------
+
+# Maps common label tokens → ISO 3166-1 alpha-2 codes stored in work_authorizations
+_COUNTRY_TOKENS: dict[str, str] = {
+    # Africa
+    "south africa": "ZA", "za": "ZA",
+    # UK / Europe
+    "uk": "GB", "united kingdom": "GB", "great britain": "GB", "gb": "GB",
+    "eu": "EU", "europe": "EU", "european union": "EU",
+    "germany": "DE", "de": "DE",
+    "france": "FR", "fr": "FR",
+    "netherlands": "NL", "nl": "NL",
+    "ireland": "IE", "ie": "IE",
+    # North America
+    "us": "US", "usa": "US", "united states": "US", "america": "US",
+    "canada": "CA", "ca": "CA",
+    # Other
+    "australia": "AU", "au": "AU",
+    "new zealand": "NZ", "nz": "NZ",
+    "singapore": "SG", "sg": "SG",
+    "india": "IN", "in": "IN",
+    "remote": None,  # "authorized to work remotely" → no jurisdiction check
+}
+
+# Level 1 label-to-profile-field mapping.
+# Entries are (label_substring, profile_attr, transform_fn_or_None).
+# Checked in order — first match wins.
+# transform_fn receives (raw_value, question) and returns str/int/list.
+_L1_MAPPINGS: list[tuple[str, str, object]] = [
+    ("first name",      "first_name",       None),
+    ("last name",       "last_name",        None),
+    ("surname",         "last_name",        None),
+    ("family name",     "last_name",        None),
+    ("email",           "email",            None),
+    ("phone",           "phone",            None),
+    ("mobile",          "phone",            None),
+    ("linkedin",        "linkedin_url",     None),
+    ("github",          "github_url",       None),
+    ("portfolio",       "portfolio_url",    None),
+    ("website",         "portfolio_url",    None),
+    ("city",            "city",             None),
+    ("salary",          "salary_floor",     None),
+    ("gender",          "gender_identity",  None),
+    ("veteran",         "veteran_status",   None),
+    ("disability",      "disability_status", None),
+    ("current company", "current_company",  None),
+    ("current employer","current_company",  None),
+]
+
+
+def _bool_to_yes_no(value: bool) -> str:
+    return "Yes" if value else "No"
+
+
+def _extract_country_code(label: str) -> str | None:
+    """Extract the most specific country token from a question label.
+
+    Tries multi-word tokens first (longer match wins).
+    Returns ISO code, or None if no country token found, or the string
+    sentinel "REMOTE" if the question is about remote work authorisation.
+    """
+    label_lower = label.lower()
+    # Sort by token length descending so "south africa" matches before "africa"
+    for token in sorted(_COUNTRY_TOKENS, key=len, reverse=True):
+        if token in label_lower:
+            return _COUNTRY_TOKENS[token]  # may be None for "remote"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Resolution result
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Resolution:
+    answer: str | int | list | None
+    confidence: float
+    source: str  # profile | learned_exact | learned_semantic | llm | blocked | skipped
+
+
+# ---------------------------------------------------------------------------
+# AnswerResolver
+# ---------------------------------------------------------------------------
+
+class AnswerResolver:
+    """Resolves a FormSpec into filled answers and a list of blocked questions."""
+
+    def __init__(
+        self,
+        db: "DatabaseTracker",
+        candidate: "CandidateProfile",
+        llm_client=None,
+    ) -> None:
+        self._db = db
+        self._candidate = candidate
+        self._llm = llm_client
+        # Cache learned answers once on init — they don't change mid-session
+        self._learned = list(self._db.get_learned_answers())
+        # Cache portfolio items for LLM context — loaded once per resolver instance
+        self._portfolio: list[dict] = [dict(r) for r in self._db.get_portfolio_items()]
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def resolve_form(
+        self,
+        form_spec: FormSpec,
+        job: dict | None = None,
+        app_id: int | None = None,
+    ) -> tuple[list[FilledAnswer], list[FormQuestion]]:
+        """Resolve all questions in form_spec.
+
+        Returns:
+            (filled_answers, blocked_questions)
+            blocked_questions are required fields that could not be resolved.
+        """
+        job = job or {}
+        self._app_id = app_id  # used by _level1_profile to tag the email field
+        filled: list[FilledAnswer] = []
+        blocked: list[FormQuestion] = []
+
+        for question in form_spec.questions:
+            resolution = self._resolve_one(question, job)
+            if resolution.source == "blocked":
+                blocked.append(question)
+            elif resolution.source == "skipped":
+                pass  # optional field with no answer — omit from submission
+            else:
+                filled.append(FilledAnswer(
+                    name=question.name,
+                    value=resolution.answer,
+                    source=resolution.source,
+                    confidence=resolution.confidence,
+                ))
+                logger.debug(
+                    "Resolved %r via %s (conf=%.2f)",
+                    question.label, resolution.source, resolution.confidence,
+                )
+
+        return filled, blocked
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _question_fingerprint(self, label: str) -> str:
+        """SHA-256 hex digest of the normalised label."""
+        return hashlib.sha256(label.lower().strip().encode()).hexdigest()
+
+    def _resolve_one(self, question: FormQuestion, job: dict) -> Resolution:
+        """Run the 4-level priority chain for a single question."""
+        # Level 1: direct profile mapping
+        r = self._level1_profile(question, job)
+        if r is not None:
+            return r
+
+        # Level 2a: exact fingerprint in learned_answers
+        r = self._level2_exact(question)
+        if r is not None:
+            return r
+
+        # Level 2b: LLM semantic match
+        if self._llm is not None:
+            r = self._semantic_match(question)
+            if r is not None:
+                return r
+
+        # Level 3: LLM textarea generation
+        if self._llm is not None and question.field_type == "textarea":
+            r = self._level3_llm(question, job)
+            if r is not None:
+                return r
+
+        # Level 4: blocked or skipped
+        if question.required:
+            return Resolution(answer=None, confidence=0.0, source="blocked")
+        return Resolution(answer=None, confidence=0.0, source="skipped")
+
+    # ------------------------------------------------------------------
+    # Level 1 — profile mapping
+    # ------------------------------------------------------------------
+
+    def _level1_profile(self, question: FormQuestion, job: dict) -> Resolution | None:
+        label_lower = question.label.lower()
+
+        # Special case: referral source ("how did you hear about us?")
+        # Priority: settings override → board name → "Job Application Agent"
+        if any(kw in label_lower for kw in ("hear about", "referral", "how did you")):
+            flat = self._db.get_settings()
+            override = flat.get("application.referral_source", "")
+            if override:
+                return Resolution(answer=override, confidence=1.0, source="profile")
+            source = job.get("source") or job.get("board") or ""
+            if source:
+                formatted = source.replace("_", " ").title()
+                return Resolution(answer=formatted, confidence=1.0, source="profile")
+            return Resolution(answer="Job Application Agent", confidence=1.0, source="profile")
+
+        # Special case: work authorisation (jurisdiction-aware)
+        if any(kw in label_lower for kw in ("work authorization", "work authorisation",
+                                             "authorized to work", "authorised to work",
+                                             "right to work", "eligible to work",
+                                             "legally authorized", "legally authorised")):
+            return self._resolve_work_auth(question)
+
+        # Special case: current company — respect unemployed status
+        # When currently_employed is False, return authoritative empty/skip rather than
+        # falling through to learned_answers (which may hold a stale company name).
+        if any(kw in label_lower for kw in ("current company", "current employer")):
+            if not self._candidate.currently_employed:
+                if question.required:
+                    return Resolution(answer="N/A", confidence=1.0, source="profile")
+                return Resolution(answer=None, confidence=0.0, source="skipped")
+            # Employed — fall through to general mapping
+
+        # Special case: sponsorship
+        if "sponsor" in label_lower:
+            val = _bool_to_yes_no(self._candidate.requires_sponsorship)
+            return Resolution(answer=val, confidence=1.0, source="profile")
+
+        # Special case: email — tag with +app{id} for inbox linking (Phase 5a)
+        if "email" in label_lower and self._candidate.email:
+            app_id = getattr(self, "_app_id", None)
+            if app_id is not None:
+                user, _, domain = self._candidate.email.partition("@")
+                tagged = f"{user}+app{app_id}@{domain}"
+                return Resolution(answer=tagged, confidence=1.0, source="profile")
+
+        # General mappings
+        for substring, attr, transform in _L1_MAPPINGS:
+            if substring in label_lower:
+                raw = getattr(self._candidate, attr, None)
+                if raw is None:
+                    return None  # field not set → fall through to next levels
+                value = transform(raw, question) if transform else raw
+                if isinstance(value, bool):
+                    value = _bool_to_yes_no(value)
+                elif not isinstance(value, (str, int, float, list)):
+                    value = str(value)
+                return Resolution(answer=value, confidence=1.0, source="profile")
+
+        return None
+
+    def _resolve_work_auth(self, question: FormQuestion) -> Resolution:
+        """Resolve a work-authorisation question with jurisdiction awareness."""
+        code = _extract_country_code(question.label)
+
+        if code is None:
+            # No country found in label — cannot determine jurisdiction safely → block
+            if question.required:
+                logger.debug("Work auth question with no extractable country: %r", question.label)
+                return Resolution(answer=None, confidence=0.0, source="blocked")
+            return Resolution(answer=None, confidence=0.0, source="skipped")
+
+        # Check if candidate is authorised for this jurisdiction
+        authorised = code in self._candidate.work_authorizations
+        val = _bool_to_yes_no(authorised)
+        return Resolution(answer=val, confidence=1.0, source="profile")
+
+    # ------------------------------------------------------------------
+    # Level 2a — exact fingerprint
+    # ------------------------------------------------------------------
+
+    def _level2_exact(self, question: FormQuestion) -> Resolution | None:
+        fp = self._question_fingerprint(question.label)
+        for row in self._learned:
+            if row["question_fingerprint"] == fp:
+                # Bump usage asynchronously — best-effort, ignore failures
+                try:
+                    self._db.increment_learned_answer_usage(row["id"])
+                except Exception:
+                    pass
+                return Resolution(
+                    answer=row["answer_value"],
+                    confidence=0.9,
+                    source="learned_exact",
+                )
+        return None
+
+    # ------------------------------------------------------------------
+    # Level 2b — LLM semantic match
+    # ------------------------------------------------------------------
+
+    def _semantic_match(self, question: FormQuestion) -> Resolution | None:
+        """Ask LLM whether any recently-used learned answer matches this question.
+
+        Pre-filters candidates by difflib string similarity to avoid sending
+        completely unrelated questions to the LLM.
+        """
+        from envoy.llm.answer import is_same_question
+        from envoy.ats.schemas import FormQuestion as FQ
+
+        label = question.label.lower()
+        candidates = []
+        for row in self._learned[:20]:  # top 20 most-recently-used
+            ratio = difflib.SequenceMatcher(
+                None, label, row["question_label"].lower()
+            ).ratio()
+            if ratio > 0.3:
+                candidates.append(row)
+
+        for row in candidates:
+            candidate_q = FQ(
+                name=row["question_label"],
+                label=row["question_label"],
+                field_type=row["field_type"],
+                required=True,
+            )
+            try:
+                if is_same_question(question, candidate_q, self._candidate, self._llm):
+                    try:
+                        self._db.increment_learned_answer_usage(row["id"])
+                    except Exception:
+                        pass
+                    return Resolution(
+                        answer=row["answer_value"],
+                        confidence=0.85,
+                        source="learned_semantic",
+                    )
+            except Exception:
+                logger.debug("LLM semantic match failed for %r", question.label, exc_info=True)
+
+        return None
+
+    # ------------------------------------------------------------------
+    # Level 3 — LLM textarea generation
+    # ------------------------------------------------------------------
+
+    def _level3_llm(self, question: FormQuestion, job: dict) -> Resolution | None:
+        from envoy.llm.answer import generate_answer
+        try:
+            text = generate_answer(
+                question, job, self._candidate, self._llm,
+                portfolio_items=self._portfolio,
+            )
+            if text:
+                return Resolution(answer=text, confidence=0.7, source="llm")
+        except Exception:
+            logger.debug("LLM answer generation failed for %r", question.label, exc_info=True)
+        return None

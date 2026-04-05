@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.email.classifier import EmailClassifier, VALID_CATEGORIES
+from envoy.email.classifier import EmailClassifier, VALID_CATEGORIES
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +134,7 @@ def test_llm_exception_falls_back_to_keyword_result():
 
 def test_classify_updates_email_log():
     """_process_message() must call update_email_log_category after logging."""
-    from job_agent.email.monitor import EmailMonitor
+    from envoy.email.monitor import EmailMonitor
 
     mock_db = MagicMock()
     mock_db.get_email_log_by_message_id.return_value = None
@@ -166,7 +166,7 @@ def test_classify_updates_email_log():
     mock_gmail.list_unread_message_ids.return_value = ["msg001"]
     mock_gmail.get_message.return_value = raw_msg
 
-    with patch("job_agent.email.monitor.GmailClient", return_value=mock_gmail):
+    with patch("envoy.email.monitor.GmailClient", return_value=mock_gmail):
         monitor = EmailMonitor(mock_db, mock_creds, "candidate@gmail.com")
         monitor.poll()
 
@@ -175,7 +175,7 @@ def test_classify_updates_email_log():
 
 def test_low_confidence_skips_state_update():
     """When classifier confidence < 0.7, update_application_email_status must NOT be called."""
-    from job_agent.email.monitor import EmailMonitor
+    from envoy.email.monitor import EmailMonitor
 
     mock_llm = MagicMock()
     mock_llm.complete_structured.return_value = {
@@ -220,7 +220,7 @@ def test_low_confidence_skips_state_update():
     mock_app_row2.__getitem__ = lambda self, k: 42 if k == "id" else None
     mock_db.get_application.return_value = mock_app_row2
 
-    with patch("job_agent.email.monitor.GmailClient", return_value=mock_gmail):
+    with patch("envoy.email.monitor.GmailClient", return_value=mock_gmail):
         monitor = EmailMonitor(mock_db, mock_creds, "candidate@gmail.com", llm_client=mock_llm)
         monitor.poll()
 

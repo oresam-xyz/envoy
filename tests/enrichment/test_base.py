@@ -1,11 +1,11 @@
-"""Unit tests for job_agent.enrichment.base."""
+"""Unit tests for envoy.enrichment.base."""
 
 from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
 
-from job_agent.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
+from envoy.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
 
 
 class TestEnrichmentResult:
@@ -76,8 +76,8 @@ class TestBaseEnrichmentProvider:
         assert p.is_available() is False
 
     def test_is_available_credentials_required_and_present(self) -> None:
-        from job_agent.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
-        from job_agent.discovery.schemas import Company
+        from envoy.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
+        from envoy.discovery.schemas import Company
 
         class CredentialsProvider(BaseEnrichmentProvider):
             name = "credentialed"
@@ -96,8 +96,8 @@ class TestBaseEnrichmentProvider:
         assert p.is_available() is True
 
     def test_default_check_credentials_returns_false(self) -> None:
-        from job_agent.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
-        from job_agent.discovery.schemas import Company
+        from envoy.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
+        from envoy.discovery.schemas import Company
 
         class MinimalProvider(BaseEnrichmentProvider):
             name = "minimal"

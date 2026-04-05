@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from job_agent.discovery.schemas import Company, HeadcountTrend
+from envoy.discovery.schemas import Company, HeadcountTrend
 
 
 @pytest.fixture

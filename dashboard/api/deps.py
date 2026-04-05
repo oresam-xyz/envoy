@@ -2,7 +2,7 @@
 
 from fastapi import Request
 
-from job_agent.database.tracker import DatabaseTracker
+from envoy.database.tracker import DatabaseTracker
 
 
 def get_db(request: Request) -> DatabaseTracker:

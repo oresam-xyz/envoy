@@ -10,8 +10,8 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
-from job_agent.database.tracker import DatabaseTracker, _DEFAULT_DB
-from job_agent.config import load_config_from_db
+from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
+from envoy.config import load_config_from_db
 from ..deps import get_db
 
 router = APIRouter()
@@ -94,7 +94,7 @@ def _touches_scoring(body: dict) -> bool:
 
 def _background_rescore(db_path: Path) -> None:
     """Rescore all jobs with a fresh DB connection. Runs in a background thread."""
-    from job_agent.scoring.run import rescore_all
+    from envoy.scoring.run import rescore_all
     with DatabaseTracker(db_path) as db:
         config = load_config_from_db(db)
         rescore_all(config, db)

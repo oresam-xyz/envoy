@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "job-agent"
+name = "envoy"
 version = "0.1.0"
 description = "Autonomous job application agent"
 requires-python = ">=3.11"
@@ -38,10 +38,10 @@ dev = [
 ]
 
 [project.scripts]
-job-agent = "job_agent.orchestrator:main"
+envoy = "envoy.orchestrator:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["job_agent"]
+packages = ["envoy"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

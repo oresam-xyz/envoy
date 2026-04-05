@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.discovery.schemas import Company
-from job_agent.enrichment.providers.glassdoor import GlassdoorProvider
+from envoy.discovery.schemas import Company
+from envoy.enrichment.providers.glassdoor import GlassdoorProvider
 
 
 def _make_provider() -> GlassdoorProvider:

@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from job_agent.database.migration import apply_migration
-from job_agent.database.tracker import DatabaseTracker
+from envoy.database.migration import apply_migration
+from envoy.database.tracker import DatabaseTracker
 
 
 @pytest.fixture

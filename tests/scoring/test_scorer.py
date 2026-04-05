@@ -6,10 +6,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from job_agent.candidate.profile import CandidateProfile
-from job_agent.config import ScoringConfig
-from job_agent.discovery.schemas import Company, HeadcountTrend, Job
-from job_agent.scoring.scorer import JobScorer
+from envoy.candidate.profile import CandidateProfile
+from envoy.config import ScoringConfig
+from envoy.discovery.schemas import Company, HeadcountTrend, Job
+from envoy.scoring.scorer import JobScorer
 
 
 # ------------------------------------------------------------------
@@ -331,7 +331,7 @@ def test_recency_none_not_contributed(scorer, candidate):
 
 
 def test_weighted_average_all_contributed(scorer):
-    from job_agent.scoring.schemas import SignalResult
+    from envoy.scoring.schemas import SignalResult
     signals = [
         SignalResult("a", 1.0, 0.5, True),
         SignalResult("b", 0.0, 0.5, True),
@@ -340,7 +340,7 @@ def test_weighted_average_all_contributed(scorer):
 
 
 def test_weighted_average_one_missing(scorer):
-    from job_agent.scoring.schemas import SignalResult
+    from envoy.scoring.schemas import SignalResult
     signals = [
         SignalResult("a", 1.0, 0.4, True),
         SignalResult("b", None, 0.6, False),
@@ -350,7 +350,7 @@ def test_weighted_average_one_missing(scorer):
 
 
 def test_weighted_average_all_missing(scorer):
-    from job_agent.scoring.schemas import SignalResult
+    from envoy.scoring.schemas import SignalResult
     signals = [
         SignalResult("a", None, 0.5, False),
         SignalResult("b", None, 0.5, False),
@@ -420,7 +420,7 @@ def test_higher_glassdoor_scores_higher(scorer):
 
 def test_recency_weight_changes_rank(scorer):
     """Doubling the recency weight should make the fresher job rank even higher."""
-    from job_agent.config import ScoringConfig, ScoringWeightsConfig
+    from envoy.config import ScoringConfig, ScoringWeightsConfig
     heavy_recency = ScoringConfig(
         weights=ScoringWeightsConfig(salary=0.15, recency=0.60, remote=0.25)
     )

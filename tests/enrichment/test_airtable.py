@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.discovery.schemas import Company
-from job_agent.enrichment.providers.airtable import (
+from envoy.discovery.schemas import Company
+from envoy.enrichment.providers.airtable import (
     FIELD_COMPANY,
     FIELD_DATE,
     FIELD_LAID_OFF_COUNT,
@@ -254,7 +254,7 @@ class TestLayoffsFyiIntegration:
     """Live integration tests — require airtable_layoffs_api_key in credentials store."""
 
     def test_stripe_returns_bool_layoff_flag(self, stripe_company: Company) -> None:
-        from job_agent.credentials.store import CredentialsStore
+        from envoy.credentials.store import CredentialsStore
 
         creds = CredentialsStore()
         if creds.get("airtable_layoffs_api_key") is None:
@@ -268,7 +268,7 @@ class TestLayoffsFyiIntegration:
 
     def test_well_known_layoff_company_has_layoff_flag_true(self) -> None:
         """A company known to have conducted layoffs should return layoff_flag=True."""
-        from job_agent.credentials.store import CredentialsStore
+        from envoy.credentials.store import CredentialsStore
 
         creds = CredentialsStore()
         if creds.get("airtable_layoffs_api_key") is None:

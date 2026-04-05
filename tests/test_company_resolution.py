@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig
-from job_agent.discovery.company import normalise_company_name, resolve_company
-from job_agent.discovery.schemas import Company
+from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig
+from envoy.discovery.company import normalise_company_name, resolve_company
+from envoy.discovery.schemas import Company
 
 
 # ---------------------------------------------------------------------------
@@ -159,7 +159,7 @@ def test_resolve_company_fresh_ttl_no_warning(migrated_db, config, caplog):
     }
     migrated_db.upsert_company(company_data)
 
-    with caplog.at_level(logging.WARNING, logger="job_agent.discovery.company"):
+    with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
         resolve_company(migrated_db, "FreshCo", "fresh.co", config)
 
     assert "stale" not in caplog.text.lower()
@@ -185,7 +185,7 @@ def test_resolve_company_stale_ttl_logs_warning(migrated_db, config, caplog):
     }
     migrated_db.upsert_company(company_data)
 
-    with caplog.at_level(logging.WARNING, logger="job_agent.discovery.company"):
+    with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
         resolve_company(migrated_db, "OldCo", "old.co", config)
 
     assert "stale" in caplog.text.lower()
@@ -210,7 +210,7 @@ def test_resolve_company_none_last_refreshed_no_warning(migrated_db, config, cap
     }
     migrated_db.upsert_company(company_data)
 
-    with caplog.at_level(logging.WARNING, logger="job_agent.discovery.company"):
+    with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
         result = resolve_company(migrated_db, "NeverEnriched", "never.io", config)
 
     assert "stale" not in caplog.text.lower()

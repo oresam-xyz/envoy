@@ -11,8 +11,8 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
-from job_agent.config import AppConfig, LimitsConfig
-from job_agent.orchestrator import Orchestrator
+from envoy.config import AppConfig, LimitsConfig
+from envoy.orchestrator import Orchestrator
 
 
 def _make_row(**kwargs) -> sqlite3.Row:
@@ -28,7 +28,7 @@ def _make_orchestrator(max_per_day: int = 5) -> tuple[Orchestrator, MagicMock]:
     config = AppConfig(limits=LimitsConfig(max_applications_per_day=max_per_day))
     db = MagicMock()
 
-    with patch("job_agent.orchestrator.httpx.get", side_effect=Exception("offline")):
+    with patch("envoy.orchestrator.httpx.get", side_effect=Exception("offline")):
         orch = Orchestrator(config, db)
 
     return orch, db
@@ -104,9 +104,9 @@ def test_run_once_calls_all_cycle_steps():
     orch, db = _make_orchestrator()
 
     with (
-        patch("job_agent.orchestrator.run_discovery", return_value={"discovered": 0, "new": 0, "duplicates": 0, "companies_created": 0, "companies_updated": 0, "errors": 0}) as mock_disc,
-        patch("job_agent.orchestrator.rescore_all", return_value={"rescored": 0, "disqualified": 0}) as mock_score,
-        patch("job_agent.orchestrator.load_profile", return_value=MagicMock()) as mock_profile,
+        patch("envoy.orchestrator.run_discovery", return_value={"discovered": 0, "new": 0, "duplicates": 0, "companies_created": 0, "companies_updated": 0, "errors": 0}) as mock_disc,
+        patch("envoy.orchestrator.rescore_all", return_value={"rescored": 0, "disqualified": 0}) as mock_score,
+        patch("envoy.orchestrator.load_profile", return_value=MagicMock()) as mock_profile,
         patch.object(orch, "_retry_needs_input", return_value=(0, 0)) as mock_retry,
         patch.object(orch, "_apply_to_candidates", return_value=(0, 0, 0)) as mock_apply,
         patch.object(orch, "_poll_email") as mock_email,

@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from job_agent.candidate.profile import CandidateProfile, load_profile, save_profile
-from job_agent.database.migration import apply_migration
-from job_agent.database.tracker import DatabaseTracker
+from envoy.candidate.profile import CandidateProfile, load_profile, save_profile
+from envoy.database.migration import apply_migration
+from envoy.database.tracker import DatabaseTracker
 
 
 @pytest.fixture

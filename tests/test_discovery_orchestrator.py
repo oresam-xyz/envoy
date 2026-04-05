@@ -6,11 +6,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import job_agent.discovery.adapters  # noqa: F401 — populate registry
-from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig, DiscoverySourcesConfig
-from job_agent.discovery.handler import DiscoveryHandler, HandlerResult
-from job_agent.discovery.orchestrator import DiscoveryOrchestrator
-from job_agent.discovery.schemas import Job
+import envoy.discovery.adapters  # noqa: F401 — populate registry
+from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig, DiscoverySourcesConfig
+from envoy.discovery.handler import DiscoveryHandler, HandlerResult
+from envoy.discovery.orchestrator import DiscoveryOrchestrator
+from envoy.discovery.schemas import Job
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +113,7 @@ def test_run_one_adapter_passes_jobs_to_handler(migrated_db):
         companies_updated=0,
     )
 
-    from job_agent.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.jobspy import JobSpyAdapter
 
     with patch.object(JobSpyAdapter, "fetch", return_value=jobs):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
@@ -135,7 +135,7 @@ def test_run_adapter_exception_is_recorded(migrated_db):
     config = only_jobspy_config()
     mock_handler = MagicMock(spec=DiscoveryHandler)
 
-    from job_agent.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.jobspy import JobSpyAdapter
 
     with patch.object(JobSpyAdapter, "fetch", side_effect=RuntimeError("network error")):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
@@ -165,8 +165,8 @@ def test_run_adapter_exception_does_not_stop_others(migrated_db):
     mock_handler = MagicMock(spec=DiscoveryHandler)
     mock_handler.process.return_value = zero_handler_result()
 
-    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
-    from job_agent.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
+    from envoy.discovery.adapters.jobspy import JobSpyAdapter
 
     with (
         patch.object(RemoteOKAdapter, "fetch", side_effect=RuntimeError("fail")),
@@ -209,8 +209,8 @@ def test_run_aggregates_handler_results(migrated_db):
     mock_handler = MagicMock(spec=DiscoveryHandler)
     mock_handler.process.side_effect = [result_a, result_b]
 
-    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
-    from job_agent.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
+    from envoy.discovery.adapters.jobspy import JobSpyAdapter
 
     with (
         patch.object(RemoteOKAdapter, "fetch", return_value=[make_job(i) for i in range(5)]),

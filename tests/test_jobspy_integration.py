@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig, JobSpyConfig
-from job_agent.discovery.adapters.jobspy import JobSpyAdapter
-from job_agent.discovery.schemas import Job
+from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig, JobSpyConfig
+from envoy.discovery.adapters.jobspy import JobSpyAdapter
+from envoy.discovery.schemas import Job
 
 
 @pytest.mark.integration

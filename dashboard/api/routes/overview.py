@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends
 
-from job_agent.database.tracker import DatabaseTracker
+from envoy.database.tracker import DatabaseTracker
 from ..deps import get_db
 
 router = APIRouter()

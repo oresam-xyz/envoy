@@ -7,11 +7,11 @@ from unittest.mock import patch
 
 import pytest
 
-import job_agent.discovery.adapters  # noqa: F401 — ensure registry is populated
-from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig, DiscoverySourcesConfig
-from job_agent.discovery.base import _REGISTRY, BaseDiscoveryAdapter, get_enabled_adapters, register
-from job_agent.discovery.run import run_discovery
-from job_agent.discovery.schemas import Job
+import envoy.discovery.adapters  # noqa: F401 — ensure registry is populated
+from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig, DiscoverySourcesConfig
+from envoy.discovery.base import _REGISTRY, BaseDiscoveryAdapter, get_enabled_adapters, register
+from envoy.discovery.run import run_discovery
+from envoy.discovery.schemas import Job
 
 
 # ---------------------------------------------------------------------------
@@ -100,13 +100,13 @@ def test_runner_all_stubs_return_zero_summary(migrated_db, all_enabled_config):
 
 
 def test_runner_one_adapter_raises_continues_others(migrated_db, all_enabled_config, caplog):
-    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
+    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
 
     def bad_fetch(self):
         raise RuntimeError("simulated network error")
 
     with patch.object(RemoteOKAdapter, "fetch", bad_fetch):
-        with caplog.at_level(logging.ERROR, logger="job_agent.discovery.run"):
+        with caplog.at_level(logging.ERROR, logger="envoy.discovery.run"):
             summary = run_discovery(all_enabled_config, migrated_db)
 
     assert summary["errors"] == 1
@@ -115,13 +115,13 @@ def test_runner_one_adapter_raises_continues_others(migrated_db, all_enabled_con
 
 
 def test_runner_failed_adapter_name_logged(migrated_db, all_enabled_config, caplog):
-    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
+    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
 
     def bad_fetch(self):
         raise RuntimeError("boom")
 
     with patch.object(RemoteOKAdapter, "fetch", bad_fetch):
-        with caplog.at_level(logging.ERROR, logger="job_agent.discovery.run"):
+        with caplog.at_level(logging.ERROR, logger="envoy.discovery.run"):
             run_discovery(all_enabled_config, migrated_db)
 
     assert "remoteok" in caplog.text
@@ -133,7 +133,7 @@ def test_runner_failed_adapter_name_logged(migrated_db, all_enabled_config, capl
 
 
 def test_get_enabled_adapters_respects_config(only_remoteok_config):
-    from job_agent.discovery.adapters.remoteok import RemoteOKAdapter
+    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
 
     adapters = get_enabled_adapters(only_remoteok_config)
     assert len(adapters) == 1
@@ -144,7 +144,7 @@ def test_get_enabled_adapters_unknown_source_logs_warning(all_enabled_config, ca
     # Temporarily remove an adapter from the registry to simulate an unknown source
     original = _REGISTRY.pop("remoteok", None)
     try:
-        with caplog.at_level(logging.WARNING, logger="job_agent.discovery.base"):
+        with caplog.at_level(logging.WARNING, logger="envoy.discovery.base"):
             adapters = get_enabled_adapters(all_enabled_config)
         assert "remoteok" in caplog.text
         assert len(adapters) == 5  # 6 enabled - 1 missing

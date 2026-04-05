@@ -67,13 +67,13 @@ def test_app(tmp_path):
     """Build a minimal FastAPI test app with an in-memory DB."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from job_agent.database.tracker import DatabaseTracker
-    from job_agent.config import load_config_from_db
+    from envoy.database.tracker import DatabaseTracker
+    from envoy.config import load_config_from_db
     from dashboard.api.routes import settings as settings_module
     from dashboard.api.deps import get_db
 
-    from job_agent.database.migration import apply_migration
-    from job_agent.config import AppConfig, CandidateConfig
+    from envoy.database.migration import apply_migration
+    from envoy.config import AppConfig, CandidateConfig
 
     db_path = tmp_path / "test.db"
     # Create base schema first, then run migrations

@@ -19,7 +19,7 @@ function isActive(path: string) {
 
 <template>
   <nav class="flex items-center justify-between px-6 h-14 bg-gray-900 border-b border-gray-800 shrink-0">
-    <span class="text-indigo-400 font-semibold tracking-wide text-sm">JOB AGENT</span>
+    <span class="text-indigo-400 font-semibold tracking-wide text-sm">ENVOY</span>
     <div class="flex items-center gap-1">
       <RouterLink
         v-for="link in [

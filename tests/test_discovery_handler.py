@@ -7,9 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig
-from job_agent.discovery.handler import DiscoveryHandler
-from job_agent.discovery.schemas import Job
+from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig
+from envoy.discovery.handler import DiscoveryHandler
+from envoy.discovery.schemas import Job
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +198,7 @@ def test_greenhouse_board_token_stored_on_company(migrated_db):
     job = make_job(apply_url="https://boards.greenhouse.io/stripe/jobs/123456")
     handler.process([job], source="test")
     # Look up the company
-    from job_agent.discovery.company import normalise_company_name
+    from envoy.discovery.company import normalise_company_name
     import json
     row = migrated_db.get_company_by_normalised_name(normalise_company_name("Acme Corp"))
     assert row is not None
@@ -211,7 +211,7 @@ def test_lever_board_token_stored_on_company(migrated_db):
     handler = DiscoveryHandler(config, migrated_db)
     job = make_job(apply_url="https://jobs.lever.co/airbnb/abc-123")
     handler.process([job], source="test")
-    from job_agent.discovery.company import normalise_company_name
+    from envoy.discovery.company import normalise_company_name
     import json
     row = migrated_db.get_company_by_normalised_name(normalise_company_name("Acme Corp"))
     assert row is not None

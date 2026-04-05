@@ -10,10 +10,10 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 
 ```
 config.yaml          ← non-secret runtime settings (roles, limits, polling)
-credentials store    ← encrypted secrets (~/.job-agent/credentials.enc)
+credentials store    ← encrypted secrets (~/.envoy/credentials.enc)
 database             ← SQLite (jobs, applications, companies, email_log, learned_answers, …)
 ─────────────────────────────────────────────────────────────────────────────────────
-job_agent/
+envoy/
   discovery/
     orchestrator.py  ← coordinates adapters, aggregates results, isolates failures
     handler.py       ← filters, deduplicates, classifies ATS type, resolves company, scores
@@ -151,7 +151,7 @@ Enriched data is cached in SQLite and refreshed after `company_cache_ttl_days` (
 4. Store it:
 
 ```python
-from job_agent.credentials.store import CredentialsStore
+from envoy.credentials.store import CredentialsStore
 CredentialsStore().set("airtable_layoffs_api_key", "<key>")
 ```
 
@@ -163,14 +163,14 @@ Levels.fyi has no public API. The provider hits an internal endpoint observed vi
 
 1. Open `https://www.levels.fyi/company/stripe/` in Chrome with DevTools → Network → Fetch/XHR
 2. Find the request returning salary JSON (look for `p50`, `median`, `percentiles`)
-3. Update `_PRIMARY_API_URL` in `job_agent/enrichment/providers/levels.py`
+3. Update `_PRIMARY_API_URL` in `envoy/enrichment/providers/levels.py`
 
 ### Running enrichment manually
 
 ```python
-from job_agent.enrichment import EnrichmentRunner
-from job_agent.config import load_config
-from job_agent.discovery.schemas import Company
+from envoy.enrichment import EnrichmentRunner
+from envoy.config import load_config
+from envoy.discovery.schemas import Company
 
 runner = EnrichmentRunner(load_config())
 results = runner.enrich(Company(name="Stripe", domain="stripe.com", id=1))
@@ -214,7 +214,7 @@ Signals are re-weighted over the contributed subset — missing data never penal
 ### Re-scoring
 
 ```bash
-python -m job_agent.scoring.run
+python -m envoy.scoring.run
 ```
 
 Re-scores all non-disqualified jobs in the database using current config weights. Useful after tuning weights or updating enrichment data.
@@ -245,12 +245,12 @@ scoring:
 The candidate profile is persisted as a single row in SQLite and loaded at apply-time. Set it once:
 
 ```python
-from job_agent.candidate.profile import CandidateProfile, save_profile
-from job_agent.database.tracker import DatabaseTracker
-from job_agent.database.migration import apply_migration
+from envoy.candidate.profile import CandidateProfile, save_profile
+from envoy.database.tracker import DatabaseTracker
+from envoy.database.migration import apply_migration
 from pathlib import Path
 
-db_path = Path("~/.job-agent/tracker.db").expanduser()
+db_path = Path("~/.envoy/tracker.db").expanduser()
 apply_migration(db_path)
 
 with DatabaseTracker(db_path) as db:
@@ -314,7 +314,7 @@ The dashboard Applications view exposes this via a click-through side panel. The
 Phase 4c uses a local [Ollama](https://ollama.ai) instance (`http://localhost:11434`, model `qwen2.5`). No cloud API calls.
 
 ```python
-from job_agent.llm.client import LLMClient
+from envoy.llm.client import LLMClient
 llm = LLMClient(base_url="http://localhost:11434", model="qwen2.5")
 ```
 
@@ -380,7 +380,7 @@ This is opportunistic — some ATS platforms strip `+` suffixes. The thread-id f
 4. Store credentials:
 
 ```python
-from job_agent.credentials.store import CredentialsStore
+from envoy.credentials.store import CredentialsStore
 store = CredentialsStore()
 store.set("gmail_client_id",     "<client_id>")
 store.set("gmail_client_secret", "<client_secret>")
@@ -390,7 +390,7 @@ store.set("gmail_refresh_token", "<refresh_token>")
 ### Discord notifications setup
 
 ```python
-from job_agent.credentials.store import CredentialsStore
+from envoy.credentials.store import CredentialsStore
 CredentialsStore().set("discord_webhook_url", "https://discord.com/api/webhooks/...")
 ```
 
@@ -399,10 +399,10 @@ Rejections and automated acks are silent. Offers trigger `@here`. All errors are
 ### Running the monitor
 
 ```python
-from job_agent.email.monitor import EmailMonitor
-from job_agent.database.tracker import DatabaseTracker
-from job_agent.credentials.store import CredentialsStore
-from job_agent.candidate.profile import load_profile
+from envoy.email.monitor import EmailMonitor
+from envoy.database.tracker import DatabaseTracker
+from envoy.credentials.store import CredentialsStore
+from envoy.candidate.profile import load_profile
 
 db = DatabaseTracker()
 store = CredentialsStore()
@@ -491,7 +491,7 @@ pip install python-jobspy
 
 ### Credentials store
 
-Secrets are stored encrypted at `~/.job-agent/credentials.enc`. Set your master password before use:
+Secrets are stored encrypted at `~/.envoy/credentials.enc`. Set your master password before use:
 
 ```bash
 export JOB_AGENT_MASTER_PASSWORD="your-strong-password"
@@ -500,7 +500,7 @@ export JOB_AGENT_MASTER_PASSWORD="your-strong-password"
 Add to your shell profile to persist across sessions.
 
 ```python
-from job_agent.credentials.store import CredentialsStore
+from envoy.credentials.store import CredentialsStore
 
 store = CredentialsStore()
 store.set("airtable_layoffs_api_key", "key...")
@@ -572,16 +572,16 @@ enrichment:
 ```bash
 # With mock board (default during development)
 uvicorn tools.mock_board.main:app --port 8889 &
-python -m job_agent.discovery.run
+python -m envoy.discovery.run
 
 # With real job boards — set jobspy: true, mock_board: false in config.yaml first
-python -m job_agent.discovery.run
+python -m envoy.discovery.run
 ```
 
 ### Re-score all jobs
 
 ```bash
-python -m job_agent.scoring.run
+python -m envoy.scoring.run
 ```
 
 ### Run tests
@@ -594,7 +594,7 @@ pytest tests/ -m "not integration"
 pytest tests/ -m integration
 
 # With coverage
-pytest tests/ -v --cov=job_agent
+pytest tests/ -v --cov=envoy
 ```
 
 ---
@@ -603,12 +603,12 @@ pytest tests/ -v --cov=job_agent
 
 ### New discovery adapter
 
-1. Create `job_agent/discovery/adapters/<name>.py`
+1. Create `envoy/discovery/adapters/<name>.py`
 2. Subclass `BaseDiscoveryAdapter` and apply `@register`:
 
 ```python
-from job_agent.discovery.base import BaseDiscoveryAdapter, register
-from job_agent.discovery.schemas import Job
+from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.schemas import Job
 
 @register
 class MyBoardAdapter(BaseDiscoveryAdapter):
@@ -626,13 +626,13 @@ class MyBoardAdapter(BaseDiscoveryAdapter):
 
 ### New enrichment provider
 
-1. Create `job_agent/enrichment/providers/<name>.py`, subclass `BaseEnrichmentProvider`
+1. Create `envoy/enrichment/providers/<name>.py`, subclass `BaseEnrichmentProvider`
 2. Add `my_provider: bool = False` to `EnrichmentProvidersConfig` in `config.py`
 3. Add the instantiation block to `EnrichmentRunner._build_providers()` in `runner.py`
 
 ### New ATS adapter
 
-1. Create `job_agent/ats/<name>.py`, subclass `ATSAdapter` from `job_agent.ats.base`
+1. Create `envoy/ats/<name>.py`, subclass `ATSAdapter` from `envoy.ats.base`
 2. Implement `detect(apply_url) -> bool`, `get_form(job) -> FormSpec`, `submit(job, filled_form) -> ApplicationResult`
 3. Register in the adapter list passed to `ApplicationRunner`
 

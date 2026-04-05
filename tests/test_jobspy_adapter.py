@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from job_agent.config import AppConfig, CandidateConfig, DiscoveryConfig, JobSpyConfig, IPRotationConfig
-from job_agent.discovery.adapters.jobspy import JobSpyAdapter, _row_to_job
+from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig, JobSpyConfig, IPRotationConfig
+from envoy.discovery.adapters.jobspy import JobSpyAdapter, _row_to_job
 
 
 # ---------------------------------------------------------------------------
@@ -284,9 +284,9 @@ def test_ip_rotator_called_between_terms():
 
     with (
         patch("jobspy.scrape_jobs", return_value=empty_df),
-        patch("job_agent.utils.ip_rotator.IPRotator.rotate") as mock_rotate,
-        patch("job_agent.utils.ip_rotator.subprocess.run"),
-        patch("job_agent.utils.ip_rotator.time.sleep"),
+        patch("envoy.utils.ip_rotator.IPRotator.rotate") as mock_rotate,
+        patch("envoy.utils.ip_rotator.subprocess.run"),
+        patch("envoy.utils.ip_rotator.time.sleep"),
     ):
         adapter.fetch()
 
@@ -303,7 +303,7 @@ def test_default_delay_used_when_no_rotation(migrated_db):
 
     with (
         patch("jobspy.scrape_jobs", return_value=empty_df),
-        patch("job_agent.discovery.adapters.jobspy.time") as mock_time,
+        patch("envoy.discovery.adapters.jobspy.time") as mock_time,
     ):
         adapter.fetch()
 

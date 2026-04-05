@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 from pydantic import ValidationError
 
-from job_agent.discovery.schemas import Company, HeadcountTrend, Job
+from envoy.discovery.schemas import Company, HeadcountTrend, Job
 
 # ---------------------------------------------------------------------------
 # Helpers

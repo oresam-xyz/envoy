@@ -19,9 +19,9 @@ import pytest
 def test_token_audit():
     import httpx
     from tools.mock_board.fixtures import JOBS, COMPANIES
-    from job_agent.llm.client import LLMClient
-    from job_agent.candidate.profile import CandidateProfile
-    from job_agent.ats.schemas import FormQuestion
+    from envoy.llm.client import LLMClient
+    from envoy.candidate.profile import CandidateProfile
+    from envoy.ats.schemas import FormQuestion
 
     candidate = CandidateProfile(
         first_name="Alex", last_name="Smith", email="alex@example.com",

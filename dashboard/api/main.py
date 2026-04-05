@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from job_agent.config import load_config, load_config_from_db
-from job_agent.database.migration import apply_migration
-from job_agent.database.tracker import DatabaseTracker, _DEFAULT_DB
+from envoy.config import load_config, load_config_from_db
+from envoy.database.migration import apply_migration
+from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from .routes import applications, companies, emails, jobs, overview, profile, settings as settings_router
 from .routes.profile import portfolio_router
 

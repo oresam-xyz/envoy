@@ -16,14 +16,14 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from job_agent.candidate.profile import (
+from envoy.candidate.profile import (
     CandidateProfile,
     extract_resume_text,
     load_profile,
     save_profile,
 )
-from job_agent.database.tracker import DatabaseTracker
-from job_agent.integrations.gitlab import GitLabClient, extract_gitlab_namespace
+from envoy.database.tracker import DatabaseTracker
+from envoy.integrations.gitlab import GitLabClient, extract_gitlab_namespace
 from ..deps import get_db
 
 router = APIRouter()
@@ -116,7 +116,7 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
         # If the currency itself changed, stale conversions for the old currency are invalid
         if existing and existing.salary_currency != profile.salary_currency:
             db.clear_salary_floor_conversions()
-        from job_agent.candidate.salary import compute_and_store_floor_conversions
+        from envoy.candidate.salary import compute_and_store_floor_conversions
         compute_and_store_floor_conversions(profile, db)
 
     imported = _import_gitlab_namespace_if_needed(body, db)
@@ -160,8 +160,8 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
         )
 
     try:
-        from job_agent.llm.client import LLMClient
-        from job_agent.resume.extractor import extract_structure
+        from envoy.llm.client import LLMClient
+        from envoy.resume.extractor import extract_structure
         with LLMClient() as llm:
             structured = extract_structure(resume_text, llm)
     except ValueError as exc:

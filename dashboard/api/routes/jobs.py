@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from job_agent.database.tracker import DatabaseTracker
+from envoy.database.tracker import DatabaseTracker
 from ..deps import get_db
 
 router = APIRouter()

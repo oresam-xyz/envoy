@@ -3,7 +3,7 @@
 import os
 import pytest
 
-from job_agent.credentials.store import CredentialsStore, CredentialsError
+from envoy.credentials.store import CredentialsStore, CredentialsError
 
 
 @pytest.fixture

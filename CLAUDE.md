@@ -90,10 +90,10 @@ context from planning discussions is never lost.
 
 ```
 config.yaml              ← non-secret runtime settings
-credentials store        ← encrypted secrets (~/.job-agent/credentials.enc)
+credentials store        ← encrypted secrets (~/.envoy/credentials.enc)
 SQLite database          ← jobs, applications, status_history, companies, learned_answers, …
 ────────────────────────────────────────────────────────────────────
-job_agent/
+envoy/
   discovery/
     base.py              ← BaseDiscoveryAdapter, @register, get_enabled_adapters
     orchestrator.py      ← DiscoveryOrchestrator
@@ -219,7 +219,7 @@ for South African companies (Capitec, PBT Group, etc.). SA companies are listed 
 4. Playwright fallback path updated identically
 5. Integration test: Capitec Bank (EI_IE426668) as canonical SA canary
 
-**Key dependencies:** `job_agent/enrichment/providers/glassdoor.py` only —
+**Key dependencies:** `envoy/enrichment/providers/glassdoor.py` only —
 no schema or runner changes required.
 
 **Caveat:** SA `.co.za` pages may have stricter bot detection than `.com`.
@@ -313,7 +313,7 @@ The Profile view "Currently unemployed" checkbox toggles this field; it defaults
 `True` so existing profiles without the key behave as before.
 
 ### Resume extractor date fields
-`extract_structure()` in `job_agent/resume/extractor.py` prompts the LLM to split
+`extract_structure()` in `envoy/resume/extractor.py` prompts the LLM to split
 experience dates: `start` = start month/year only, `end` = end month/year only (or
 `null` for explicitly ongoing roles). The Jinja2 template renders
 `start – end` when `end` is present, or `start – Present` when `end` is `null`.
@@ -776,7 +776,7 @@ This is opportunistic — many ATS/job boards strip `+` suffixes.
 fallback for ambiguous inputs when an LLM client is available. Confidence
 threshold: only updates application state if `confidence >= 0.7`.
 
-**Discord notifier** (`job_agent/email/notifier.py` — `DiscordNotifier`):
+**Discord notifier** (`envoy/email/notifier.py` — `DiscordNotifier`):
 Best-effort POST to a webhook URL stored in `CredentialsStore` under
 `discord_webhook_url`. Fires for all notable categories regardless of whether
 the email is linked to an application. Rejections and automated acks are
@@ -924,7 +924,7 @@ pytest tests/ -m "not integration"
 pytest tests/ -m integration
 
 # Full with coverage
-pytest tests/ -v --cov=job_agent
+pytest tests/ -v --cov=envoy
 ```
 
 Integration tests use **Stripe** as the canonical test company — large enough
@@ -1024,7 +1024,7 @@ uvicorn tools.mock_board.main:app --port 8889 --reload
 
 ### Run discovery
 ```bash
-python -m job_agent.discovery.run
+python -m envoy.discovery.run
 ```
 
 ### Run the dashboard
@@ -1039,9 +1039,9 @@ cd dashboard/frontend && npm run dev
 
 ### Run enrichment on a single company
 ```python
-from job_agent.enrichment import EnrichmentRunner
-from job_agent.config import load_config
-from job_agent.discovery.schemas import Company
+from envoy.enrichment import EnrichmentRunner
+from envoy.config import load_config
+from envoy.discovery.schemas import Company
 
 runner = EnrichmentRunner(load_config())
 results = runner.enrich(Company(name="Stripe", domain="stripe.com", id=1))
@@ -1049,14 +1049,14 @@ results = runner.enrich(Company(name="Stripe", domain="stripe.com", id=1))
 
 ### Add a credential
 ```python
-from job_agent.credentials.store import CredentialsStore
+from envoy.credentials.store import CredentialsStore
 CredentialsStore().set("airtable_layoffs_api_key", "<key>")
 ```
 
 ### Re-discover Levels.fyi endpoint (if broken)
 1. Open `https://www.levels.fyi/company/stripe/` with DevTools → Network → Fetch/XHR
 2. Find request returning salary JSON (look for `p50`, `median`, `percentiles`)
-3. Update `_PRIMARY_API_URL` in `job_agent/enrichment/providers/levels.py`
+3. Update `_PRIMARY_API_URL` in `envoy/enrichment/providers/levels.py`
 
 ### Re-extract Layoffs.fyi Airtable key (if 401/403)
 1. Open `https://layoffs.fyi` with DevTools → Network, filter by `airtable.com`
@@ -1079,5 +1079,5 @@ from the Glassdoor domain mapping, so it raises before making any network
 request. Glassdoor does operate in SA (`glassdoor.co.za`). To fix:
 1. Fork python-jobspy or patch `jobspy/model.py` — add `SOUTHAFRICA` to the
    `glassdoor_domain_value` property mapping it to `"www.glassdoor.co.za"`
-2. Re-add `"glassdoor"` to `site_name` in `job_agent/discovery/adapters/jobspy.py`
+2. Re-add `"glassdoor"` to `site_name` in `envoy/discovery/adapters/jobspy.py`
 3. Open a PR upstream to python-jobspy

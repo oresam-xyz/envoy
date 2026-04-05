@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from job_agent.database.tracker import DatabaseTracker
+from envoy.database.tracker import DatabaseTracker
 from ..deps import get_db
 
 router = APIRouter()
@@ -358,11 +358,11 @@ def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db)):
 
     tailored_cv = json.loads(row["tailored_cv_json"])
 
-    from job_agent.candidate.profile import load_profile
+    from envoy.candidate.profile import load_profile
     profile = load_profile(db)
     photo_path = profile.photo_path if profile else None
 
-    from job_agent.resume.renderer import render_pdf
+    from envoy.resume.renderer import render_pdf
     pdf_bytes = render_pdf(tailored_cv, photo_path=photo_path)
 
     return Response(
@@ -461,10 +461,10 @@ def suggest_answer(
     if job_row is None:
         raise HTTPException(status_code=404, detail="Job not found for application")
 
-    from job_agent.candidate.profile import load_profile
-    from job_agent.llm.client import LLMClient
-    from job_agent.llm.answer import generate_answer
-    from job_agent.ats.schemas import FormQuestion, QuestionOption
+    from envoy.candidate.profile import load_profile
+    from envoy.llm.client import LLMClient
+    from envoy.llm.answer import generate_answer
+    from envoy.ats.schemas import FormQuestion, QuestionOption
 
     profile = load_profile(db)
     if profile is None:
@@ -517,9 +517,9 @@ def suggest_answer(
 def _normalize(raw: str, field_type: str, db: DatabaseTracker | None = None) -> str:
     """Attempt LLM normalization; fall back to raw on any failure."""
     try:
-        from job_agent.llm.client import LLMClient
-        from job_agent.llm.answer import normalize_answer
-        from job_agent.ats.schemas import FormQuestion
+        from envoy.llm.client import LLMClient
+        from envoy.llm.answer import normalize_answer
+        from envoy.ats.schemas import FormQuestion
 
         fq = FormQuestion(
             name="answer",

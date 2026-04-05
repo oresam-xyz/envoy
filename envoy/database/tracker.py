@@ -1,0 +1,1046 @@
+"""
+SQLite-backed application tracker.
+
+Tables:
+    jobs             — discovered job listings
+    applications     — application records per job
+    status_history   — audit trail of status transitions
+
+Default database location: ~/.envoy/tracker.db
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+_DEFAULT_DB = Path.home() / ".envoy" / "tracker.db"
+
+ApplicationStatus = str  # "discovered" | "applied" | "rejected" | "responded" | "interviewing" | "offer"
+VALID_STATUSES = {"discovered", "applied", "rejected", "responded", "interviewing", "offer"}
+
+# Phase 4 application flow states (separate from VALID_STATUSES above).
+# Transitions are forward-only: pending → form_fetched → (needs_input | ready_to_submit) → submitted
+# Phase 5b adds post-submission states driven by email classification.
+ApplicationState = str
+VALID_APPLICATION_STATES = {
+    "pending", "form_fetched", "needs_input", "ready_to_submit", "submitted",
+    # Post-submission (Phase 5b — email-driven)
+    "rejected", "interview_scheduled", "assessment_sent", "offer_received",
+}
+_STATE_TRANSITIONS: dict[str, set[str]] = {
+    "pending":              {"form_fetched"},
+    "form_fetched":         {"needs_input", "ready_to_submit"},
+    "needs_input":          {"ready_to_submit", "form_fetched"},
+    "ready_to_submit":      {"submitted"},
+    "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
+    "assessment_sent":      {"rejected", "interview_scheduled"},
+    "interview_scheduled":  {"rejected", "offer_received"},
+}
+
+_DDL = """
+CREATE TABLE IF NOT EXISTS jobs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    source        TEXT NOT NULL,
+    external_id   TEXT NOT NULL,
+    title         TEXT,
+    company       TEXT,
+    location      TEXT,
+    url           TEXT,
+    apply_url     TEXT,
+    ats_type      TEXT,
+    salary_min    INTEGER,
+    salary_max    INTEGER,
+    description   TEXT,
+    raw_json      TEXT,
+    discovered_at TEXT NOT NULL,
+    score         REAL,
+    score_breakdown   TEXT,       -- JSON ScoringResult breakdown
+    status            TEXT NOT NULL DEFAULT 'active',
+    disqualify_reason TEXT,
+    UNIQUE (source, external_id)
+);
+
+CREATE TABLE IF NOT EXISTS applications (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id         INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    status         TEXT NOT NULL DEFAULT 'discovered',
+    applied_at     TEXT,
+    last_updated   TEXT NOT NULL,
+    resume_version TEXT,
+    cover_letter   TEXT,
+    adapter_used   TEXT,
+    notes          TEXT
+);
+
+CREATE TABLE IF NOT EXISTS status_history (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id INTEGER NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    status         TEXT NOT NULL,
+    changed_at     TEXT NOT NULL,
+    notes          TEXT
+);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class DatabaseTracker:
+    """Manages job and application records in a local SQLite database."""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        self.path = Path(db_path) if db_path else _DEFAULT_DB
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._create_tables()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "DatabaseTracker":
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------
+    # Schema
+    # ------------------------------------------------------------------
+
+    def _create_tables(self) -> None:
+        self._conn.executescript(_DDL)
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Jobs
+    # ------------------------------------------------------------------
+
+    def upsert_job(
+        self,
+        source: str,
+        external_id: str,
+        *,
+        title: str | None = None,
+        company: str | None = None,
+        location: str | None = None,
+        url: str | None = None,
+        apply_url: str | None = None,
+        ats_type: str | None = None,
+        salary_min: int | None = None,
+        salary_max: int | None = None,
+        salary_currency: str | None = None,
+        description: str | None = None,
+        raw_json: dict | None = None,
+        score: float | None = None,
+    ) -> int:
+        """Insert or update a job listing. Returns the job id."""
+        now = _now()
+        raw = json.dumps(raw_json) if raw_json is not None else None
+        cur = self._conn.execute(
+            """
+            INSERT INTO jobs
+                (source, external_id, title, company, location, url, apply_url,
+                 ats_type, salary_min, salary_max, salary_currency,
+                 description, raw_json, discovered_at, score)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (source, external_id) DO UPDATE SET
+                title           = excluded.title,
+                company         = excluded.company,
+                location        = excluded.location,
+                url             = excluded.url,
+                apply_url       = excluded.apply_url,
+                ats_type        = excluded.ats_type,
+                salary_min      = excluded.salary_min,
+                salary_max      = excluded.salary_max,
+                salary_currency = excluded.salary_currency,
+                description     = excluded.description,
+                raw_json        = excluded.raw_json,
+                score           = excluded.score
+            """,
+            (source, external_id, title, company, location, url, apply_url,
+             ats_type, salary_min, salary_max, salary_currency,
+             description, raw, now, score),
+        )
+        self._conn.commit()
+        if cur.lastrowid:
+            return cur.lastrowid
+        row = self._conn.execute(
+            "SELECT id FROM jobs WHERE source = ? AND external_id = ?",
+            (source, external_id),
+        ).fetchone()
+        return row["id"]
+
+    def get_job(self, job_id: int) -> sqlite3.Row | None:
+        return self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+    # ------------------------------------------------------------------
+    # Exchange rates
+    # ------------------------------------------------------------------
+
+    def get_exchange_rate(
+        self, from_currency: str, to_currency: str
+    ) -> tuple[float, str] | None:
+        """Return (rate, fetched_at ISO string) or None if not cached."""
+        row = self._conn.execute(
+            "SELECT rate, fetched_at FROM exchange_rates "
+            "WHERE from_currency = ? AND to_currency = ?",
+            (from_currency.upper(), to_currency.upper()),
+        ).fetchone()
+        return (row["rate"], row["fetched_at"]) if row else None
+
+    def save_exchange_rate(
+        self, from_currency: str, to_currency: str, rate: float
+    ) -> None:
+        """Upsert an exchange rate, updating fetched_at to now."""
+        self._conn.execute(
+            """
+            INSERT INTO exchange_rates (from_currency, to_currency, rate, fetched_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(from_currency, to_currency) DO UPDATE SET
+                rate       = excluded.rate,
+                fetched_at = excluded.fetched_at
+            """,
+            (from_currency.upper(), to_currency.upper(), rate, _now()),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Salary floor conversions
+    # ------------------------------------------------------------------
+
+    def get_salary_floor_conversions(self) -> dict[str, tuple[float, str]]:
+        """Return {target_currency: (converted_amount, computed_at ISO string)}."""
+        rows = self._conn.execute(
+            "SELECT target_currency, converted_amount, computed_at "
+            "FROM salary_floor_conversions"
+        ).fetchall()
+        return {r["target_currency"]: (r["converted_amount"], r["computed_at"]) for r in rows}
+
+    def save_salary_floor_conversions(self, conversions: dict[str, float]) -> None:
+        """Upsert {target_currency: amount}, stamping computed_at to now."""
+        now = _now()
+        for currency, amount in conversions.items():
+            self._conn.execute(
+                """
+                INSERT INTO salary_floor_conversions
+                    (target_currency, converted_amount, computed_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(target_currency) DO UPDATE SET
+                    converted_amount = excluded.converted_amount,
+                    computed_at      = excluded.computed_at
+                """,
+                (currency.upper(), amount, now),
+            )
+        self._conn.commit()
+
+    def get_distinct_job_currencies(self) -> list[str]:
+        """Return all distinct non-null currency codes found in the jobs table."""
+        rows = self._conn.execute(
+            "SELECT DISTINCT salary_currency FROM jobs WHERE salary_currency IS NOT NULL"
+        ).fetchall()
+        return [r["salary_currency"].upper() for r in rows if r["salary_currency"]]
+
+    def clear_salary_floor_conversions(self) -> None:
+        """Delete all stored floor conversions (called when salary_currency changes)."""
+        self._conn.execute("DELETE FROM salary_floor_conversions")
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Applications
+    # ------------------------------------------------------------------
+
+    def create_application(
+        self,
+        job_id: int,
+        *,
+        status: ApplicationStatus = "discovered",
+        resume_version: str | None = None,
+        cover_letter: str | None = None,
+        adapter_used: str | None = None,
+        notes: str | None = None,
+    ) -> int:
+        """Create a new application record. Returns the application id."""
+        if status not in VALID_STATUSES:
+            raise ValueError(f"Invalid status: {status!r}. Must be one of {VALID_STATUSES}")
+        now = _now()
+        cur = self._conn.execute(
+            """
+            INSERT INTO applications
+                (job_id, status, last_updated, resume_version, cover_letter, adapter_used, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (job_id, status, now, resume_version, cover_letter, adapter_used, notes),
+        )
+        app_id = cur.lastrowid
+        self._conn.execute(
+            "INSERT INTO status_history (application_id, status, changed_at, notes) VALUES (?, ?, ?, ?)",
+            (app_id, status, now, notes),
+        )
+        self._conn.commit()
+        return app_id
+
+    def update_application_status(
+        self,
+        application_id: int,
+        status: ApplicationStatus,
+        *,
+        notes: str | None = None,
+    ) -> None:
+        """Update application status and append a status_history row."""
+        if status not in VALID_STATUSES:
+            raise ValueError(f"Invalid status: {status!r}. Must be one of {VALID_STATUSES}")
+        now = _now()
+        self._conn.execute(
+            "UPDATE applications SET status = ?, last_updated = ? WHERE id = ?",
+            (status, now, application_id),
+        )
+        self._conn.execute(
+            "INSERT INTO status_history (application_id, status, changed_at, notes) VALUES (?, ?, ?, ?)",
+            (application_id, status, now, notes),
+        )
+        self._conn.commit()
+
+    def get_application(self, application_id: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE id = ?", (application_id,)
+        ).fetchone()
+
+    def get_pending_applications(self) -> list[sqlite3.Row]:
+        """Return applications not yet in a terminal state (rejected/offer)."""
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE status NOT IN ('rejected', 'offer') ORDER BY last_updated ASC"
+        ).fetchall()
+
+    def get_status_history(self, application_id: int) -> list[sqlite3.Row]:
+        return self._conn.execute(
+            "SELECT * FROM status_history WHERE application_id = ? ORDER BY changed_at ASC",
+            (application_id,),
+        ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Companies (Phase 2.1)
+    # ------------------------------------------------------------------
+
+    def upsert_company(self, company_data: dict) -> int:
+        """Insert or update a company record. Returns the company id.
+
+        company_data must include 'name' and 'normalised_name'. The 'id' key
+        is ignored (caller should exclude it via model_dump(exclude={'id'})).
+
+        When domain is not None, conflicts on the UNIQUE domain constraint
+        trigger an update of all non-key fields. Domain-less companies always
+        insert as new rows (SQLite treats each NULL as distinct).
+        """
+        data = {k: v for k, v in company_data.items() if k != "id"}
+
+        # Serialise list/dict fields to JSON strings
+        for key in ("aliases", "investors", "data_sources"):
+            val = data.get(key)
+            if val is not None and not isinstance(val, str):
+                data[key] = json.dumps(val)
+        if "raw_json" in data and not isinstance(data["raw_json"], str):
+            data["raw_json"] = json.dumps(data.get("raw_json") or {})
+
+        # Coerce booleans to integers for SQLite
+        for key in ("layoff_flag", "blacklisted", "previously_applied"):
+            if key in data and isinstance(data[key], bool):
+                data[key] = int(data[key])
+
+        cols = list(data.keys())
+        placeholders = ", ".join("?" for _ in cols)
+        updates = ", ".join(f"{c} = excluded.{c}" for c in cols if c not in ("name", "normalised_name", "domain"))
+        sql = (
+            f"INSERT INTO companies ({', '.join(cols)}) VALUES ({placeholders})"
+            f" ON CONFLICT(domain) DO UPDATE SET {updates}"
+        )
+        cur = self._conn.execute(sql, list(data.values()))
+        self._conn.commit()
+        if cur.lastrowid:
+            return cur.lastrowid
+        # lastrowid is 0 on a no-op upsert — fetch the existing id
+        domain = data.get("domain")
+        normalised = data.get("normalised_name")
+        if domain:
+            row = self._conn.execute(
+                "SELECT id FROM companies WHERE domain = ?", (domain,)
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT id FROM companies WHERE normalised_name = ? ORDER BY id ASC LIMIT 1",
+                (normalised,),
+            ).fetchone()
+        return row["id"]
+
+    def get_company_by_domain(self, domain: str) -> sqlite3.Row | None:
+        """Return the company row matching domain, or None."""
+        return self._conn.execute(
+            "SELECT * FROM companies WHERE domain = ?", (domain,)
+        ).fetchone()
+
+    def get_company_by_normalised_name(self, normalised_name: str) -> sqlite3.Row | None:
+        """Return the first company row matching normalised_name, or None."""
+        return self._conn.execute(
+            "SELECT * FROM companies WHERE normalised_name = ? ORDER BY id ASC LIMIT 1",
+            (normalised_name,),
+        ).fetchone()
+
+    def get_job_by_dedup_hash(self, dedup_hash: str) -> sqlite3.Row | None:
+        """Return the job row matching dedup_hash, or None."""
+        return self._conn.execute(
+            "SELECT * FROM jobs WHERE dedup_hash = ?", (dedup_hash,)
+        ).fetchone()
+
+    def update_job_dedup_hash(
+        self, job_id: int, dedup_hash: str, company_id: int | None
+    ) -> None:
+        """Set dedup_hash and company_id on an existing job row."""
+        self._conn.execute(
+            "UPDATE jobs SET dedup_hash = ?, company_id = ? WHERE id = ?",
+            (dedup_hash, company_id, job_id),
+        )
+        self._conn.commit()
+
+    def update_job_score(
+        self,
+        job_id: int,
+        score: float,
+        score_breakdown: dict,
+        status: str,
+        disqualify_reason: str | None,
+    ) -> None:
+        """Write scoring results to the jobs row. Owned by the scorer — never
+        touched by the upsert path."""
+        self._conn.execute(
+            "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=? WHERE id=?",
+            (score, json.dumps(score_breakdown), status, disqualify_reason, job_id),
+        )
+        self._conn.commit()
+
+    def update_company_match_score(self, company_id: int, score: float) -> None:
+        """Raise company_match_score to *score* if it is the highest seen so far."""
+        self._conn.execute(
+            "UPDATE companies SET company_match_score = MAX(COALESCE(company_match_score, 0.0), ?) WHERE id=?",
+            (score, company_id),
+        )
+        self._conn.commit()
+
+    def get_jobs_for_scoring(self) -> list[sqlite3.Row]:
+        """Return all non-disqualified jobs with a company_id, joined to companies.
+
+        Column aliases avoid collisions between jobs.company (text) and the
+        company object fields.
+        """
+        return self._conn.execute(
+            """
+            SELECT j.*, c.glassdoor_rating, c.glassdoor_review_count, c.layoff_flag,
+                   c.layoff_date, c.layoff_size, c.headcount_trend, c.funding_stage,
+                   c.last_funding_date, c.eng_salary_p50, c.blacklisted, c.blacklist_reason,
+                   c.previously_applied, c.previous_application_outcome, c.data_sources,
+                   c.id AS company_obj_id,
+                   c.name AS company_obj_name,
+                   c.domain AS company_obj_domain
+            FROM jobs j JOIN companies c ON j.company_id = c.id
+            WHERE j.status != 'disqualified'
+            ORDER BY j.discovered_at DESC
+            """
+        ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Application state machine
+    # ------------------------------------------------------------------
+
+    def update_application_state(
+        self,
+        application_id: int,
+        new_state: ApplicationState,
+        *,
+        external_id: str | None = None,
+        adapter: str | None = None,
+    ) -> None:
+        """Advance application to new_state. Raises ValueError on invalid transition.
+
+        Optionally persists external_id and adapter name (used when state = submitted).
+        """
+        if new_state not in VALID_APPLICATION_STATES:
+            raise ValueError(f"Unknown application state: {new_state!r}")
+        row = self._conn.execute(
+            "SELECT state FROM applications WHERE id = ?", (application_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Application {application_id} not found")
+        current = row["state"] if row["state"] else "pending"
+        if new_state not in _STATE_TRANSITIONS.get(current, set()):
+            raise ValueError(
+                f"Invalid state transition: {current!r} → {new_state!r}"
+            )
+        now = _now()
+        self._conn.execute(
+            "UPDATE applications SET state = ?, last_updated = ?"
+            " WHERE id = ?",
+            (new_state, now, application_id),
+        )
+        if external_id is not None:
+            self._conn.execute(
+                "UPDATE applications SET external_id = ? WHERE id = ?",
+                (external_id, application_id),
+            )
+        if adapter is not None:
+            self._conn.execute(
+                "UPDATE applications SET adapter = ? WHERE id = ?",
+                (adapter, application_id),
+            )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Answer bank
+    # ------------------------------------------------------------------
+
+    def get_learned_answers(self) -> list[sqlite3.Row]:
+        """Return all learned_answers rows, most-recently-used first."""
+        return self._conn.execute(
+            "SELECT * FROM learned_answers ORDER BY last_used_at DESC NULLS LAST, id DESC"
+        ).fetchall()
+
+    def save_learned_answer(
+        self,
+        fingerprint: str,
+        label: str,
+        field_type: str,
+        answer_value: str,
+        answer_raw: str | None,
+        source: str,
+    ) -> int:
+        """Insert or replace a learned answer. Returns the row id."""
+        now = _now()
+        cur = self._conn.execute(
+            """
+            INSERT INTO learned_answers
+                (question_fingerprint, question_label, field_type,
+                 answer_value, answer_raw, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (fingerprint, label, field_type, answer_value, answer_raw, source, now),
+        )
+        self._conn.commit()
+        return cur.lastrowid
+
+    def increment_learned_answer_usage(self, answer_id: int) -> None:
+        """Increment times_used and set last_used_at for the given answer row."""
+        now = _now()
+        self._conn.execute(
+            "UPDATE learned_answers SET times_used = times_used + 1, last_used_at = ?"
+            " WHERE id = ?",
+            (now, answer_id),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Blocked questions
+    # ------------------------------------------------------------------
+
+    def save_blocked_questions(
+        self,
+        application_id: int,
+        job_id: int,
+        questions: list[dict],
+    ) -> None:
+        """Persist a list of blocked question dicts to blocked_questions.
+
+        Each dict must have: question_label, field_type, required.
+        Optional keys: options_json, suggested_answer.
+        """
+        for q in questions:
+            self._conn.execute(
+                """
+                INSERT INTO blocked_questions
+                    (application_id, job_id, question_label, field_type,
+                     required, options_json, suggested_answer)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    application_id,
+                    job_id,
+                    q["question_label"],
+                    q["field_type"],
+                    int(q.get("required", True)),
+                    q.get("options_json"),
+                    q.get("suggested_answer"),
+                ),
+            )
+        self._conn.commit()
+
+    def get_blocked_questions(self, application_id: int) -> list[sqlite3.Row]:
+        """Return all blocked questions for an application."""
+        return self._conn.execute(
+            "SELECT * FROM blocked_questions WHERE application_id = ?"
+            " ORDER BY id ASC",
+            (application_id,),
+        ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Candidate profile
+    # ------------------------------------------------------------------
+
+    def load_candidate_profile(self) -> dict | None:
+        """Return the stored candidate profile as a dict, or None if not set."""
+        row = self._conn.execute(
+            "SELECT data_json FROM candidate_profile WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["data_json"])
+
+    def save_candidate_profile(self, data: dict) -> None:
+        """Upsert the single candidate profile row."""
+        now = _now()
+        self._conn.execute(
+            """
+            INSERT INTO candidate_profile (id, data_json, updated_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json,
+                                          updated_at = excluded.updated_at
+            """,
+            (json.dumps(data), now),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 3b: Portfolio items
+    # ------------------------------------------------------------------
+
+    def get_portfolio_items(self) -> list[sqlite3.Row]:
+        """Return all portfolio items ordered by display_order, then id."""
+        return self._conn.execute(
+            "SELECT * FROM portfolio_items ORDER BY display_order ASC, id ASC"
+        ).fetchall()
+
+    def upsert_portfolio_item(self, item: dict) -> int:
+        """Insert or update a portfolio item. Returns the row id."""
+        now = _now()
+        data = dict(item)
+        # JSON-encode list fields
+        for field in ("tech_stack",):
+            val = data.get(field)
+            if val is not None and not isinstance(val, str):
+                data[field] = json.dumps(val)
+
+        if "id" in data and data["id"] is not None:
+            item_id = data.pop("id")
+            sets = ", ".join(f"{k} = ?" for k in data)
+            self._conn.execute(
+                f"UPDATE portfolio_items SET {sets}, updated_at = ? WHERE id = ?",
+                list(data.values()) + [now, item_id],
+            )
+            self._conn.commit()
+            return item_id
+        else:
+            data.pop("id", None)
+            cols = list(data.keys())
+            placeholders = ", ".join("?" for _ in cols)
+            cur = self._conn.execute(
+                f"INSERT INTO portfolio_items ({', '.join(cols)}) VALUES ({placeholders})",
+                list(data.values()),
+            )
+            self._conn.commit()
+            return cur.lastrowid
+
+    def delete_portfolio_item(self, item_id: int) -> None:
+        """Delete a portfolio item by id."""
+        self._conn.execute("DELETE FROM portfolio_items WHERE id = ?", (item_id,))
+        self._conn.commit()
+
+    def reorder_portfolio_items(self, ordered_ids: list[int]) -> None:
+        """Set display_order for each id based on its position in ordered_ids."""
+        for pos, item_id in enumerate(ordered_ids):
+            self._conn.execute(
+                "UPDATE portfolio_items SET display_order = ? WHERE id = ?",
+                (pos, item_id),
+            )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 3b: Settings
+    # ------------------------------------------------------------------
+
+    def get_settings(self) -> dict:
+        """Return all settings as {key: parsed_value}."""
+        rows = self._conn.execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: json.loads(row["value"]) for row in rows}
+
+    def set_setting(self, key: str, value) -> None:
+        """Upsert a single setting. value is JSON-encoded before storage."""
+        now = _now()
+        self._conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            (key, json.dumps(value), now),
+        )
+        self._conn.commit()
+
+    def seed_settings_from_config(self, config: "AppConfig") -> None:
+        """Seed ALL config settings to DB using INSERT OR IGNORE.
+
+        Existing user-changed values are never overwritten.
+        """
+        now = _now()
+        seeds: list[tuple[str, str]] = []
+
+        def _add(key: str, value) -> None:
+            seeds.append((key, json.dumps(value)))
+
+        # Scoring
+        _add("scoring.company_job_blend", config.scoring.company_job_blend)
+        _add("scoring.weights.stability",    config.scoring.weights.stability)
+        _add("scoring.weights.culture",      config.scoring.weights.culture)
+        _add("scoring.weights.compensation", config.scoring.weights.compensation)
+        _add("scoring.weights.funding",      config.scoring.weights.funding)
+        _add("scoring.weights.salary",       config.scoring.weights.salary)
+        _add("scoring.weights.recency",      config.scoring.weights.recency)
+        _add("scoring.weights.remote",       config.scoring.weights.remote)
+
+        # Limits
+        _add("limits.max_applications_per_day", config.limits.max_applications_per_day)
+        _add("limits.min_match_score",          config.limits.min_match_score)
+
+        # Polling
+        _add("polling.discovery_interval_seconds",  config.polling.discovery_interval_seconds)
+        _add("polling.email_poll_interval_seconds",  config.polling.email_poll_interval_seconds)
+
+        # Email
+        _add("email.dedicated_inbox", config.email.dedicated_inbox)
+        _add("email.forward_to",      config.email.forward_to)
+
+        # Discovery
+        _add("discovery.company_cache_ttl_days", config.discovery.company_cache_ttl_days)
+        _add("discovery.remotive_cache_hours",   config.discovery.remotive_cache_hours)
+        _add("discovery.sources.remoteok",        config.discovery.sources.remoteok)
+        _add("discovery.sources.remotive",        config.discovery.sources.remotive)
+        _add("discovery.sources.hn_who_is_hiring", config.discovery.sources.hn_who_is_hiring)
+        _add("discovery.sources.greenhouse",       config.discovery.sources.greenhouse)
+        _add("discovery.sources.lever",            config.discovery.sources.lever)
+        _add("discovery.sources.jobspy",           config.discovery.sources.jobspy)
+        _add("discovery.sources.mock_board",       config.discovery.sources.mock_board)
+        _add("discovery.jobspy.search_terms",   config.discovery.jobspy.search_terms)
+        _add("discovery.jobspy.location",       config.discovery.jobspy.location)
+        _add("discovery.jobspy.results_wanted", config.discovery.jobspy.results_wanted)
+        _add("discovery.jobspy.hours_old",      config.discovery.jobspy.hours_old)
+        _add("discovery.ip_rotation.enabled",      config.discovery.ip_rotation.enabled)
+        _add("discovery.ip_rotation.command",      config.discovery.ip_rotation.command)
+        _add("discovery.ip_rotation.wait_seconds", config.discovery.ip_rotation.wait_seconds)
+        _add("discovery.mock_board.base_url",    config.discovery.mock_board.base_url)
+        _add("discovery.mock_board.board_token", config.discovery.mock_board.board_token)
+
+        # Enrichment
+        _add("enrichment.providers.layoffs_fyi", config.enrichment.providers.layoffs_fyi)
+        _add("enrichment.providers.levels_fyi",  config.enrichment.providers.levels_fyi)
+        _add("enrichment.providers.glassdoor",   config.enrichment.providers.glassdoor)
+        _add("enrichment.glassdoor.use_playwright",  config.enrichment.glassdoor.use_playwright)
+        _add("enrichment.glassdoor.timeout_seconds", config.enrichment.glassdoor.timeout_seconds)
+        _add("enrichment.glassdoor.max_retries",     config.enrichment.glassdoor.max_retries)
+
+        # LLM
+        _add("llm.base_url", config.llm.base_url)
+        _add("llm.model",    config.llm.model)
+
+        self._conn.executemany(
+            "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            [(k, v, now) for k, v in seeds],
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 4a.1: Structured resume
+    # ------------------------------------------------------------------
+
+    def load_resume_structured(self) -> dict | None:
+        """Return the stored structured resume as a dict, or None if not extracted."""
+        row = self._conn.execute(
+            "SELECT resume_structured_json FROM candidate_profile WHERE id = 1"
+        ).fetchone()
+        if row is None or not row["resume_structured_json"]:
+            return None
+        return json.loads(row["resume_structured_json"])
+
+    def save_resume_structured(self, data: dict) -> None:
+        """Persist the structured resume JSON. Profile row must already exist."""
+        self._conn.execute(
+            "UPDATE candidate_profile SET resume_structured_json = ?, updated_at = ? WHERE id = 1",
+            (json.dumps(data), _now()),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 4e: Application submission audit
+    # ------------------------------------------------------------------
+
+    def save_application_audit(
+        self,
+        application_id: int,
+        filled_form: "FilledForm",
+        tailored_cv: dict | None,
+    ) -> None:
+        """Persist submitted form answers (with resolution metadata) and tailored CV JSON."""
+        from envoy.ats.schemas import FilledForm  # noqa: F401 — TYPE_CHECKING guard
+
+        answers_data = [
+            {
+                "name": a.name,
+                "value": a.value,
+                "source": a.source,
+                "confidence": a.confidence,
+            }
+            for a in filled_form.answers
+        ]
+        form_json = json.dumps({"answers": answers_data})
+        cv_json = json.dumps(tailored_cv) if tailored_cv is not None else None
+
+        self._conn.execute(
+            "UPDATE applications SET submitted_form_json = ?, tailored_cv_json = ? WHERE id = ?",
+            (form_json, cv_json, application_id),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 6: Orchestrator queries
+    # ------------------------------------------------------------------
+
+    def get_applicable_jobs(self, limit: int) -> list[sqlite3.Row]:
+        """Return jobs eligible for application, ordered by score DESC.
+
+        Eligibility criteria:
+        - score >= limits.min_match_score (from settings, default 0.6)
+        - status != 'disqualified'
+        - no existing application row in any state for this job_id
+        """
+        row = self._conn.execute(
+            "SELECT value FROM settings WHERE key = 'limits.min_match_score'"
+        ).fetchone()
+        min_score: float = json.loads(row["value"]) if row else 0.6
+
+        return self._conn.execute(
+            """
+            SELECT j.*
+            FROM jobs j
+            WHERE j.score >= ?
+              AND j.status != 'disqualified'
+              AND NOT EXISTS (
+                  SELECT 1 FROM applications a WHERE a.job_id = j.id
+              )
+            ORDER BY j.score DESC, j.discovered_at DESC
+            LIMIT ?
+            """,
+            (min_score, limit),
+        ).fetchall()
+
+    def get_submitted_today(self) -> int:
+        """Return count of applications submitted today (UTC)."""
+        row = self._conn.execute(
+            """
+            SELECT COUNT(*) AS n
+            FROM applications
+            WHERE state = 'submitted'
+              AND DATE(last_updated) = DATE('now')
+            """
+        ).fetchone()
+        return row["n"] if row else 0
+
+    def get_needs_input_applications(self) -> list[sqlite3.Row]:
+        """Return application rows in state 'needs_input', joined with job data."""
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, j.apply_url
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'needs_input'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+    def get_unresolved_blocked_questions(self, app_id: int) -> list[sqlite3.Row]:
+        """Return blocked questions for app_id that have no matching learned answer.
+
+        A blocked question is considered resolved if learned_answers contains a
+        row whose question_label matches (case-insensitive, trimmed).
+        Returns an empty list when all blocked questions are answerable.
+        """
+        return self._conn.execute(
+            """
+            SELECT bq.*
+            FROM blocked_questions bq
+            WHERE bq.application_id = ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM learned_answers la
+                  WHERE LOWER(TRIM(la.question_label)) = LOWER(TRIM(bq.question_label))
+              )
+            """,
+            (app_id,),
+        ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Phase 5a: Email
+    # ------------------------------------------------------------------
+
+    def log_email(
+        self,
+        message_id: str,
+        app_id: int | None,
+        received_at: str,
+        sender: str,
+        subject: str,
+        body_snippet: str,
+        raw_json: str,
+    ) -> int:
+        """Insert a new email_log row. Returns the inserted row id.
+
+        Skips silently if message_id already exists (idempotent).
+        """
+        cur = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO email_log
+                (message_id, application_id, received_at, sender, subject, body_snippet, raw_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (message_id, app_id, received_at, sender, subject, body_snippet, raw_json),
+        )
+        self._conn.commit()
+        return cur.lastrowid or 0
+
+    def get_email_log_by_message_id(self, message_id: str) -> sqlite3.Row | None:
+        """Return the email_log row for message_id, or None (used for dedup)."""
+        return self._conn.execute(
+            "SELECT * FROM email_log WHERE message_id = ?", (message_id,)
+        ).fetchone()
+
+    def update_email_log_category(self, message_id: str, category: str) -> None:
+        """Write the classified category back to the email_log row."""
+        self._conn.execute(
+            "UPDATE email_log SET category = ? WHERE message_id = ?",
+            (category, message_id),
+        )
+        self._conn.commit()
+
+    def get_application_by_thread_id(self, thread_id: str) -> "sqlite3.Row | None":
+        """Return an application linked to this Gmail thread_id, or None."""
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE gmail_thread_id = ?", (thread_id,)
+        ).fetchone()
+
+    def update_application_email_status(
+        self,
+        app_id: int,
+        gmail_thread_id: str | None,
+        email_status: str,
+        last_email_at: str,
+    ) -> None:
+        """Update email-related fields on an application row."""
+        self._conn.execute(
+            """
+            UPDATE applications
+            SET gmail_thread_id = COALESCE(?, gmail_thread_id),
+                email_status    = ?,
+                last_email_at   = ?
+            WHERE id = ?
+            """,
+            (gmail_thread_id, email_status, last_email_at, app_id),
+        )
+        self._conn.commit()
+
+    def get_email_log(
+        self,
+        *,
+        application_id: int | None = None,
+        category: str | None = None,
+        actioned: bool | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        """Paginated email_log joined to job title + company. ORDER BY received_at DESC."""
+        conditions: list[str] = []
+        params: list = []
+
+        if application_id is not None:
+            conditions.append("el.application_id = ?")
+            params.append(application_id)
+        if category is not None:
+            conditions.append("el.category = ?")
+            params.append(category)
+        if actioned is not None:
+            conditions.append("el.actioned = ?")
+            params.append(1 if actioned else 0)
+
+        where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+
+        return self._conn.execute(
+            f"""
+            SELECT el.*,
+                   j.title AS job_title,
+                   COALESCE(c.name, j.company) AS company_name
+            FROM email_log el
+            LEFT JOIN applications a ON el.application_id = a.id
+            LEFT JOIN jobs j ON a.job_id = j.id
+            LEFT JOIN companies c ON j.company_id = c.id
+            {where}
+            ORDER BY el.received_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            params + [limit, offset],
+        ).fetchall()
+
+    def count_email_log(
+        self,
+        *,
+        application_id: int | None = None,
+        category: str | None = None,
+        actioned: bool | None = None,
+    ) -> int:
+        """Return total count matching the given filters."""
+        conditions: list[str] = []
+        params: list = []
+
+        if application_id is not None:
+            conditions.append("application_id = ?")
+            params.append(application_id)
+        if category is not None:
+            conditions.append("category = ?")
+            params.append(category)
+        if actioned is not None:
+            conditions.append("actioned = ?")
+            params.append(1 if actioned else 0)
+
+        where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+        return self._conn.execute(
+            f"SELECT COUNT(*) FROM email_log {where}", params
+        ).fetchone()[0]
+
+    def action_email(self, email_log_id: int) -> None:
+        """Set actioned=1 on an email_log row."""
+        self._conn.execute(
+            "UPDATE email_log SET actioned = 1 WHERE id = ?", (email_log_id,)
+        )
+        self._conn.commit()
+
+    def update_company_board_token(
+        self, company_id: int, ats_type: str, board_token: str
+    ) -> None:
+        """Merge ``{ats_type}_slug`` into the company's raw_json field.
+
+        For example, a Greenhouse URL with slug "stripe" results in
+        ``raw_json["greenhouse_slug"] = "stripe"`` without touching other keys.
+        """
+        row = self._conn.execute(
+            "SELECT raw_json FROM companies WHERE id = ?", (company_id,)
+        ).fetchone()
+        raw: dict = json.loads(row["raw_json"]) if row and row["raw_json"] else {}
+        raw[f"{ats_type}_slug"] = board_token
+        self._conn.execute(
+            "UPDATE companies SET raw_json = ? WHERE id = ?",
+            (json.dumps(raw), company_id),
+        )
+        self._conn.commit()
