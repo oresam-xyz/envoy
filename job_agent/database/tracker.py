@@ -764,6 +764,37 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    # ------------------------------------------------------------------
+    # Phase 4e: Application submission audit
+    # ------------------------------------------------------------------
+
+    def save_application_audit(
+        self,
+        application_id: int,
+        filled_form: "FilledForm",
+        tailored_cv: dict | None,
+    ) -> None:
+        """Persist submitted form answers (with resolution metadata) and tailored CV JSON."""
+        from job_agent.ats.schemas import FilledForm  # noqa: F401 — TYPE_CHECKING guard
+
+        answers_data = [
+            {
+                "name": a.name,
+                "value": a.value,
+                "source": a.source,
+                "confidence": a.confidence,
+            }
+            for a in filled_form.answers
+        ]
+        form_json = json.dumps({"answers": answers_data})
+        cv_json = json.dumps(tailored_cv) if tailored_cv is not None else None
+
+        self._conn.execute(
+            "UPDATE applications SET submitted_form_json = ?, tailored_cv_json = ? WHERE id = ?",
+            (form_json, cv_json, application_id),
+        )
+        self._conn.commit()
+
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str
     ) -> None:

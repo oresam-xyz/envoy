@@ -204,6 +204,7 @@ class ApplicationRunner:
             result = adapter.submit(job, filled)
 
             if result.success:
+                self._db.save_application_audit(app_id, filled, _tailored_cv)
                 self._db.update_application_state(
                     app_id,
                     "submitted",

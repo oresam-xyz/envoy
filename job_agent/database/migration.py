@@ -327,3 +327,23 @@ def apply_settings_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_phase4e_migration(db_path)
+
+
+def apply_phase4e_migration(db_path: Path) -> None:
+    """Apply Phase 4e schema extensions: submitted_form_json and tailored_cv_json columns.
+
+    Idempotent: safe to call on an existing database or a fresh one.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(applications)")}
+        if "submitted_form_json" not in existing:
+            conn.execute("ALTER TABLE applications ADD COLUMN submitted_form_json TEXT")
+        if "tailored_cv_json" not in existing:
+            conn.execute("ALTER TABLE applications ADD COLUMN tailored_cv_json TEXT")
+        conn.commit()
+    finally:
+        conn.close()

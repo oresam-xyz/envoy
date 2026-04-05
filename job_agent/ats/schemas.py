@@ -40,6 +40,8 @@ class FilledAnswer:
 
     name: str
     value: str | int | list  # type depends on field_type
+    source: str = "unknown"      # profile | learned_exact | learned_semantic | llm | unknown
+    confidence: float = 0.0
 
 
 @dataclass

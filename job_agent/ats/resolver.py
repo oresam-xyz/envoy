@@ -158,7 +158,12 @@ class AnswerResolver:
             elif resolution.source == "skipped":
                 pass  # optional field with no answer — omit from submission
             else:
-                filled.append(FilledAnswer(name=question.name, value=resolution.answer))
+                filled.append(FilledAnswer(
+                    name=question.name,
+                    value=resolution.answer,
+                    source=resolution.source,
+                    confidence=resolution.confidence,
+                ))
                 logger.debug(
                     "Resolved %r via %s (conf=%.2f)",
                     question.label, resolution.source, resolution.confidence,
@@ -229,6 +234,16 @@ class AnswerResolver:
                                              "right to work", "eligible to work",
                                              "legally authorized", "legally authorised")):
             return self._resolve_work_auth(question)
+
+        # Special case: current company — respect unemployed status
+        # When currently_employed is False, return authoritative empty/skip rather than
+        # falling through to learned_answers (which may hold a stale company name).
+        if any(kw in label_lower for kw in ("current company", "current employer")):
+            if not self._candidate.currently_employed:
+                if question.required:
+                    return Resolution(answer="N/A", confidence=1.0, source="profile")
+                return Resolution(answer=None, confidence=0.0, source="skipped")
+            # Employed — fall through to general mapping
 
         # Special case: sponsorship
         if "sponsor" in label_lower:
