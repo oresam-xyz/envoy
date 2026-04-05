@@ -117,6 +117,8 @@ class ApplicationRunner:
         # 7. Tailor resume (best-effort — falls back to original on any failure)
         tailored_resume_path = self._candidate.resume_path or ""
         _temp_pdf_path: Path | None = None
+        _selected_projects: list[dict] = []
+        _tailored_cv: dict | None = None
         try:
             if self._llm and self._candidate.resume_path:
                 structured = self._db.load_resume_structured()
@@ -124,12 +126,12 @@ class ApplicationRunner:
                     from job_agent.resume.tailor import select_projects, tailor
                     from job_agent.resume.renderer import render_pdf
                     items = [dict(r) for r in self._db.get_portfolio_items()]
-                    projects = select_projects(items, job, self._llm)
-                    tailored = tailor(structured, job, None, projects, self._llm)
+                    _selected_projects = select_projects(items, job, self._llm)
+                    _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm)
                     # Always use the profile email so recruiters reach the tracked inbox
-                    tailored["email"] = self._candidate.email
+                    _tailored_cv["email"] = self._candidate.email
                     pdf_bytes = render_pdf(
-                        tailored,
+                        _tailored_cv,
                         photo_path=self._candidate.photo_path,
                     )
                     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
@@ -149,17 +151,50 @@ class ApplicationRunner:
                 exc_info=True,
             )
 
-        # 8. Build FilledForm → ready_to_submit
+        # 8. Generate cover letter (best-effort — falls back to None on any failure)
+        # Only generate if we have a tailored CV to ground the content; without it
+        # the model has no concrete experience to draw from and will hallucinate.
+        cover_letter_text: str | None = None
+        if self._llm and _tailored_cv is not None:
+            try:
+                from job_agent.resume.cover_letter import generate_cover_letter
+                cover_letter_text = generate_cover_letter(
+                    job, None, self._candidate, _selected_projects, _tailored_cv, self._llm
+                )
+                logger.info("Cover letter generated for job_id=%s", job_id)
+            except Exception:
+                logger.warning(
+                    "Cover letter generation failed for job_id=%s", job_id, exc_info=True
+                )
+
+        # 9. Inject cover letter into form answers if a matching textarea field exists
+        if cover_letter_text:
+            cl_q = next(
+                (
+                    q for q in form_spec.questions
+                    if "cover letter" in q.label.lower() and q.field_type == "textarea"
+                ),
+                None,
+            )
+            if cl_q:
+                from job_agent.ats.schemas import FilledAnswer
+                answers = [a for a in answers if a.name != cl_q.name]
+                answers.append(FilledAnswer(name=cl_q.name, value=cover_letter_text))
+                logger.info(
+                    "Cover letter injected into field %r for job_id=%s", cl_q.name, job_id
+                )
+
+        # 10. Build FilledForm → ready_to_submit
         try:
             filled = FilledForm(
                 form_spec=form_spec,
                 answers=answers,
                 resume_path=tailored_resume_path,
-                cover_letter=None,
+                cover_letter=cover_letter_text,
             )
             self._db.update_application_state(app_id, "ready_to_submit")
 
-            # 9. Submit
+            # 11. Submit
             logger.info("Submitting application %s for job_id=%s", app_id, job_id)
             result = adapter.submit(job, filled)
 
