@@ -55,8 +55,8 @@ async function loadApplications() {
   }
 }
 
-function onResolved(appId: number) {
-  blocked.value = blocked.value.filter((a) => a.id !== appId)
+function onResolved(_appId: number) {
+  loadBlocked()
   store.fetch()  // refresh badge
   loadApplications()
 }
