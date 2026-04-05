@@ -88,13 +88,27 @@ class GitLabClient:
         response.raise_for_status()
         return response
 
-    def _project_to_portfolio(self, project: dict) -> dict:
+    def _fetch_languages(self, encoded_path: str) -> dict[str, float]:
+        """Fetch the language breakdown for a project. Returns {} on any error."""
+        try:
+            return self._get(
+                f"{GITLAB_API_BASE}/projects/{encoded_path}/languages"
+            ).json()
+        except Exception:
+            return {}
+
+    def _project_to_portfolio(self, project: dict, langs: dict[str, float] | None = None) -> dict:
         """Convert a GitLab project API object to a PortfolioItem dict."""
         topics: list[str] = project.get("topics") or []
+        top_langs = [
+            name
+            for name, _ in sorted((langs or {}).items(), key=lambda kv: kv[1], reverse=True)[:3]
+        ]
+        tech_stack = topics + [lang for lang in top_langs if lang not in topics]
         result: dict = {
             "title": project["name"],
             "url": project["web_url"],
-            "tech_stack": topics,
+            "tech_stack": tech_stack,
             "start_date": project["created_at"][:7],
         }
         description = project.get("description")
@@ -109,6 +123,7 @@ class GitLabClient:
         Tries /users/{namespace}/projects first; falls back to /groups/{namespace}/projects
         if the user endpoint returns 404 (groups don't appear in the users endpoint).
         Returns at most 100 projects (one page), ordered by last activity descending.
+        Fetches the language breakdown for each project to populate tech_stack.
         """
         params = {"per_page": 100, "order_by": "last_activity_at", "sort": "desc"}
         for endpoint in (
@@ -117,11 +132,16 @@ class GitLabClient:
         ):
             try:
                 projects = self._get(endpoint, params=params).json()
-                return [
-                    self._project_to_portfolio(p)
-                    for p in projects
-                    if isinstance(p, dict) and not p.get("marked_for_deletion_at")
-                ]
+                result = []
+                for p in projects:
+                    if not isinstance(p, dict) or p.get("marked_for_deletion_at"):
+                        continue
+                    encoded = urllib.parse.quote(
+                        _extract_project_path(p["web_url"]), safe=""
+                    )
+                    langs = self._fetch_languages(encoded)
+                    result.append(self._project_to_portfolio(p, langs))
+                return result
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     continue
@@ -143,32 +163,11 @@ class GitLabClient:
         encoded = urllib.parse.quote(path, safe="")
 
         project = self._get(f"{GITLAB_API_BASE}/projects/{encoded}").json()
+        langs = self._fetch_languages(encoded)
+        readme = self._fetch_readme(encoded)
 
-        try:
-            langs: dict[str, float] = self._get(
-                f"{GITLAB_API_BASE}/projects/{encoded}/languages"
-            ).json()
-        except Exception:
-            langs = {}
-
-        # Top-3 languages by percentage, descending
-        top_langs = [
-            name
-            for name, _ in sorted(langs.items(), key=lambda kv: kv[1], reverse=True)[:3]
-        ]
-
-        topics: list[str] = project.get("topics") or []
-        tech_stack = topics + [lang for lang in top_langs if lang not in topics]
-
-        result: dict = {
-            "title": project["name"],
-            "url": project["web_url"],
-            "tech_stack": tech_stack,
-            "start_date": project["created_at"][:7],  # "YYYY-MM"
-        }
-
-        description = project.get("description")
-        if description:
-            result["description"] = description
+        result = self._project_to_portfolio(project, langs)
+        if readme:
+            result["description"] = readme
 
         return result

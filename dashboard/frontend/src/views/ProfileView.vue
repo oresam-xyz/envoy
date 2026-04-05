@@ -166,44 +166,6 @@ const deleteConfirmId = ref<number | null>(null)
 const portfolioTechInput = ref('')
 
 // GitLab import
-const gitlabLoading = ref(false)
-const gitlabError = ref<string | null>(null)
-
-function isGitLabUrl(url: string | null | undefined): boolean {
-  return !!url && /gitlab\.com\/[^/]+\/[^/]+/.test(url)
-}
-
-async function importFromGitLab() {
-  if (!editingItem.value?.url) return
-  gitlabLoading.value = true
-  gitlabError.value = null
-  try {
-    const res = await fetch(`${API}/api/portfolio/import/gitlab`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: editingItem.value.url }),
-    })
-    if (!res.ok) {
-      const err = await res.json()
-      gitlabError.value = err.detail ?? 'Import failed'
-      return
-    }
-    const data = await res.json()
-    // Only populate fields that are currently empty
-    if (!editingItem.value.title && data.title)
-      editingItem.value.title = data.title
-    if (!editingItem.value.description && data.description)
-      editingItem.value.description = data.description
-    if (!editingItem.value.tech_stack?.length && data.tech_stack?.length)
-      editingItem.value.tech_stack = data.tech_stack
-    if (!editingItem.value.start_date && data.start_date)
-      editingItem.value.start_date = data.start_date
-  } catch {
-    gitlabError.value = 'Network error'
-  } finally {
-    gitlabLoading.value = false
-  }
-}
 
 async function loadPortfolio() {
   const res = await fetch(`${API}/api/portfolio`)
@@ -212,8 +174,6 @@ async function loadPortfolio() {
 }
 
 function startAdd() {
-  gitlabLoading.value = false
-  gitlabError.value = null
   editingItem.value = {
     title: '',
     role: '',
@@ -222,25 +182,20 @@ function startAdd() {
     end_date: '',
     tech_stack: [],
     description: '',
-    highlights: [],
+    favorite: false,
   }
 }
 
 function startEdit(item: PortfolioItem & { id: number }) {
-  gitlabLoading.value = false
-  gitlabError.value = null
   editingItem.value = {
     ...item,
     tech_stack: [...(item.tech_stack ?? [])],
-    highlights: [...(item.highlights ?? [])],
   }
 }
 
 function cancelEdit() {
   editingItem.value = null
   portfolioTechInput.value = ''
-  gitlabLoading.value = false
-  gitlabError.value = null
 }
 
 function addPortfolioTag() {
@@ -255,27 +210,24 @@ function removePortfolioTag(index: number) {
   editingItem.value?.tech_stack?.splice(index, 1)
 }
 
-function highlightsToArray(text: string): string[] {
-  return text.split('\n').map(s => s.trim()).filter(Boolean)
-}
-
-function arrayToHighlights(arr: string[] | undefined): string {
-  return (arr ?? []).join('\n')
-}
-
-const highlightsText = ref('')
-
 function onEditItemChange() {
-  if (editingItem.value) {
-    highlightsText.value = arrayToHighlights(editingItem.value.highlights)
-  }
+  // placeholder — kept for call-site compatibility during refactor
+}
+
+async function toggleFavorite(item: PortfolioItem & { id: number }) {
+  const payload = { ...item, favorite: !item.favorite }
+  await fetch(`${API}/api/portfolio/${item.id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  await loadPortfolio()
 }
 
 async function savePortfolioItem() {
   if (!editingItem.value || !editingItem.value.title) return
   const payload: Record<string, unknown> = {
     ...editingItem.value,
-    highlights: highlightsToArray(highlightsText.value),
     tech_stack: editingItem.value.tech_stack ?? [],
   }
   // Clean nullish optional fields
@@ -672,7 +624,13 @@ onMounted(async () => {
                   </div>
                   <p v-if="item.description" class="text-gray-400 text-xs mt-1 line-clamp-2">{{ item.description }}</p>
                 </div>
-                <div class="flex gap-2 shrink-0">
+                <div class="flex gap-2 shrink-0 items-center">
+                  <button
+                    @click.stop="toggleFavorite(item)"
+                    class="text-sm leading-none"
+                    :class="item.favorite ? 'text-yellow-400 hover:text-yellow-300' : 'text-gray-600 hover:text-gray-400'"
+                    :title="item.favorite ? 'Remove from favourites' : 'Mark as favourite'"
+                  >{{ item.favorite ? '★' : '☆' }}</button>
                   <button @click="startEdit(item); onEditItemChange()" class="text-xs text-indigo-400 hover:text-indigo-300">Edit</button>
                   <template v-if="deleteConfirmId === item.id">
                     <button @click="doDelete(item.id)" class="text-xs text-red-400 hover:text-red-300">Confirm</button>
@@ -704,22 +662,7 @@ onMounted(async () => {
 
           <div>
             <label class="block text-xs text-gray-400 mb-1">URL</label>
-            <div class="flex gap-2">
-              <input v-model="editingItem.url" class="input flex-1" placeholder="https://gitlab.com/…" />
-              <button
-                v-if="isGitLabUrl(editingItem.url)"
-                @click="importFromGitLab"
-                :disabled="gitlabLoading"
-                class="btn-secondary text-sm shrink-0 flex items-center gap-1.5"
-              >
-                <span
-                  v-if="gitlabLoading"
-                  class="inline-block w-3 h-3 border border-current border-t-transparent rounded-full animate-spin"
-                ></span>
-                {{ gitlabLoading ? 'Importing…' : 'Import from GitLab' }}
-              </button>
-            </div>
-            <p v-if="gitlabError" class="text-red-400 text-xs mt-1">{{ gitlabError }}</p>
+            <input v-model="editingItem.url" class="input w-full" placeholder="https://gitlab.com/…" />
           </div>
 
           <div class="grid grid-cols-3 gap-4 items-end">
@@ -762,11 +705,6 @@ onMounted(async () => {
             <textarea v-model="editingItem.description" rows="3" class="input w-full resize-y" placeholder="Brief description of the project…"></textarea>
           </div>
 
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">Highlights <span class="text-gray-600">(one per line)</span></label>
-            <textarea v-model="highlightsText" rows="4" class="input w-full resize-y font-mono text-sm" placeholder="Built X that achieved Y&#10;Reduced latency by Z%"></textarea>
-          </div>
-
           <div class="flex gap-3 justify-end">
             <button @click="cancelEdit" class="btn-secondary text-sm">Cancel</button>
             <button @click="savePortfolioItem" class="btn-primary text-sm" :disabled="!editingItem.title">Save</button>
@@ -795,22 +733,7 @@ onMounted(async () => {
 
           <div>
             <label class="block text-xs text-gray-400 mb-1">URL</label>
-            <div class="flex gap-2">
-              <input v-model="editingItem.url" class="input flex-1" placeholder="https://gitlab.com/…" />
-              <button
-                v-if="isGitLabUrl(editingItem.url)"
-                @click="importFromGitLab"
-                :disabled="gitlabLoading"
-                class="btn-secondary text-sm shrink-0 flex items-center gap-1.5"
-              >
-                <span
-                  v-if="gitlabLoading"
-                  class="inline-block w-3 h-3 border border-current border-t-transparent rounded-full animate-spin"
-                ></span>
-                {{ gitlabLoading ? 'Importing…' : 'Import from GitLab' }}
-              </button>
-            </div>
-            <p v-if="gitlabError" class="text-red-400 text-xs mt-1">{{ gitlabError }}</p>
+            <input v-model="editingItem.url" class="input w-full" placeholder="https://gitlab.com/…" />
           </div>
 
           <div class="grid grid-cols-3 gap-4 items-end">

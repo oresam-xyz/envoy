@@ -32,7 +32,7 @@ portfolio_router = APIRouter()
 def _parse_portfolio_row(row) -> dict:
     """Convert a portfolio_items sqlite3.Row to a dict with JSON columns parsed."""
     d = dict(row)
-    for field in ("tech_stack", "highlights"):
+    for field in ("tech_stack",):
         if d.get(field):
             try:
                 d[field] = json.loads(d[field])
@@ -146,25 +146,6 @@ def create_portfolio_item(body: dict[str, Any], db: DatabaseTracker = Depends(ge
         if r["id"] == item_id:
             return _parse_portfolio_row(r)
     return {"id": item_id}
-
-
-# ------------------------------------------------------------------
-# POST /api/portfolio/import/gitlab  (must be before /{item_id})
-# ------------------------------------------------------------------
-
-@portfolio_router.post("/import/gitlab")
-def import_from_gitlab(body: dict[str, Any]):
-    url = body.get("url", "").strip()
-    if not url:
-        raise HTTPException(status_code=422, detail="url is required")
-    try:
-        with GitLabClient() as client:
-            data = client.fetch_project_portfolio(url)
-        return data
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"GitLab API error: {e}")
 
 
 # ------------------------------------------------------------------

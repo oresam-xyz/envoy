@@ -275,7 +275,7 @@ CREATE TABLE IF NOT EXISTS portfolio_items (
     role          TEXT,
     start_date    TEXT,
     end_date      TEXT,
-    highlights    TEXT,
+    favorite      INTEGER NOT NULL DEFAULT 0,
     display_order INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
@@ -303,6 +303,18 @@ def apply_settings_migration(db_path: Path) -> None:
     try:
         conn.executescript(_PORTFOLIO_ITEMS_DDL)
         conn.executescript(_SETTINGS_DDL)
+
+        # Idempotent ALTER migrations for existing DBs
+        try:
+            conn.execute("ALTER TABLE portfolio_items ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # already exists
+
+        try:
+            conn.execute("ALTER TABLE portfolio_items DROP COLUMN highlights")
+        except sqlite3.OperationalError:
+            pass  # already dropped or never existed
+
         conn.commit()
     finally:
         conn.close()

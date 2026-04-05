@@ -177,7 +177,7 @@ export interface PortfolioItem {
   role?: string | null
   start_date?: string | null
   end_date?: string | null
-  highlights?: string[]
+  favorite?: boolean
   display_order?: number
 }
 

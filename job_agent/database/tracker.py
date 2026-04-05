@@ -87,9 +87,9 @@ class DatabaseTracker:
     """Manages job and application records in a local SQLite database."""
 
     def __init__(self, db_path: Path | None = None) -> None:
-        path = Path(db_path) if db_path else _DEFAULT_DB
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self.path = Path(db_path) if db_path else _DEFAULT_DB
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._create_tables()
@@ -619,7 +619,7 @@ class DatabaseTracker:
         now = _now()
         data = dict(item)
         # JSON-encode list fields
-        for field in ("tech_stack", "highlights"):
+        for field in ("tech_stack",):
             val = data.get(field)
             if val is not None and not isinstance(val, str):
                 data[field] = json.dumps(val)

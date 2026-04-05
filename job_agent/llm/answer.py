@@ -25,28 +25,43 @@ logger = logging.getLogger("job_agent.llm.answer")
 
 
 def _build_portfolio_section(portfolio_items: list[dict]) -> str:
-    """Format portfolio items as a concise bullet list for prompt inclusion."""
+    """Format portfolio items as a bullet list for prompt inclusion.
+
+    Favourites (favorite=1) are sorted first and given a ★ prefix with a
+    longer description cap (400 chars) so the LLM can draw on richer context
+    when answering questions about work the candidate is proud of.
+    Non-favourites cap at 120 chars.
+    """
     if not portfolio_items:
         return ""
+
+    favourites = [i for i in portfolio_items if i.get("favorite")]
+    others     = [i for i in portfolio_items if not i.get("favorite")]
+    ordered    = favourites + others
+
     lines = []
-    for item in portfolio_items:
-        title = item.get("title") or ""
-        desc = (item.get("description") or "").strip()
-        tech = item.get("tech_stack") or []
+    if favourites:
+        lines.append("(★ = candidate's favourite projects)")
+    for item in ordered:
+        is_fav = bool(item.get("favorite"))
+        prefix = "★ " if is_fav else "- "
+        title  = item.get("title") or ""
+        desc   = (item.get("description") or "").strip()
+        cap    = 400 if is_fav else 120
+        tech   = item.get("tech_stack") or []
         if isinstance(tech, str):
             import json as _json
             try:
                 tech = _json.loads(tech)
             except Exception:
                 tech = []
-        line = f"- {title}"
+        line = f"{prefix}{title}"
         if desc:
-            # Cap each project description to keep total portfolio section manageable
-            line += f": {desc[:150].rstrip()}"
+            line += f": {desc[:cap].rstrip()}"
         if tech:
             line += f" [{', '.join(tech)}]"
         lines.append(line)
-    return "\nPORTFOLIO PROJECTS:\n" + "\n".join(lines) + "\n"
+    return "\nPORTFOLIO PROJECTS (personal/independent — not associated with any employer):\n" + "\n".join(lines) + "\n"
 
 
 def generate_answer(
@@ -88,6 +103,14 @@ def generate_answer(
     prompt = textwrap.dedent(f"""
         You are helping a job applicant fill out a job application form.
 
+        STRICT RULES — follow these before anything else:
+        1. Use ONLY the facts provided below — do not invent names, titles, dates, or details.
+        2. Portfolio projects are PERSONAL/INDEPENDENT work, NOT done at any employer.
+           Never say "At [company] I built X" for a portfolio project. Never associate a
+           portfolio project with the candidate's current or past employer.
+        3. Only attribute work to an employer if the RESUME explicitly states it.
+        4. If a fact is unavailable, speak in general terms rather than inventing specifics.
+
         JOB DETAILS:
         Company: {company}
         Role: {title}
@@ -99,9 +122,7 @@ def generate_answer(
         {question.label}
 
         Write a professional, specific, and concise answer (2-4 sentences for most questions,
-        longer if the question requires it). Use ONLY the facts provided above — do not invent
-        company names, job titles, dates, or any other details not explicitly stated.
-        If a specific fact is unavailable, speak in general terms about skills and goals instead.
+        longer if the question requires it).
         Avoid generic phrases like "I am passionate about" or "I am a team player".
         Return only the answer text, nothing else.
     """).strip()
