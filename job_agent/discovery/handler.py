@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from job_agent.candidate.profile import CandidateProfile
     from job_agent.discovery.schemas import Company
-    from job_agent.scoring.schemas import ScoringCandidateProfile
 
 from job_agent.config import AppConfig
 from job_agent.database.tracker import DatabaseTracker
@@ -129,10 +129,11 @@ class DiscoveryHandler:
     # Helpers
     # ------------------------------------------------------------------
 
-    def _build_candidate_profile(self) -> "ScoringCandidateProfile":
-        from job_agent.scoring.schemas import ScoringCandidateProfile
+    def _build_candidate_profile(self) -> "CandidateProfile":
+        from job_agent.candidate.profile import CandidateProfile
         c = self._config.candidate
-        return ScoringCandidateProfile(
+        return CandidateProfile(
+            first_name="", last_name="", email="",
             salary_floor=c.salary_floor,
             remote_ok=c.remote_ok,
             locations=list(c.locations),

@@ -15,8 +15,8 @@ from datetime import date, datetime, timezone
 
 from job_agent.config import ScoringConfig
 from job_agent.discovery.schemas import Company, HeadcountTrend, Job
+from job_agent.candidate.profile import CandidateProfile
 from job_agent.scoring.schemas import (
-    ScoringCandidateProfile,
     ScoringResult,
     SignalResult,
 )
@@ -77,7 +77,7 @@ class JobScorer:
         self,
         job: Job,
         company: Company,
-        candidate: ScoringCandidateProfile,
+        candidate: CandidateProfile,
     ) -> ScoringResult:
         """Entry point. Never raises — exceptions return score=0.0."""
         try:
@@ -103,7 +103,7 @@ class JobScorer:
         self,
         job: Job,
         company: Company,
-        candidate: ScoringCandidateProfile,
+        candidate: CandidateProfile,
     ) -> ScoringResult:
         w = self._config.weights
         blend = self._config.company_job_blend
@@ -152,7 +152,7 @@ class JobScorer:
         self,
         job: Job,
         company: Company,
-        candidate: ScoringCandidateProfile,
+        candidate: CandidateProfile,
     ) -> str | None:
         if company.blacklisted:
             reason = company.blacklist_reason or "no reason given"
@@ -166,7 +166,7 @@ class JobScorer:
 
         if (
             job.salary_max is not None
-            and candidate.salary_floor > 0
+            and (candidate.salary_floor or 0) > 0
             and job.salary_max < candidate.salary_floor
         ):
             return "salary_below_floor"
@@ -271,11 +271,11 @@ class JobScorer:
     def _company_salary_signal(
         self,
         company: Company,
-        candidate: ScoringCandidateProfile,
+        candidate: CandidateProfile,
         weight: float,
     ) -> SignalResult:
         p50 = company.eng_salary_p50
-        floor = candidate.salary_floor
+        floor = candidate.salary_floor or 0
         if p50 is None or floor == 0:
             return SignalResult(
                 name="company_compensation",
@@ -343,11 +343,11 @@ class JobScorer:
     def _salary_signal(
         self,
         job: Job,
-        candidate: ScoringCandidateProfile,
+        candidate: CandidateProfile,
         company: Company,
         weight: float,
     ) -> SignalResult:
-        floor = candidate.salary_floor
+        floor = candidate.salary_floor or 0
         if floor == 0:
             return SignalResult(
                 name="salary",
@@ -428,7 +428,7 @@ class JobScorer:
         )
 
     def _remote_signal(
-        self, job: Job, candidate: ScoringCandidateProfile, weight: float
+        self, job: Job, candidate: CandidateProfile, weight: float
     ) -> SignalResult:
         if job.remote and candidate.remote_ok:
             value = 1.0

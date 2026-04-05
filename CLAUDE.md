@@ -18,13 +18,16 @@ in core infrastructure.
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
+| 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
+| 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
 | 3     | ATS Adapter Layer                    | Pending     | Normal   |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Pending     | Normal   |
 | 3b    | Dashboard Settings (weights, prefs)  | Pending     | Normal   |
-| 4     | Application Flow (core)              | Pending     | Normal   |
-| 4a    | Candidate Profile & Portfolio        | Pending     | Normal   |
+| 4     | Application Flow (core)              | Complete    | —        |
+| 4a    | Candidate Profile & Portfolio        | Complete    | —        |
+| 4a.1  | LLM Context Audit + Server Provision | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
-| 4c    | LLM Application Builder              | Pending     | Normal   |
+| 4c    | LLM Application Builder              | Complete    | —        |
 | 5     | Email Monitor                        | Pending     | Normal   |
 | 6     | Orchestration                        | Pending     | Normal   |
 | 7     | Dashboard — Advanced Monitoring      | Pending     | Normal   |
@@ -275,8 +278,6 @@ Key naming: `<service>_<credential_type>`
 | Key | Used by |
 |-----|---------|
 | `airtable_layoffs_api_key` | Layoffs.fyi provider |
-| `linkedin_email` | LinkedIn provider (Phase 2.2a) |
-| `linkedin_password` | LinkedIn provider (Phase 2.2a) |
 | `greenhouse_api_key` | Greenhouse ATS adapter (Phase 3) |
 | `lever_api_key` | Lever ATS adapter (Phase 3) |
 | `gmail_client_id` | Email monitor (Phase 5) |

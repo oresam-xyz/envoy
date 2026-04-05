@@ -1,0 +1,135 @@
+"""
+LLM-powered answer functions for Phase 4c.
+
+Three responsibilities:
+  1. generate_answer()    — Level 3 resolver: generate textarea answers from scratch
+  2. normalize_answer()   — rewrite raw user input as professional English
+  3. is_same_question()   — semantic question matching for the answer bank
+
+All functions accept an explicit LLMClient — no global state.
+No LLM dependency outside job_agent/llm/.
+"""
+
+from __future__ import annotations
+
+import logging
+import textwrap
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from job_agent.ats.schemas import FormQuestion
+    from job_agent.candidate.profile import CandidateProfile
+    from job_agent.llm.client import LLMClient
+
+logger = logging.getLogger("job_agent.llm.answer")
+
+
+def generate_answer(
+    question: "FormQuestion",
+    job: dict,
+    profile: "CandidateProfile",
+    llm: "LLMClient",
+) -> str:
+    """Generate a professional answer for an open-ended form question.
+
+    Grounds the answer in the candidate's profile and the specific job context.
+    Instructs the model to avoid generic filler and be specific and concise.
+    """
+    company = job.get("company") or "the company"
+    title = job.get("title") or "this role"
+    description_excerpt = (job.get("description") or "")[:800]
+
+    profile_summary = textwrap.dedent(f"""
+        Candidate: {profile.first_name} {profile.last_name}
+        Email: {profile.email}
+        Years of experience: {profile.years_of_experience or "not specified"}
+        Current company: {profile.current_company or "not specified"}
+        LinkedIn: {profile.linkedin_url or "not specified"}
+        GitHub: {profile.github_url or "not specified"}
+    """).strip()
+
+    prompt = textwrap.dedent(f"""
+        You are helping a job applicant fill out a job application form.
+
+        JOB DETAILS:
+        Company: {company}
+        Role: {title}
+        Description excerpt: {description_excerpt}
+
+        CANDIDATE PROFILE:
+        {profile_summary}
+
+        QUESTION:
+        {question.label}
+
+        Write a professional, specific, and concise answer (2-4 sentences for most questions,
+        longer if the question requires it). Ground the answer in the candidate's actual
+        background. Avoid generic phrases like "I am passionate about" or "I am a team player".
+        Return only the answer text, nothing else.
+    """).strip()
+
+    return llm.complete(prompt)
+
+
+def normalize_answer(
+    raw: str,
+    question: "FormQuestion",
+    llm: "LLMClient",
+) -> str:
+    """Rewrite a raw user-typed answer as professional, well-structured English.
+
+    Preserves all factual content — only improves grammar, tone, and formatting.
+    """
+    prompt = textwrap.dedent(f"""
+        The following is a raw answer a job applicant typed for a job application question.
+        Rewrite it as professional, well-structured English suitable for a job application.
+        Preserve ALL factual content. Only improve grammar, tone, and formatting.
+        Do not add new claims or remove any information the applicant stated.
+
+        QUESTION: {question.label}
+        RAW ANSWER: {raw}
+
+        Return only the rewritten answer text, nothing else.
+    """).strip()
+
+    return llm.complete(prompt)
+
+
+def is_same_question(
+    new_question: "FormQuestion",
+    candidate_question: "FormQuestion",
+    profile: "CandidateProfile",
+    llm: "LLMClient",
+) -> bool:
+    """Return True if this candidate would give the same answer to both questions.
+
+    Considers jurisdiction, company name, technology, and any other context that
+    would make the answers differ. Uses structured output for reliable extraction.
+    """
+    schema = {"same_answer": "boolean"}
+
+    prompt = textwrap.dedent(f"""
+        A job applicant is filling out job application forms.
+
+        CANDIDATE: {profile.first_name} {profile.last_name}, email: {profile.email}
+        Work authorizations: {profile.work_authorizations}
+
+        QUESTION A: {new_question.label}
+        QUESTION B: {candidate_question.label}
+
+        Would this specific candidate give the SAME answer to both questions?
+        Consider:
+        - Jurisdiction differences (e.g. "authorized in US" vs "authorized in UK" → different)
+        - Company-specific context (e.g. "Why Stripe?" vs "Why Shopify?" → different)
+        - Technology specifics (e.g. "experience with React?" vs "experience with Vue?" → different)
+        - Semantic equivalents that would get the same answer despite different phrasing → same
+
+        Respond with JSON: {{"same_answer": true}} or {{"same_answer": false}}
+    """).strip()
+
+    try:
+        result = llm.complete_structured(prompt, schema)
+        return bool(result.get("same_answer", False))
+    except Exception:
+        logger.debug("is_same_question LLM call failed", exc_info=True)
+        return False

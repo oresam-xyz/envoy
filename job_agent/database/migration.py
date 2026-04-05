@@ -1,5 +1,5 @@
 """
-Safe, idempotent schema migration for Phase 2.1 and Phase 2.2b.
+Safe, idempotent schema migration for Phase 2.1, Phase 2.2b, and Phase 4.
 
 Extends the Phase 1 database schema with:
 - companies table (full schema including all enrichment fields)
@@ -126,6 +126,88 @@ def apply_migration(db_path: Path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_companies_normalised_name "
             "ON companies(normalised_name)"
         )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_phase4_migration(db_path)
+
+
+_LEARNED_ANSWERS_DDL = """
+CREATE TABLE IF NOT EXISTS learned_answers (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_fingerprint TEXT NOT NULL,
+    question_label       TEXT NOT NULL,
+    field_type           TEXT NOT NULL,
+    answer_value         TEXT NOT NULL,
+    answer_raw           TEXT,
+    source               TEXT NOT NULL,
+    times_used           INTEGER NOT NULL DEFAULT 0,
+    last_used_at         TEXT,
+    created_at           TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+_BLOCKED_QUESTIONS_DDL = """
+CREATE TABLE IF NOT EXISTS blocked_questions (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    application_id   INTEGER NOT NULL REFERENCES applications(id),
+    job_id           INTEGER NOT NULL REFERENCES jobs(id),
+    question_label   TEXT NOT NULL,
+    field_type       TEXT NOT NULL,
+    required         INTEGER NOT NULL DEFAULT 1,
+    options_json     TEXT,
+    suggested_answer TEXT,
+    resolved_answer  TEXT,
+    resolved_at      TEXT,
+    status           TEXT NOT NULL DEFAULT 'pending'
+);
+"""
+
+_CANDIDATE_PROFILE_DDL = """
+CREATE TABLE IF NOT EXISTS candidate_profile (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    data_json  TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+
+def apply_phase4_migration(db_path: Path) -> None:
+    """Apply Phase 4 schema extensions to the database at db_path.
+
+    Idempotent: safe to call on an existing database or a fresh one.
+
+    Adds:
+    - applications.state, external_id, adapter columns
+    - learned_answers table
+    - blocked_questions table
+    - candidate_profile table
+    """
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+        # Add new columns to applications
+        existing_app_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(applications)")
+        }
+        for col, ddl in [
+            ("state",       "ALTER TABLE applications ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'"),
+            ("external_id", "ALTER TABLE applications ADD COLUMN external_id TEXT"),
+            ("adapter",     "ALTER TABLE applications ADD COLUMN adapter TEXT"),
+        ]:
+            if col not in existing_app_cols:
+                conn.execute(ddl)
+
+        # Create new tables
+        conn.executescript(_LEARNED_ANSWERS_DDL)
+        conn.executescript(_BLOCKED_QUESTIONS_DDL)
+        conn.executescript(_CANDIDATE_PROFILE_DDL)
 
         conn.commit()
     finally:

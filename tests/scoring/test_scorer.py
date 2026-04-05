@@ -6,9 +6,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from job_agent.candidate.profile import CandidateProfile
 from job_agent.config import ScoringConfig
 from job_agent.discovery.schemas import Company, HeadcountTrend, Job
-from job_agent.scoring.schemas import ScoringCandidateProfile
 from job_agent.scoring.scorer import JobScorer
 
 
@@ -29,7 +29,10 @@ def scorer(config):
 
 @pytest.fixture
 def candidate():
-    return ScoringCandidateProfile(salary_floor=100_000, remote_ok=True)
+    return CandidateProfile(
+        first_name="Test", last_name="User", email="t@t.com",
+        salary_floor=100_000, remote_ok=True,
+    )
 
 
 @pytest.fixture
@@ -93,7 +96,7 @@ def test_previously_applied_interviewed_not_disqualified(scorer, candidate):
 
 
 def test_salary_below_floor_disqualifies(scorer):
-    candidate = ScoringCandidateProfile(salary_floor=100_000)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=100_000)
     job = _make_job(salary_max=80_000)
     result = scorer.score(job, Company(name="Acme"), candidate)
     assert result.disqualified
@@ -101,14 +104,15 @@ def test_salary_below_floor_disqualifies(scorer):
 
 
 def test_salary_at_floor_not_disqualified(scorer):
-    candidate = ScoringCandidateProfile(salary_floor=100_000)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=100_000)
     job = _make_job(salary_max=100_000)
     result = scorer.score(job, Company(name="Acme"), candidate)
     assert not result.disqualified
 
 
 def test_location_mismatch_disqualifies(scorer):
-    candidate = ScoringCandidateProfile(
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
         salary_floor=0,
         remote_ok=True,
         locations=["Cape Town"],
@@ -120,7 +124,8 @@ def test_location_mismatch_disqualifies(scorer):
 
 
 def test_location_substring_match_not_disqualified(scorer):
-    candidate = ScoringCandidateProfile(
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
         salary_floor=0,
         remote_ok=True,
         locations=["Cape Town"],
@@ -269,7 +274,7 @@ def test_salary_no_data_not_contributed(scorer, candidate):
 
 
 def test_salary_floor_zero_not_contributed(scorer):
-    candidate = ScoringCandidateProfile(salary_floor=0)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=0)
     job = _make_job(salary_min=100_000)
     result = scorer.score(job, Company(name="Acme"), candidate)
     sig = _get_signal(result, "salary")
@@ -359,7 +364,7 @@ def test_weighted_average_all_missing(scorer):
 
 
 def test_strong_job_scores_high(scorer):
-    candidate = ScoringCandidateProfile(salary_floor=100_000, remote_ok=True)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=100_000, remote_ok=True)
     company = Company(
         name="Acme",
         glassdoor_rating=4.5,
@@ -378,7 +383,7 @@ def test_strong_job_scores_high(scorer):
 
 def test_weak_job_scores_low(scorer):
     from datetime import date
-    candidate = ScoringCandidateProfile(salary_floor=100_000, remote_ok=True)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=100_000, remote_ok=True)
     layoff_date = (datetime.now(timezone.utc) - timedelta(days=8 * 30)).date()
     company = Company(
         name="BadCo",
@@ -395,7 +400,7 @@ def test_weak_job_scores_low(scorer):
 
 
 def test_fresher_job_scores_higher(scorer):
-    candidate = ScoringCandidateProfile(salary_floor=0, remote_ok=True)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=0, remote_ok=True)
     company = Company(name="Acme")
     fresh = _make_job(posted_at=_hours_ago(6))
     stale = _make_job(posted_at=_hours_ago(10 * 24))
@@ -405,7 +410,7 @@ def test_fresher_job_scores_higher(scorer):
 
 
 def test_higher_glassdoor_scores_higher(scorer):
-    candidate = ScoringCandidateProfile(salary_floor=0, remote_ok=True)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=0, remote_ok=True)
     good_co = Company(name="Good", glassdoor_rating=4.5, glassdoor_review_count=200)
     bad_co  = Company(name="Bad",  glassdoor_rating=2.0, glassdoor_review_count=200)
     job = _make_job()
@@ -425,7 +430,7 @@ def test_recency_weight_changes_rank(scorer):
     s_heavy = JobScorer(heavy_recency)
     s_light = JobScorer(light_recency)
 
-    candidate = ScoringCandidateProfile(salary_floor=0, remote_ok=True)
+    candidate = CandidateProfile(first_name="T", last_name="U", email="t@t.com", salary_floor=0, remote_ok=True)
     company = Company(name="Acme")
     fresh = _make_job(posted_at=_hours_ago(6))
     stale = _make_job(posted_at=_hours_ago(9 * 24))

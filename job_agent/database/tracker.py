@@ -22,6 +22,18 @@ _DEFAULT_DB = Path.home() / ".job-agent" / "tracker.db"
 ApplicationStatus = str  # "discovered" | "applied" | "rejected" | "responded" | "interviewing" | "offer"
 VALID_STATUSES = {"discovered", "applied", "rejected", "responded", "interviewing", "offer"}
 
+# Phase 4 application flow states (separate from VALID_STATUSES above).
+# Transitions are forward-only: pending → form_fetched → (needs_input | ready_to_submit) → submitted
+ApplicationState = str
+VALID_APPLICATION_STATES = {"pending", "form_fetched", "needs_input", "ready_to_submit", "submitted"}
+_STATE_TRANSITIONS: dict[str, set[str]] = {
+    "pending":          {"form_fetched"},
+    "form_fetched":     {"needs_input", "ready_to_submit"},
+    "needs_input":      {"ready_to_submit"},
+    "ready_to_submit":  {"submitted"},
+    "submitted":        set(),
+}
+
 _DDL = """
 CREATE TABLE IF NOT EXISTS jobs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -356,6 +368,165 @@ class DatabaseTracker:
             ORDER BY j.discovered_at DESC
             """
         ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Application state machine
+    # ------------------------------------------------------------------
+
+    def update_application_state(
+        self,
+        application_id: int,
+        new_state: ApplicationState,
+        *,
+        external_id: str | None = None,
+        adapter: str | None = None,
+    ) -> None:
+        """Advance application to new_state. Raises ValueError on invalid transition.
+
+        Optionally persists external_id and adapter name (used when state = submitted).
+        """
+        if new_state not in VALID_APPLICATION_STATES:
+            raise ValueError(f"Unknown application state: {new_state!r}")
+        row = self._conn.execute(
+            "SELECT state FROM applications WHERE id = ?", (application_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Application {application_id} not found")
+        current = row["state"] if row["state"] else "pending"
+        if new_state not in _STATE_TRANSITIONS.get(current, set()):
+            raise ValueError(
+                f"Invalid state transition: {current!r} → {new_state!r}"
+            )
+        now = _now()
+        self._conn.execute(
+            "UPDATE applications SET state = ?, last_updated = ?"
+            " WHERE id = ?",
+            (new_state, now, application_id),
+        )
+        if external_id is not None:
+            self._conn.execute(
+                "UPDATE applications SET external_id = ? WHERE id = ?",
+                (external_id, application_id),
+            )
+        if adapter is not None:
+            self._conn.execute(
+                "UPDATE applications SET adapter = ? WHERE id = ?",
+                (adapter, application_id),
+            )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Answer bank
+    # ------------------------------------------------------------------
+
+    def get_learned_answers(self) -> list[sqlite3.Row]:
+        """Return all learned_answers rows, most-recently-used first."""
+        return self._conn.execute(
+            "SELECT * FROM learned_answers ORDER BY last_used_at DESC NULLS LAST, id DESC"
+        ).fetchall()
+
+    def save_learned_answer(
+        self,
+        fingerprint: str,
+        label: str,
+        field_type: str,
+        answer_value: str,
+        answer_raw: str | None,
+        source: str,
+    ) -> int:
+        """Insert or replace a learned answer. Returns the row id."""
+        now = _now()
+        cur = self._conn.execute(
+            """
+            INSERT INTO learned_answers
+                (question_fingerprint, question_label, field_type,
+                 answer_value, answer_raw, source, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (fingerprint, label, field_type, answer_value, answer_raw, source, now),
+        )
+        self._conn.commit()
+        return cur.lastrowid
+
+    def increment_learned_answer_usage(self, answer_id: int) -> None:
+        """Increment times_used and set last_used_at for the given answer row."""
+        now = _now()
+        self._conn.execute(
+            "UPDATE learned_answers SET times_used = times_used + 1, last_used_at = ?"
+            " WHERE id = ?",
+            (now, answer_id),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Blocked questions
+    # ------------------------------------------------------------------
+
+    def save_blocked_questions(
+        self,
+        application_id: int,
+        job_id: int,
+        questions: list[dict],
+    ) -> None:
+        """Persist a list of blocked question dicts to blocked_questions.
+
+        Each dict must have: question_label, field_type, required.
+        Optional keys: options_json, suggested_answer.
+        """
+        for q in questions:
+            self._conn.execute(
+                """
+                INSERT INTO blocked_questions
+                    (application_id, job_id, question_label, field_type,
+                     required, options_json, suggested_answer)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    application_id,
+                    job_id,
+                    q["question_label"],
+                    q["field_type"],
+                    int(q.get("required", True)),
+                    q.get("options_json"),
+                    q.get("suggested_answer"),
+                ),
+            )
+        self._conn.commit()
+
+    def get_blocked_questions(self, application_id: int) -> list[sqlite3.Row]:
+        """Return all blocked questions for an application."""
+        return self._conn.execute(
+            "SELECT * FROM blocked_questions WHERE application_id = ?"
+            " ORDER BY id ASC",
+            (application_id,),
+        ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Phase 4: Candidate profile
+    # ------------------------------------------------------------------
+
+    def load_candidate_profile(self) -> dict | None:
+        """Return the stored candidate profile as a dict, or None if not set."""
+        row = self._conn.execute(
+            "SELECT data_json FROM candidate_profile WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return None
+        return json.loads(row["data_json"])
+
+    def save_candidate_profile(self, data: dict) -> None:
+        """Upsert the single candidate profile row."""
+        now = _now()
+        self._conn.execute(
+            """
+            INSERT INTO candidate_profile (id, data_json, updated_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json,
+                                          updated_at = excluded.updated_at
+            """,
+            (json.dumps(data), now),
+        )
+        self._conn.commit()
 
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str

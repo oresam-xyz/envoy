@@ -6,18 +6,6 @@ from dataclasses import dataclass, field
 
 
 @dataclass
-class ScoringCandidateProfile:
-    """Minimal candidate profile for Phase 2.2b.
-    Replace with job_agent.candidate.profile.CandidateProfile in Phase 4a.
-    """
-
-    salary_floor:    int = 0
-    salary_currency: str | None = None
-    remote_ok:       bool = True
-    locations:       list[str] = field(default_factory=list)
-
-
-@dataclass
 class SignalResult:
     name:        str
     value:       float | None   # None = data absent, signal excluded

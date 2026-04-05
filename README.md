@@ -26,15 +26,25 @@ job_agent/
     providers/       ← Layoffs.fyi (Airtable), Glassdoor (HTTP), Levels.fyi (internal API)
   scoring/
     scorer.py        ← JobScorer — deterministic (company + job signals, disqualifiers)
-    schemas.py       ← ScoringCandidateProfile, SignalResult, ScoringResult
+    schemas.py       ← SignalResult, ScoringResult
     run.py           ← rescore_all(config, db) — CLI + Phase 6 entry point
+  candidate/
+    profile.py       ← CandidateProfile model, load_profile(), save_profile()
+  ats/
+    base.py          ← ATSAdapter (abstract: detect, get_form, submit)
+    schemas.py       ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
+    resolver.py      ← AnswerResolver — 4-level priority chain (profile → learned → LLM → blocked)
+  application/
+    runner.py        ← ApplicationRunner — drives pending → submitted state machine
+  llm/
+    client.py        ← LLMClient — Ollama /api/generate wrapper (3 retries, exponential backoff)
+    answer.py        ← generate_answer(), normalize_answer(), is_same_question()
   utils/
     ip_rotator.py    ← IPRotator — shell-command-based VPN/proxy rotation
-  ats/               ← ATS adapters for application submission (Phase 3)
   email/             ← inbox monitor, rejection classifier, forwarder (Phase 5)
   database/
     tracker.py       ← DatabaseTracker (SQLite wrapper)
-    migration.py     ← apply_migration()
+    migration.py     ← apply_migration() — phases 2.1, 2.2b, 4
   credentials/
     store.py         ← CredentialsStore (encrypted get/set/delete)
   config.py          ← AppConfig, load_config()
@@ -212,6 +222,76 @@ scoring:
 
 ---
 
+## Application Flow
+
+### Candidate profile
+
+The candidate profile is persisted as a single row in SQLite and loaded at apply-time. Set it once:
+
+```python
+from job_agent.candidate.profile import CandidateProfile, save_profile
+from job_agent.database.tracker import DatabaseTracker
+from job_agent.database.migration import apply_migration
+from pathlib import Path
+
+db_path = Path("~/.job-agent/tracker.db").expanduser()
+apply_migration(db_path)
+
+with DatabaseTracker(db_path) as db:
+    save_profile(db, CandidateProfile(
+        first_name="Jane",
+        last_name="Doe",
+        email="jane@example.com",
+        phone="+27 82 000 0000",
+        work_authorizations=["ZA"],   # ISO 3166-1 alpha-2 codes
+        requires_sponsorship=False,
+        salary_floor=80_000,
+        salary_currency="ZAR",
+        remote_ok=True,
+        locations=["Cape Town"],
+        linkedin_url="https://linkedin.com/in/janedoe",
+        resume_path="/home/jane/resume.pdf",
+    ))
+```
+
+### Answer resolution
+
+`AnswerResolver` fills each form question through a 4-level priority chain:
+
+| Level | Source | Confidence |
+|-------|--------|-----------|
+| 1 | `CandidateProfile` direct mapping | 1.0 |
+| 2a | `learned_answers` table — exact SHA-256 fingerprint | 0.9 |
+| 2b | `learned_answers` — LLM semantic match (if LLM available) | 0.85 |
+| 3 | LLM textarea generation (if LLM available, textarea only) | 0.7 |
+| 4 | **Blocked** (required field, no answer) or **Skipped** (optional) | — |
+
+Work-authorisation questions are jurisdiction-aware: `"authorized to work in the UK?"` checks `"GB"` against `work_authorizations` — not a blanket yes/no.
+
+Blocked questions are stored in the `blocked_questions` table and the application moves to `needs_input` state until resolved.
+
+### Application state machine
+
+```
+pending → form_fetched → ready_to_submit → submitted
+                       ↘ needs_input → ready_to_submit
+```
+
+Transitions are forward-only. `ApplicationRunner.run(job_id)` returns the final state string.
+
+### LLM backend
+
+Phase 4c uses a local [Ollama](https://ollama.ai) instance (`http://localhost:11434`, model `qwen2.5`). No cloud API calls.
+
+```python
+from job_agent.llm.client import LLMClient
+llm = LLMClient(base_url="http://localhost:11434", model="qwen2.5")
+```
+
+Inject into `AnswerResolver` and `ApplicationRunner` via constructor. All three components function without an LLM — only Level 2b and Level 3 resolution are skipped.
+
+---
+
 ## Setup
 
 ### Prerequisites
@@ -346,10 +426,11 @@ class MyBoardAdapter(BaseDiscoveryAdapter):
 2. Add `my_provider: bool = False` to `EnrichmentProvidersConfig` in `config.py`
 3. Add the instantiation block to `EnrichmentRunner._build_providers()` in `runner.py`
 
-### New ATS adapter (Phase 3)
+### New ATS adapter
 
 1. Create `job_agent/ats/<name>.py`, subclass `ATSAdapter` from `job_agent.ats.base`
-2. Register in the adapter registry (Phase 3)
+2. Implement `detect(apply_url) -> bool`, `get_form(job) -> FormSpec`, `submit(job, filled_form) -> ApplicationResult`
+3. Register in the adapter list passed to `ApplicationRunner`
 
 ---
 

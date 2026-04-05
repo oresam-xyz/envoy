@@ -1,0 +1,154 @@
+"""
+ApplicationRunner — Phase 4 core.
+
+Drives a single job from state 'pending' through to 'submitted' or 'needs_input'.
+
+Caller responsibilities:
+    1. Create an application row with state='pending' via db.create_application(job_id)
+    2. Call runner.run(job_id) — the runner looks up the most-recent pending application
+       for that job_id and drives it forward.
+
+State machine (forward-only):
+    pending → form_fetched → ready_to_submit → submitted
+                           ↘ needs_input
+    needs_input → ready_to_submit  (when user resolves blocked questions externally)
+
+One application failing never crashes others — exceptions are caught, logged,
+and returned as the string "failed".
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING
+
+from job_agent.ats.resolver import AnswerResolver
+from job_agent.ats.schemas import FilledForm
+
+if TYPE_CHECKING:
+    from job_agent.ats.base import ATSAdapter
+    from job_agent.candidate.profile import CandidateProfile
+    from job_agent.database.tracker import DatabaseTracker
+
+logger = logging.getLogger("job_agent.application.runner")
+
+
+class ApplicationRunner:
+    """Orchestrates a single application end-to-end."""
+
+    def __init__(
+        self,
+        db: "DatabaseTracker",
+        candidate: "CandidateProfile",
+        adapters: list["ATSAdapter"],
+        llm_client=None,
+    ) -> None:
+        self._db = db
+        self._candidate = candidate
+        self._adapters = adapters
+        self._llm = llm_client
+
+    def run(self, job_id: int) -> str:
+        """Drive a job from 'pending' to 'submitted' or 'needs_input'.
+
+        Returns the final state string, or 'failed' on unexpected error.
+        """
+        try:
+            return self._run_inner(job_id)
+        except Exception:
+            logger.exception("ApplicationRunner failed for job_id=%s", job_id)
+            return "failed"
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _run_inner(self, job_id: int) -> str:
+        # 1. Load job
+        job_row = self._db.get_job(job_id)
+        if job_row is None:
+            raise ValueError(f"Job {job_id} not found")
+        job = dict(job_row)
+
+        # 2. Look up the most-recent pending application for this job
+        app_id = self._get_pending_application_id(job_id)
+        if app_id is None:
+            raise ValueError(f"No pending application found for job_id={job_id}")
+
+        # 3. Resolve ATS adapter
+        apply_url = job.get("apply_url") or ""
+        adapter = self._find_adapter(apply_url)
+        if adapter is None:
+            raise ValueError(f"No ATS adapter matched apply_url={apply_url!r}")
+
+        # 4. Fetch form → form_fetched
+        logger.info("Fetching form for job_id=%s via %s", job_id, type(adapter).__name__)
+        form_spec = adapter.get_form(job)
+        self._db.update_application_state(app_id, "form_fetched")
+
+        # 5. Resolve answers
+        resolver = AnswerResolver(self._db, self._candidate, self._llm)
+        answers, blocked = resolver.resolve_form(form_spec, job)
+
+        # 6. Blocked questions → needs_input
+        if blocked:
+            blocked_dicts = [
+                {
+                    "question_label": q.label,
+                    "field_type":     q.field_type,
+                    "required":       q.required,
+                    "options_json":   (
+                        json.dumps([{"label": o.label, "value": o.value} for o in q.options])
+                        if q.options else None
+                    ),
+                }
+                for q in blocked
+            ]
+            self._db.save_blocked_questions(app_id, job_id, blocked_dicts)
+            self._db.update_application_state(app_id, "needs_input")
+            logger.info(
+                "Application %s needs_input — %d blocked question(s)", app_id, len(blocked)
+            )
+            return "needs_input"
+
+        # 7. Build FilledForm → ready_to_submit
+        filled = FilledForm(
+            form_spec=form_spec,
+            answers=answers,
+            resume_path=self._candidate.resume_path or "",
+            cover_letter=None,
+        )
+        self._db.update_application_state(app_id, "ready_to_submit")
+
+        # 8. Submit
+        logger.info("Submitting application %s for job_id=%s", app_id, job_id)
+        result = adapter.submit(job, filled)
+
+        if result.success:
+            self._db.update_application_state(
+                app_id,
+                "submitted",
+                external_id=result.external_id,
+                adapter=result.adapter,
+            )
+            logger.info(
+                "Application %s submitted (external_id=%s)", app_id, result.external_id
+            )
+            return "submitted"
+
+        raise RuntimeError(
+            f"Adapter {result.adapter} returned success=False: {result.notes}"
+        )
+
+    def _find_adapter(self, apply_url: str) -> "ATSAdapter | None":
+        return next((a for a in self._adapters if a.detect(apply_url)), None)
+
+    def _get_pending_application_id(self, job_id: int) -> int | None:
+        """Return the most-recent application id in state 'pending' for job_id."""
+        rows = self._db._conn.execute(
+            "SELECT id FROM applications WHERE job_id = ? AND state = 'pending'"
+            " ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        return rows["id"] if rows else None
