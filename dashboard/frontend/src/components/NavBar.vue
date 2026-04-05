@@ -25,6 +25,8 @@ function isActive(path: string) {
           { to: '/jobs', label: 'Jobs' },
           { to: '/companies', label: 'Companies' },
           { to: '/applications', label: 'Applications' },
+          { to: '/profile', label: 'Profile' },
+          { to: '/settings', label: 'Settings' },
         ]"
         :key="link.to"
         :to="link.to"

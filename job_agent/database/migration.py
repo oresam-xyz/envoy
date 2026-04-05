@@ -237,3 +237,48 @@ def apply_phase4_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_settings_migration(db_path)
+
+
+_PORTFOLIO_ITEMS_DDL = """
+CREATE TABLE IF NOT EXISTS portfolio_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    title         TEXT NOT NULL,
+    description   TEXT,
+    tech_stack    TEXT,
+    url           TEXT,
+    role          TEXT,
+    start_date    TEXT,
+    end_date      TEXT,
+    highlights    TEXT,
+    display_order INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+_SETTINGS_DDL = """
+CREATE TABLE IF NOT EXISTS settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"""
+
+
+def apply_settings_migration(db_path: Path) -> None:
+    """Apply Phase 3b schema extensions: portfolio_items and settings tables.
+
+    Idempotent: safe to call on an existing database or a fresh one.
+    """
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript(_PORTFOLIO_ITEMS_DDL)
+        conn.executescript(_SETTINGS_DDL)
+        conn.commit()
+    finally:
+        conn.close()

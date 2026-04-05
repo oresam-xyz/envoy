@@ -80,9 +80,6 @@ _L1_MAPPINGS: list[tuple[str, str, object]] = [
     ("disability",      "disability_status", None),
     ("current company", "current_company",  None),
     ("current employer","current_company",  None),
-    ("hear about",      "referral_source",  None),
-    ("referral",        "referral_source",  None),
-    ("how did you",     "referral_source",  None),
 ]
 
 
@@ -178,7 +175,7 @@ class AnswerResolver:
     def _resolve_one(self, question: FormQuestion, job: dict) -> Resolution:
         """Run the 4-level priority chain for a single question."""
         # Level 1: direct profile mapping
-        r = self._level1_profile(question)
+        r = self._level1_profile(question, job)
         if r is not None:
             return r
 
@@ -208,8 +205,21 @@ class AnswerResolver:
     # Level 1 — profile mapping
     # ------------------------------------------------------------------
 
-    def _level1_profile(self, question: FormQuestion) -> Resolution | None:
+    def _level1_profile(self, question: FormQuestion, job: dict) -> Resolution | None:
         label_lower = question.label.lower()
+
+        # Special case: referral source ("how did you hear about us?")
+        # Priority: settings override → board name → "Job Application Agent"
+        if any(kw in label_lower for kw in ("hear about", "referral", "how did you")):
+            flat = self._db.get_settings()
+            override = flat.get("application.referral_source", "")
+            if override:
+                return Resolution(answer=override, confidence=1.0, source="profile")
+            source = job.get("source") or job.get("board") or ""
+            if source:
+                formatted = source.replace("_", " ").title()
+                return Resolution(answer=formatted, confidence=1.0, source="profile")
+            return Resolution(answer="Job Application Agent", confidence=1.0, source="profile")
 
         # Special case: work authorisation (jurisdiction-aware)
         if any(kw in label_lower for kw in ("work authorization", "work authorisation",

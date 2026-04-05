@@ -9,17 +9,28 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from job_agent.config import load_config, load_config_from_db
 from job_agent.database.migration import apply_migration
 from job_agent.database.tracker import DatabaseTracker, _DEFAULT_DB
-from .routes import applications, companies, jobs, overview
+from .routes import applications, companies, jobs, overview, profile, settings as settings_router
+from .routes.profile import portfolio_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     apply_migration(_DEFAULT_DB)
-    app.state.db = DatabaseTracker()
+    db = DatabaseTracker()
+    app.state.db = db
+    # Seed all config.yaml settings to DB on first run (INSERT OR IGNORE).
+    # After seeding, the DB is the live source of truth — config.yaml is not read again.
+    try:
+        config = load_config()
+        db.seed_settings_from_config(config)
+    except FileNotFoundError:
+        pass  # No config.yaml present — DB settings or defaults will be used
+    app.state.config = load_config_from_db(db)
     yield
-    app.state.db.close()
+    db.close()
 
 
 app = FastAPI(title="Job Agent Dashboard", lifespan=lifespan)
@@ -31,7 +42,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(overview.router, prefix="/api/overview")
-app.include_router(jobs.router, prefix="/api/jobs")
-app.include_router(companies.router, prefix="/api/companies")
-app.include_router(applications.router, prefix="/api/applications")
+app.include_router(overview.router,          prefix="/api/overview")
+app.include_router(jobs.router,              prefix="/api/jobs")
+app.include_router(companies.router,         prefix="/api/companies")
+app.include_router(applications.router,      prefix="/api/applications")
+app.include_router(profile.router,           prefix="/api/profile")
+app.include_router(portfolio_router,         prefix="/api/portfolio")
+app.include_router(settings_router.router,   prefix="/api/settings")

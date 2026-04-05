@@ -140,3 +140,71 @@ export interface PagedResponse<T> {
   page: number
   items: T[]
 }
+
+export interface CandidateProfile {
+  first_name: string
+  last_name: string
+  preferred_name?: string | null
+  email: string
+  phone?: string | null
+  city?: string | null
+  country?: string | null
+  work_authorizations?: string[]
+  requires_sponsorship?: boolean
+  remote_ok?: boolean
+  locations?: string[]
+  salary_floor?: number | null
+  salary_currency?: string | null
+  current_company?: string | null
+  years_of_experience?: number | null
+  linkedin_url?: string | null
+  github_url?: string | null
+  portfolio_url?: string | null
+  resume_path?: string | null
+  gender_identity?: string | null
+  ethnicity?: string[] | null
+  veteran_status?: string | null
+  disability_status?: string | null
+}
+
+export interface PortfolioItem {
+  id?: number
+  title: string
+  description?: string | null
+  tech_stack?: string[]
+  url?: string | null
+  role?: string | null
+  start_date?: string | null
+  end_date?: string | null
+  highlights?: string[]
+  display_order?: number
+}
+
+export interface ScoringWeights {
+  stability: number
+  culture: number
+  compensation: number
+  funding: number
+  salary: number
+  recency: number
+  remote: number
+}
+
+export interface Settings {
+  scoring: {
+    company_job_blend: number
+    weights: ScoringWeights
+  }
+  limits: {
+    max_applications_per_day: number
+    min_match_score: number
+  }
+  candidate: {
+    remote_ok: boolean
+    roles: string[]
+    locations: string[]
+  }
+  application: {
+    referral_source: string
+  }
+}

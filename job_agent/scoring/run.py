@@ -17,7 +17,7 @@ from job_agent.config import AppConfig, load_config
 from job_agent.database.migration import apply_migration
 from job_agent.database.tracker import DatabaseTracker
 from job_agent.discovery.schemas import Company, HeadcountTrend, Job
-from job_agent.candidate.profile import CandidateProfile
+from job_agent.candidate.profile import CandidateProfile, load_profile
 from job_agent.scoring.scorer import JobScorer
 
 logger = logging.getLogger("job_agent.scoring.run")
@@ -177,9 +177,8 @@ def rescore_all(config: AppConfig, db: DatabaseTracker) -> dict:
     Returns ``{"rescored": n, "disqualified": n}``.
     """
     scorer = JobScorer(config.scoring)
-    profile = CandidateProfile(
+    profile = load_profile(db) or CandidateProfile(
         first_name="", last_name="", email="",
-        salary_floor=config.candidate.salary_floor,
         remote_ok=config.candidate.remote_ok,
         locations=list(config.candidate.locations),
     )

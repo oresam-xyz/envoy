@@ -58,9 +58,6 @@ class CandidateProfile(BaseModel):
     portfolio_url: str | None = None
     resume_path: str | None = None          # absolute path to PDF
 
-    # Sourcing
-    referral_source: str | None = None      # default answer for "how did you hear about us?"
-
     # EEO / demographic (all optional — candidate chooses what to disclose)
     gender_identity: str | None = None
     ethnicity: list[str] | None = None

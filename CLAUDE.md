@@ -22,7 +22,7 @@ in core infrastructure.
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
-| 3     | ATS Adapter Layer                    | Pending     | Normal   |
+| 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Pending     | Normal   |
 | 4     | Application Flow (core)              | Complete    | —        |
@@ -30,6 +30,7 @@ in core infrastructure.
 | 4a.1  | LLM Context Audit + Server Provision | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
+| 4d    | LLM Infrastructure (Ollama + Qwen)   | Pending     | Normal   |
 | 5     | Email Monitor                        | Pending     | Normal   |
 | 6     | Orchestration                        | Pending     | Normal   |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
@@ -46,37 +47,78 @@ current phase without being explicitly asked.
 ```
 config.yaml              ← non-secret runtime settings
 credentials store        ← encrypted secrets (~/.job-agent/credentials.enc)
-SQLite database          ← jobs, applications, status_history, companies
+SQLite database          ← jobs, applications, status_history, companies, learned_answers, …
 ────────────────────────────────────────────────────────────────────
 job_agent/
   discovery/
     base.py              ← BaseDiscoveryAdapter, @register, get_enabled_adapters
-    orchestrator.py      ← DiscoveryOrchestrator (Phase 2.3)
-    handler.py           ← DiscoveryHandler — filter, dedup, resolve, store (Phase 2.3)
-    ats_classifier.py    ← classify apply URL → ats_type (Phase 2.3)
+    orchestrator.py      ← DiscoveryOrchestrator
+    handler.py           ← DiscoveryHandler — filter, dedup, resolve, store, score
+    ats_classifier.py    ← classify apply URL → ats_type + extract board token
     schemas.py           ← Job, Company Pydantic models
     dedup.py             ← compute_dedup_hash, is_duplicate
     company.py           ← resolve_company
-    run.py               ← run_discovery(config, db) — CLI + orchestrator entry point
-    adapters/            ← one file per board (jobspy.py implemented in 2.3, rest stubs)
+    run.py               ← run_discovery(config, db) — CLI entry point
+    adapters/
+      jobspy.py          ← JobSpy (Indeed SA) — disabled by default during dev
+      mock_board.py      ← MockBoardAdapter — local test board (enabled by default)
+      remoteok.py        ← stub — Phase 2.3e
+      remotive.py        ← stub — Phase 2.3e
+      hn_who_is_hiring.py← stub — Phase 2.3e
+      greenhouse.py      ← stub — Phase 2.3e
+      lever.py           ← stub — Phase 2.3e
   enrichment/
     base.py              ← BaseEnrichmentProvider, EnrichmentResult
     runner.py            ← EnrichmentRunner
     providers/
-      layoffs.py         ← Layoffs.fyi via Airtable API (Complete)
-      glassdoor.py       ← HTTP scraper (Complete)
-      levels.py          ← Levels.fyi internal API (Complete)
+      layoffs.py         ← Layoffs.fyi via Airtable API
+      glassdoor.py       ← HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
+      levels.py          ← Levels.fyi internal API
+  scoring/
+    scorer.py            ← JobScorer — deterministic signals + disqualifiers
+    schemas.py           ← SignalResult, ScoringResult
+    run.py               ← rescore_all(config, db) — CLI entry point
   ats/
-    base.py              ← ATSAdapter (stub — Phase 3)
+    base.py              ← ATSAdapter (abstract: detect, get_form, submit)
+    schemas.py           ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
+    resolver.py          ← AnswerResolver — 4-level priority chain
+    mock_board.py        ← MockBoardATSAdapter (localhost:8889)
+    greenhouse.py        ← GreenhouseAdapter — Phase 3
+    lever.py             ← LeverAdapter — Phase 3
+  application/
+    runner.py            ← ApplicationRunner — pending → submitted state machine
+  candidate/
+    profile.py           ← CandidateProfile model, load_profile(), save_profile()
+  llm/
+    client.py            ← LLMClient — Ollama /api/generate wrapper
+    answer.py            ← generate_answer(), normalize_answer(), is_same_question()
   email/
     monitor.py           ← stub — Phase 5
   credentials/
     store.py             ← CredentialsStore (get/set/delete, encrypted)
   database/
     tracker.py           ← DatabaseTracker (SQLite wrapper)
-    migration.py         ← apply_migration()
+    migration.py         ← apply_migration(), apply_phase4_migration(), apply_settings_migration()
   config.py              ← AppConfig, load_config()
   logging_setup.py       ← structured JSON logging
+  orchestrator.py        ← top-level orchestrator stub — Phase 6
+────────────────────────────────────────────────────────────────────
+dashboard/
+  api/
+    main.py              ← FastAPI app (port 8000)
+    routes/
+      overview.py        ← GET /api/overview
+      jobs.py            ← GET /api/jobs, GET /api/jobs/{id}
+      companies.py       ← GET /api/companies, GET /api/companies/{id}
+      applications.py    ← GET /api/applications, POST /api/applications/{id}/resolve
+      profile.py         ← GET/PUT /api/profile, CRUD /api/portfolio — Phase 3b
+      settings.py        ← GET/PUT /api/settings — Phase 3b
+  frontend/              ← Vue 3 + Vite SPA (port 5173)
+────────────────────────────────────────────────────────────────────
+tools/
+  mock_board/
+    main.py              ← Standalone FastAPI mock job board (port 8889)
+    fixtures.py          ← 15 fake jobs + company enrichment data
 ```
 
 ---
@@ -304,12 +346,16 @@ limits:
 
 discovery:
   sources:
-    jobspy: true
-    remoteok: false      # stub only
-    remotive: false      # stub only
-    hn_who_is_hiring: false  # stub only
-    greenhouse: false    # stub only
-    lever: false         # stub only
+    mock_board: true     # safe local testing — disable when using real boards
+    jobspy: false        # disabled during development — real job boards
+    remoteok: false      # stub — Phase 2.3e
+    remotive: false      # stub — Phase 2.3e
+    hn_who_is_hiring: false  # stub — Phase 2.3e
+    greenhouse: false    # stub — Phase 2.3e
+    lever: false         # stub — Phase 2.3e
+  mock_board:
+    base_url: "http://localhost:8889"
+    board_token: "mock"
   jobspy:
     search_terms: ["software engineer"]
     location: "South Africa"
@@ -336,9 +382,24 @@ enrichment:
 
 ## Common Tasks
 
+### Run the mock board (required before discovery during development)
+```bash
+uvicorn tools.mock_board.main:app --port 8889 --reload
+```
+
 ### Run discovery
 ```bash
 python -m job_agent.discovery.run
+```
+
+### Run the dashboard
+```bash
+# Backend (terminal 1)
+uvicorn dashboard.api.main:app --reload --port 8000
+
+# Frontend (terminal 2)
+cd dashboard/frontend && npm run dev
+# Opens at http://localhost:5173
 ```
 
 ### Run enrichment on a single company

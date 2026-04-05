@@ -11,43 +11,54 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 ```
 config.yaml          ← non-secret runtime settings (roles, limits, polling)
 credentials store    ← encrypted secrets (~/.job-agent/credentials.enc)
-database             ← SQLite tracker (jobs, applications, status history, companies)
+database             ← SQLite (jobs, applications, companies, learned_answers, …)
 ─────────────────────────────────────────────────────────────────────────────────────
 job_agent/
   discovery/
     orchestrator.py  ← coordinates adapters, aggregates results, isolates failures
-    handler.py       ← filters, deduplicates, classifies ATS type, resolves company, persists
+    handler.py       ← filters, deduplicates, classifies ATS type, resolves company, scores
     ats_classifier.py← classifies apply URL → ats_type + extracts board token
     base.py          ← BaseDiscoveryAdapter, @register, get_enabled_adapters
-    run.py           ← run_discovery(config, db) — CLI + Phase 6 entry point
-    adapters/        ← one file per source (jobspy implemented; rest stubs)
+    run.py           ← run_discovery(config, db) — CLI entry point
+    adapters/        ← mock_board (default), jobspy (disabled), rest stubs
   enrichment/
     runner.py        ← EnrichmentRunner — orchestrates providers per company
     providers/       ← Layoffs.fyi (Airtable), Glassdoor (HTTP), Levels.fyi (internal API)
   scoring/
     scorer.py        ← JobScorer — deterministic (company + job signals, disqualifiers)
     schemas.py       ← SignalResult, ScoringResult
-    run.py           ← rescore_all(config, db) — CLI + Phase 6 entry point
+    run.py           ← rescore_all(config, db) — CLI entry point
   candidate/
     profile.py       ← CandidateProfile model, load_profile(), save_profile()
   ats/
     base.py          ← ATSAdapter (abstract: detect, get_form, submit)
     schemas.py       ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
     resolver.py      ← AnswerResolver — 4-level priority chain (profile → learned → LLM → blocked)
+    mock_board.py    ← MockBoardATSAdapter (localhost:8889, safe testing)
+    greenhouse.py    ← GreenhouseAdapter (Greenhouse Board API)
+    lever.py         ← LeverAdapter
   application/
     runner.py        ← ApplicationRunner — drives pending → submitted state machine
   llm/
-    client.py        ← LLMClient — Ollama /api/generate wrapper (3 retries, exponential backoff)
+    client.py        ← LLMClient — Ollama /api/generate wrapper (3 retries, backoff)
     answer.py        ← generate_answer(), normalize_answer(), is_same_question()
   utils/
     ip_rotator.py    ← IPRotator — shell-command-based VPN/proxy rotation
-  email/             ← inbox monitor, rejection classifier, forwarder (Phase 5)
+  email/             ← stub — Phase 5
   database/
     tracker.py       ← DatabaseTracker (SQLite wrapper)
-    migration.py     ← apply_migration() — phases 2.1, 2.2b, 4
+    migration.py     ← apply_migration(), apply_phase4_migration(), apply_settings_migration()
   credentials/
     store.py         ← CredentialsStore (encrypted get/set/delete)
   config.py          ← AppConfig, load_config()
+─────────────────────────────────────────────────────────────────────────────────────
+dashboard/
+  api/main.py        ← FastAPI app (port 8000)
+  api/routes/        ← overview, jobs, companies, applications, profile, settings
+  frontend/          ← Vue 3 + Vite SPA (port 5173)
+─────────────────────────────────────────────────────────────────────────────────────
+tools/
+  mock_board/        ← Standalone mock job board for safe local testing (port 8889)
 ```
 
 ---
@@ -102,6 +113,7 @@ Apply URLs are classified at discovery time so the right adapter is selected at 
 
 | URL pattern | ATS type |
 |-------------|----------|
+| `localhost:8889/*` | `mock_board` |
 | `boards.greenhouse.io/*` | `greenhouse` |
 | `jobs.lever.co/*` | `lever` |
 | `*.greenhouse.io/*` | `greenhouse` |
@@ -292,6 +304,52 @@ Inject into `AnswerResolver` and `ApplicationRunner` via constructor. All three 
 
 ---
 
+## Dashboard
+
+A local Vue 3 + FastAPI web UI for monitoring and controlling the agent.
+
+```bash
+# Terminal 1 — API backend
+uvicorn dashboard.api.main:app --reload --port 8000
+
+# Terminal 2 — Frontend dev server
+cd dashboard/frontend && npm run dev
+# Opens at http://localhost:5173
+```
+
+**Views:**
+
+| View | Description |
+|------|-------------|
+| Overview | KPIs (discovered, applied, response rate, interviews), blocked alert |
+| Jobs | Filterable job table, score breakdown side panel, click-through to ATS |
+| Companies | Enriched company profiles (Glassdoor, layoff risk, Levels salary) |
+| Applications | Submission history + blocked queue with inline LLM suggestions |
+| Profile | Candidate profile editor + portfolio CRUD |
+| Settings | Score weight sliders, application limits, candidate defaults |
+
+When applications are blocked waiting for answers to custom ATS questions, they appear in the Applications view with pre-filled LLM suggestions. Accepting or editing an answer writes it to the learned answer bank for future applications.
+
+---
+
+## Mock Board (safe local testing)
+
+A standalone fake job board that lets you run the full agent pipeline without risking real applications. The apply endpoint validates forms and logs submissions to stdout — nothing is saved.
+
+```bash
+# Start the mock board (required before running discovery in dev)
+uvicorn tools.mock_board.main:app --port 8889 --reload
+
+# Browse fake listings
+open http://localhost:8889
+```
+
+The mock board serves 15 fake jobs covering every scoring and resolution path: clean auto-apply, textarea blocking, SA work auth resolution, salary disqualification, and location disqualification. Mock companies have hardcoded enrichment data so the scoring engine runs without hitting real APIs.
+
+**To switch to real job boards:** set `mock_board: false` and `jobspy: true` in `config.yaml`.
+
+---
+
 ## Setup
 
 ### Prerequisites
@@ -340,12 +398,16 @@ limits:
 
 discovery:
   sources:
-    jobspy: true
+    mock_board: true     # safe local testing (start tools/mock_board first)
+    jobspy: false        # enable for real job boards
     remoteok: false      # stub
     remotive: false      # stub
     hn_who_is_hiring: false  # stub
     greenhouse: false    # stub
     lever: false         # stub
+  mock_board:
+    base_url: "http://localhost:8889"
+    board_token: "mock"
   jobspy:
     search_terms: ["software engineer", "backend engineer"]
     location: "South Africa"
@@ -371,6 +433,11 @@ enrichment:
 ### Run discovery
 
 ```bash
+# With mock board (default during development)
+uvicorn tools.mock_board.main:app --port 8889 &
+python -m job_agent.discovery.run
+
+# With real job boards — set jobspy: true, mock_board: false in config.yaml first
 python -m job_agent.discovery.run
 ```
 

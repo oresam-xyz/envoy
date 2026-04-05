@@ -528,6 +528,150 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    # ------------------------------------------------------------------
+    # Phase 3b: Portfolio items
+    # ------------------------------------------------------------------
+
+    def get_portfolio_items(self) -> list[sqlite3.Row]:
+        """Return all portfolio items ordered by display_order, then id."""
+        return self._conn.execute(
+            "SELECT * FROM portfolio_items ORDER BY display_order ASC, id ASC"
+        ).fetchall()
+
+    def upsert_portfolio_item(self, item: dict) -> int:
+        """Insert or update a portfolio item. Returns the row id."""
+        now = _now()
+        data = dict(item)
+        # JSON-encode list fields
+        for field in ("tech_stack", "highlights"):
+            val = data.get(field)
+            if val is not None and not isinstance(val, str):
+                data[field] = json.dumps(val)
+
+        if "id" in data and data["id"] is not None:
+            item_id = data.pop("id")
+            sets = ", ".join(f"{k} = ?" for k in data)
+            self._conn.execute(
+                f"UPDATE portfolio_items SET {sets}, updated_at = ? WHERE id = ?",
+                list(data.values()) + [now, item_id],
+            )
+            self._conn.commit()
+            return item_id
+        else:
+            data.pop("id", None)
+            cols = list(data.keys())
+            placeholders = ", ".join("?" for _ in cols)
+            cur = self._conn.execute(
+                f"INSERT INTO portfolio_items ({', '.join(cols)}) VALUES ({placeholders})",
+                list(data.values()),
+            )
+            self._conn.commit()
+            return cur.lastrowid
+
+    def delete_portfolio_item(self, item_id: int) -> None:
+        """Delete a portfolio item by id."""
+        self._conn.execute("DELETE FROM portfolio_items WHERE id = ?", (item_id,))
+        self._conn.commit()
+
+    def reorder_portfolio_items(self, ordered_ids: list[int]) -> None:
+        """Set display_order for each id based on its position in ordered_ids."""
+        for pos, item_id in enumerate(ordered_ids):
+            self._conn.execute(
+                "UPDATE portfolio_items SET display_order = ? WHERE id = ?",
+                (pos, item_id),
+            )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Phase 3b: Settings
+    # ------------------------------------------------------------------
+
+    def get_settings(self) -> dict:
+        """Return all settings as {key: parsed_value}."""
+        rows = self._conn.execute("SELECT key, value FROM settings").fetchall()
+        return {row["key"]: json.loads(row["value"]) for row in rows}
+
+    def set_setting(self, key: str, value) -> None:
+        """Upsert a single setting. value is JSON-encoded before storage."""
+        now = _now()
+        self._conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            (key, json.dumps(value), now),
+        )
+        self._conn.commit()
+
+    def seed_settings_from_config(self, config: "AppConfig") -> None:
+        """Seed ALL config settings to DB using INSERT OR IGNORE.
+
+        Existing user-changed values are never overwritten.
+        """
+        now = _now()
+        seeds: list[tuple[str, str]] = []
+
+        def _add(key: str, value) -> None:
+            seeds.append((key, json.dumps(value)))
+
+        # Scoring
+        _add("scoring.company_job_blend", config.scoring.company_job_blend)
+        _add("scoring.weights.stability",    config.scoring.weights.stability)
+        _add("scoring.weights.culture",      config.scoring.weights.culture)
+        _add("scoring.weights.compensation", config.scoring.weights.compensation)
+        _add("scoring.weights.funding",      config.scoring.weights.funding)
+        _add("scoring.weights.salary",       config.scoring.weights.salary)
+        _add("scoring.weights.recency",      config.scoring.weights.recency)
+        _add("scoring.weights.remote",       config.scoring.weights.remote)
+
+        # Limits
+        _add("limits.max_applications_per_day", config.limits.max_applications_per_day)
+        _add("limits.min_match_score",          config.limits.min_match_score)
+
+        # Candidate
+        _add("candidate.roles",     config.candidate.roles)
+        _add("candidate.locations", config.candidate.locations)
+        _add("candidate.remote_ok", config.candidate.remote_ok)
+
+        # Polling
+        _add("polling.discovery_interval_seconds",  config.polling.discovery_interval_seconds)
+        _add("polling.email_poll_interval_seconds",  config.polling.email_poll_interval_seconds)
+
+        # Email
+        _add("email.dedicated_inbox", config.email.dedicated_inbox)
+        _add("email.forward_to",      config.email.forward_to)
+
+        # Discovery
+        _add("discovery.company_cache_ttl_days", config.discovery.company_cache_ttl_days)
+        _add("discovery.remotive_cache_hours",   config.discovery.remotive_cache_hours)
+        _add("discovery.sources.remoteok",        config.discovery.sources.remoteok)
+        _add("discovery.sources.remotive",        config.discovery.sources.remotive)
+        _add("discovery.sources.hn_who_is_hiring", config.discovery.sources.hn_who_is_hiring)
+        _add("discovery.sources.greenhouse",       config.discovery.sources.greenhouse)
+        _add("discovery.sources.lever",            config.discovery.sources.lever)
+        _add("discovery.sources.jobspy",           config.discovery.sources.jobspy)
+        _add("discovery.sources.mock_board",       config.discovery.sources.mock_board)
+        _add("discovery.jobspy.search_terms",   config.discovery.jobspy.search_terms)
+        _add("discovery.jobspy.location",       config.discovery.jobspy.location)
+        _add("discovery.jobspy.results_wanted", config.discovery.jobspy.results_wanted)
+        _add("discovery.jobspy.hours_old",      config.discovery.jobspy.hours_old)
+        _add("discovery.ip_rotation.enabled",      config.discovery.ip_rotation.enabled)
+        _add("discovery.ip_rotation.command",      config.discovery.ip_rotation.command)
+        _add("discovery.ip_rotation.wait_seconds", config.discovery.ip_rotation.wait_seconds)
+        _add("discovery.mock_board.base_url",    config.discovery.mock_board.base_url)
+        _add("discovery.mock_board.board_token", config.discovery.mock_board.board_token)
+
+        # Enrichment
+        _add("enrichment.providers.layoffs_fyi", config.enrichment.providers.layoffs_fyi)
+        _add("enrichment.providers.levels_fyi",  config.enrichment.providers.levels_fyi)
+        _add("enrichment.providers.glassdoor",   config.enrichment.providers.glassdoor)
+        _add("enrichment.glassdoor.use_playwright",  config.enrichment.glassdoor.use_playwright)
+        _add("enrichment.glassdoor.timeout_seconds", config.enrichment.glassdoor.timeout_seconds)
+        _add("enrichment.glassdoor.max_retries",     config.enrichment.glassdoor.max_retries)
+
+        self._conn.executemany(
+            "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            [(k, v, now) for k, v in seeds],
+        )
+        self._conn.commit()
+
     def update_company_board_token(
         self, company_id: int, ats_type: str, board_token: str
     ) -> None:

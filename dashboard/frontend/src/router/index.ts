@@ -11,6 +11,8 @@ const router = createRouter({
     { path: '/jobs', component: JobsView },
     { path: '/companies', component: CompaniesView },
     { path: '/applications', component: ApplicationsView },
+    { path: '/profile',  component: () => import('../views/ProfileView.vue') },
+    { path: '/settings', component: () => import('../views/SettingsView.vue') },
   ],
 })
 

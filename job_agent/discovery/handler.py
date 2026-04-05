@@ -131,11 +131,10 @@ class DiscoveryHandler:
     # ------------------------------------------------------------------
 
     def _build_candidate_profile(self) -> "CandidateProfile":
-        from job_agent.candidate.profile import CandidateProfile
+        from job_agent.candidate.profile import CandidateProfile, load_profile
         c = self._config.candidate
-        return CandidateProfile(
+        return load_profile(self._db) or CandidateProfile(
             first_name="", last_name="", email="",
-            salary_floor=c.salary_floor,
             remote_ok=c.remote_ok,
             locations=list(c.locations),
         )

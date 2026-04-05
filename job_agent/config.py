@@ -23,11 +23,10 @@ class CandidateConfig(BaseModel):
     roles: list[str] = Field(..., min_length=1, description="Target job titles to search for")
     locations: list[str] = Field(default_factory=list, description="Preferred locations")
     remote_ok: bool = True
-    salary_floor: Annotated[int, Field(ge=0)] = 0
 
 
 class LimitsConfig(BaseModel):
-    max_applications_per_day: Annotated[int, Field(ge=1, le=500)] = 20
+    max_applications_per_day: Annotated[int, Field(ge=0, le=500)] = 20
     min_match_score: Annotated[float, Field(ge=0.0, le=1.0)] = 0.6
 
 
@@ -137,6 +136,92 @@ class AppConfig(BaseModel):
         if v is None:
             raise ValueError("candidate section is required")
         return v
+
+
+def load_config_from_db(db) -> AppConfig:
+    """Reconstruct AppConfig from the settings DB table.
+
+    Reads all dotted-path keys written by DatabaseTracker.seed_settings_from_config
+    and builds the nested dict that AppConfig.model_validate() expects.
+    Falls back to model defaults for any key not present in the DB.
+    """
+    flat: dict = db.get_settings()
+
+    def get(key: str, default=None):
+        return flat.get(key, default)
+
+    raw = {
+        "candidate": {
+            "roles":      get("candidate.roles", []),
+            "locations":  get("candidate.locations", []),
+            "remote_ok":  get("candidate.remote_ok", True),
+        },
+        "limits": {
+            "max_applications_per_day": get("limits.max_applications_per_day", 20),
+            "min_match_score":          get("limits.min_match_score", 0.6),
+        },
+        "polling": {
+            "discovery_interval_seconds": get("polling.discovery_interval_seconds", 3600),
+            "email_poll_interval_seconds": get("polling.email_poll_interval_seconds", 300),
+        },
+        "email": {
+            "dedicated_inbox": get("email.dedicated_inbox", ""),
+            "forward_to":      get("email.forward_to", ""),
+        },
+        "scoring": {
+            "company_job_blend": get("scoring.company_job_blend", 0.5),
+            "weights": {
+                "stability":    get("scoring.weights.stability",    0.35),
+                "culture":      get("scoring.weights.culture",      0.35),
+                "compensation": get("scoring.weights.compensation",  0.20),
+                "funding":      get("scoring.weights.funding",      0.10),
+                "salary":       get("scoring.weights.salary",       0.40),
+                "recency":      get("scoring.weights.recency",      0.35),
+                "remote":       get("scoring.weights.remote",       0.25),
+            },
+        },
+        "discovery": {
+            "company_cache_ttl_days": get("discovery.company_cache_ttl_days", 7),
+            "remotive_cache_hours":   get("discovery.remotive_cache_hours", 6),
+            "sources": {
+                "remoteok":         get("discovery.sources.remoteok", False),
+                "remotive":         get("discovery.sources.remotive", False),
+                "hn_who_is_hiring": get("discovery.sources.hn_who_is_hiring", False),
+                "greenhouse":       get("discovery.sources.greenhouse", False),
+                "lever":            get("discovery.sources.lever", False),
+                "jobspy":           get("discovery.sources.jobspy", False),
+                "mock_board":       get("discovery.sources.mock_board", False),
+            },
+            "jobspy": {
+                "search_terms":   get("discovery.jobspy.search_terms", []),
+                "location":       get("discovery.jobspy.location", ""),
+                "results_wanted": get("discovery.jobspy.results_wanted", 50),
+                "hours_old":      get("discovery.jobspy.hours_old", 72),
+            },
+            "ip_rotation": {
+                "enabled":      get("discovery.ip_rotation.enabled", False),
+                "command":      get("discovery.ip_rotation.command", ""),
+                "wait_seconds": get("discovery.ip_rotation.wait_seconds", 10),
+            },
+            "mock_board": {
+                "base_url":    get("discovery.mock_board.base_url", "http://localhost:8889"),
+                "board_token": get("discovery.mock_board.board_token", "mock"),
+            },
+        },
+        "enrichment": {
+            "providers": {
+                "layoffs_fyi": get("enrichment.providers.layoffs_fyi", True),
+                "levels_fyi":  get("enrichment.providers.levels_fyi", True),
+                "glassdoor":   get("enrichment.providers.glassdoor", True),
+            },
+            "glassdoor": {
+                "use_playwright":   get("enrichment.glassdoor.use_playwright", False),
+                "timeout_seconds":  get("enrichment.glassdoor.timeout_seconds", 15),
+                "max_retries":      get("enrichment.glassdoor.max_retries", 3),
+            },
+        },
+    }
+    return AppConfig.model_validate(raw)
 
 
 def load_config(path: str | Path = "config.yaml") -> AppConfig:
