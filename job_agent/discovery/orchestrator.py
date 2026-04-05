@@ -82,7 +82,7 @@ class DiscoveryOrchestrator:
                 extra={"phase": "discovery", "action": "adapter_fetch"},
             )
 
-            result = self._handler.process(jobs, source=adapter.name)
+            result = self._handler.process(jobs, source=adapter.name, skip_enrichment=adapter.skip_enrichment)
             summary.new += result.new
             summary.duplicates += result.duplicates
             summary.companies_created += result.companies_created

@@ -17,6 +17,7 @@ in core infrastructure.
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
+| 2.3e  | Remaining job board adapters         | Pending     | Normal   |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |

@@ -68,6 +68,7 @@ def resolve_company(
     company_name: str,
     domain: str | None,
     config: AppConfig,
+    skip_enrichment: bool = False,
 ) -> Company:
     """Resolve a company record from the database, creating one if needed.
 
@@ -110,7 +111,8 @@ def resolve_company(
     )
 
     # Trigger enrichment — Phase 2.2a: delegates to EnrichmentRunner
-    _run_enrichment(new_company, config, db)
+    if not skip_enrichment:
+        _run_enrichment(new_company, config, db)
 
     return new_company
 

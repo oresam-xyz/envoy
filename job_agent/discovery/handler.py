@@ -50,7 +50,7 @@ class DiscoveryHandler:
         self._config = config
         self._db = db
 
-    def process(self, jobs: list[Job], source: str) -> HandlerResult:
+    def process(self, jobs: list[Job], source: str, skip_enrichment: bool = False) -> HandlerResult:
         """Filter, deduplicate, and persist *jobs* from *source*.
 
         Returns a HandlerResult with per-batch statistics.
@@ -95,7 +95,8 @@ class DiscoveryHandler:
             is_new_company = self._is_new_company(job.company_name, job.company_domain)
 
             company = resolve_company(
-                self._db, job.company_name, job.company_domain, self._config
+                self._db, job.company_name, job.company_domain, self._config,
+                skip_enrichment=skip_enrichment,
             )
             if is_new_company:
                 result.companies_created += 1

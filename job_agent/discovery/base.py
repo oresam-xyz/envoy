@@ -35,6 +35,7 @@ class BaseDiscoveryAdapter(ABC):
     """Contract all discovery adapters must implement."""
 
     name: str = ""  # subclasses must override
+    skip_enrichment: bool = False  # set True for synthetic/test adapters (e.g. mock_board)
 
     @abstractmethod
     def requires_credentials(self) -> bool:

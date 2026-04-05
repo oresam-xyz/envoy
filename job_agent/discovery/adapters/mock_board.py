@@ -34,6 +34,7 @@ class MockBoardAdapter(BaseDiscoveryAdapter):
     """
 
     name = "mock_board"
+    skip_enrichment = True  # fake companies — enrichment calls would always timeout
 
     def __init__(self, config: AppConfig) -> None:
         self._config = config
