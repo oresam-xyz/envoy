@@ -65,6 +65,7 @@ class CandidateProfile(BaseModel):
 
     # Professional
     current_company: str | None = None
+    currently_employed: bool = True       # False = unemployed; prevents learned_answers from overriding
     years_of_experience: int | None = None
     linkedin_url: str | None = None
     github_url: str | None = None

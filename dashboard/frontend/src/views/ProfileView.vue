@@ -40,6 +40,7 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   salary_floor: undefined,
   salary_currency: '',
   current_company: '',
+  currently_employed: true,
   years_of_experience: undefined,
   linkedin_url: '',
   github_url: '',
@@ -97,7 +98,7 @@ async function loadProfile() {
     locations: data.locations ?? [],
     ethnicity: data.ethnicity ?? [],
   })
-  unemployed.value = !data.current_company
+  unemployed.value = data.currently_employed === false ? true : !data.current_company
 }
 
 async function saveProfile() {
@@ -484,7 +485,7 @@ onMounted(async () => {
             <input
               type="checkbox"
               v-model="unemployed"
-              @change="unemployed && (profileForm.current_company = null)"
+              @change="profileForm.currently_employed = !unemployed; unemployed && (profileForm.current_company = null)"
               class="rounded border-gray-600 bg-gray-800 text-indigo-500"
             />
             <span class="text-gray-300">Currently unemployed</span>
