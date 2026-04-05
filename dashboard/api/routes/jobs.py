@@ -31,7 +31,7 @@ def _row_to_job_summary(row) -> dict[str, Any]:
         "score": row["score"],
         "ats_type": row["ats_type"],
         "apply_url": row["apply_url"],
-        "status": row["app_state"],
+        "status": row["job_status"] if row["job_status"] == "disqualified" else row["app_state"],
         "source": row["source"],
         "discovered_at": row["discovered_at"],
         "posted_at": None,
@@ -88,7 +88,8 @@ def list_jobs(
         f"""
         SELECT j.*,
                COALESCE(c.name, j.company) AS company_name,
-               COALESCE(a.state, 'pending') AS app_state
+               COALESCE(a.state, 'pending') AS app_state,
+               j.status AS job_status
         FROM jobs j
         LEFT JOIN companies c ON j.company_id = c.id
         LEFT JOIN (
@@ -118,6 +119,7 @@ def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
         SELECT j.*,
                COALESCE(c.name, j.company) AS company_name,
                COALESCE(a.state, 'pending') AS app_state,
+               j.status AS job_status,
                a.id AS app_id,
                a.external_id AS app_external_id,
                a.applied_at AS app_submitted_at,
@@ -179,7 +181,7 @@ def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
         "apply_url": row["apply_url"],
         "url": row["url"],
         "source": row["source"],
-        "status": row["app_state"],
+        "status": row["job_status"] if row["job_status"] == "disqualified" else row["app_state"],
         "description": row["description"],
         "score_breakdown": score_breakdown,
         "discovered_at": row["discovered_at"],
