@@ -32,6 +32,10 @@ if the use_playwright flag is set in config.
 #   Overview: https://www.glassdoor.com/Overview/Working-at-{slug}-EI_IE{id}.htm
 #             OR https://www.glassdoor.com/employer/{slug}/
 #   Interviews: https://www.glassdoor.com/Interview/{slug}-Interview-Questions-E{id}.htm
+#
+# SA domain (glassdoor.co.za):
+#   Same page structure as .com. Searched as a fallback when .com returns no results.
+#   May have stricter bot detection — test both httpx and Playwright paths.
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ import logging
 import re
 import time
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import httpx
 
@@ -54,6 +59,7 @@ logger = logging.getLogger("envoy.enrichment.providers.glassdoor")
 
 _SEARCH_URL = "https://www.glassdoor.com/Search/results.htm"
 _OVERVIEW_URL_TEMPLATE = "https://www.glassdoor.com/Overview/Working-at-{slug}-EI_IE{company_id}.htm"
+_SA_BASE = "https://www.glassdoor.co.za"
 
 
 class GlassdoorProvider(HttpScraperProvider):
@@ -90,6 +96,10 @@ class GlassdoorProvider(HttpScraperProvider):
 
         try:
             overview_url = self._search_company(company.name, raw)
+            if not overview_url:
+                # SA domain fallback — same page structure, different base domain
+                raw["sa_fallback"] = True
+                overview_url = self._search_company(company.name, raw, base=_SA_BASE)
             if not overview_url:
                 elapsed_ms = int((time.monotonic() - start) * 1000)
                 logger.debug(
@@ -183,22 +193,30 @@ class GlassdoorProvider(HttpScraperProvider):
                 raw=raw,
             )
 
-    def _search_company(self, company_name: str, raw: dict) -> str | None:
+    def _search_company(
+        self,
+        company_name: str,
+        raw: dict,
+        *,
+        base: str = "https://www.glassdoor.com",
+    ) -> str | None:
         """
         Search Glassdoor for the company and return the first overview page URL.
 
         Returns None if no result is found.
+        The `base` parameter controls which domain is searched (e.g. glassdoor.co.za
+        for the SA fallback).
         """
-        # Encode company name for URL safety
         params = {
             "keyword": company_name,
             "locId": "0",  # worldwide results
         }
-        search_url = f"{_SEARCH_URL}?keyword={company_name}&locId=0"
+        search_url = f"{base}/Search/results.htm?keyword={company_name}&locId=0"
         raw["search_url"] = search_url
+        raw["glassdoor_base"] = base
 
         try:
-            response = self._get(_SEARCH_URL, params=params)
+            response = self._get(f"{base}/Search/results.htm", params=params)
             html = response.text
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 403:
@@ -209,9 +227,10 @@ class GlassdoorProvider(HttpScraperProvider):
             raise
 
         # Look for overview page links in the search results
-        # Pattern: href containing /Overview/ or /employer/
+        # Pattern: href containing /Overview/ or /employer/ on the searched domain
+        base_host = re.escape(urlparse(base).netloc)
         overview_match = re.search(
-            r'href="(https?://www\.glassdoor\.com(?:/Overview/[^"]+|/employer/[^"]+))"',
+            rf'href="(https?://{base_host}(?:/Overview/[^"]+|/employer/[^"]+))"',
             html,
         )
         if overview_match:
@@ -223,7 +242,7 @@ class GlassdoorProvider(HttpScraperProvider):
             html,
         )
         if relative_match:
-            return "https://www.glassdoor.com" + relative_match.group(1)
+            return base + relative_match.group(1)
 
         return None
 
@@ -353,6 +372,10 @@ class GlassdoorProvider(HttpScraperProvider):
           /Interview/{slug}-Interview-Questions-E{id}.htm
           /Interview/{slug}-Interview-Questions-E{id}_P2.htm
         """
+        # Infer base domain from the overview URL so SA pages get .co.za interview URLs
+        _parsed = urlparse(overview_url)
+        _base = f"{_parsed.scheme}://{_parsed.netloc}"
+
         # Pattern 1: EI_IE{id} style
         match = re.search(r'EI_IE(\d+)\.htm', overview_url)
         if match:
@@ -360,13 +383,13 @@ class GlassdoorProvider(HttpScraperProvider):
             slug_match = re.search(r'/Overview/Working-at-([^/]+)-EI_IE', overview_url)
             if slug_match:
                 slug = slug_match.group(1)
-                return f"https://www.glassdoor.com/Interview/{slug}-Interview-Questions-E{company_id}.htm"
+                return f"{_base}/Interview/{slug}-Interview-Questions-E{company_id}.htm"
 
         # Pattern 2: /employer/{slug}/ style
         employer_match = re.search(r'/employer/([^/]+)/?', overview_url)
         if employer_match:
             slug = employer_match.group(1)
-            return f"https://www.glassdoor.com/Interview/{slug}-Interview-Questions.htm"
+            return f"{_base}/Interview/{slug}-Interview-Questions.htm"
 
         return None
 

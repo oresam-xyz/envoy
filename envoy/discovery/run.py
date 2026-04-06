@@ -26,7 +26,7 @@ from envoy.logging_setup import setup_logging
 logger = logging.getLogger("envoy.discovery.run")
 
 
-def run_discovery(config: AppConfig, db: DatabaseTracker) -> dict:
+def run_discovery(config: AppConfig, db: DatabaseTracker, browser=None) -> dict:
     """Run the discovery pipeline and return a summary dict.
 
     Returns:
@@ -40,7 +40,7 @@ def run_discovery(config: AppConfig, db: DatabaseTracker) -> dict:
         }
     """
     handler = DiscoveryHandler(config, db)
-    orchestrator = DiscoveryOrchestrator(config, db, handler)
+    orchestrator = DiscoveryOrchestrator(config, db, handler, browser=browser)
     summary = orchestrator.run()
     return {
         "discovered": summary.discovered,

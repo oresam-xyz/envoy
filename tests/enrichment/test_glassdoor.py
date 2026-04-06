@@ -206,6 +206,68 @@ class TestGlassdoorEnrich:
         assert "interview_error" in result.raw
 
 
+class TestGlassdoorSAFallback:
+    def test_sa_fallback_triggered_when_com_returns_none(self) -> None:
+        """sa_fallback=True set in raw when .com search returns None."""
+        p = _make_provider()
+        company = _make_company()
+        sa_url = "https://www.glassdoor.co.za/Overview/Working-at-Capitec-EI_IE426668.htm"
+
+        with patch.object(p, "_search_company", side_effect=[None, sa_url]) as mock_search:
+            with patch.object(p, "_get", return_value=_make_response(_json_ld_html())):
+                result = p.enrich(company)
+
+        assert result.raw.get("sa_fallback") is True
+        assert mock_search.call_count == 2
+
+    def test_sa_fallback_not_set_when_com_succeeds(self) -> None:
+        """sa_fallback absent from raw when .com search succeeds."""
+        p = _make_provider()
+        company = _make_company()
+        com_url = "https://www.glassdoor.com/Overview/Working-at-Acme-EI_IE12345.htm"
+
+        with patch.object(p, "_search_company", return_value=com_url):
+            with patch.object(p, "_get", return_value=_make_response(_json_ld_html())):
+                result = p.enrich(company)
+
+        assert "sa_fallback" not in result.raw
+
+    def test_search_company_uses_provided_base_domain(self) -> None:
+        """`_search_company` constructs search URL and stores base from param."""
+        p = _make_provider()
+        raw: dict = {}
+
+        with patch.object(p, "_get", return_value=_make_response("")) as mock_get:
+            p._search_company("Capitec", raw, base="https://www.glassdoor.co.za")
+
+        called_url = mock_get.call_args[0][0]
+        assert "glassdoor.co.za" in called_url
+        assert raw["glassdoor_base"] == "https://www.glassdoor.co.za"
+
+    def test_relative_url_prefixed_with_base(self) -> None:
+        """Relative href in results is prefixed with base, not hardcoded .com."""
+        p = _make_provider()
+        raw: dict = {}
+        html = '<a href="/Overview/Working-at-Capitec-EI_IE426668.htm">Capitec</a>'
+
+        with patch.object(p, "_get", return_value=_make_response(html)):
+            url = p._search_company("Capitec", raw, base="https://www.glassdoor.co.za")
+
+        assert url == "https://www.glassdoor.co.za/Overview/Working-at-Capitec-EI_IE426668.htm"
+
+    def test_sa_fallback_in_raw_when_both_searches_fail(self) -> None:
+        """sa_fallback=True present even when SA search also returns None."""
+        p = _make_provider()
+        company = _make_company()
+
+        with patch.object(p, "_search_company", return_value=None):
+            result = p.enrich(company)
+
+        assert result.raw.get("sa_fallback") is True
+        assert result.success is True
+        assert result.fields_updated == []
+
+
 @pytest.mark.integration
 class TestGlassdoorIntegration:
     """Live integration tests — require real Glassdoor access."""
@@ -257,3 +319,31 @@ class TestGlassdoorIntegration:
 
         # raw should always have diagnostic keys regardless of outcome
         assert isinstance(result.raw, dict)
+
+    def test_glassdoor_sa_fallback_capitec(self) -> None:
+        """Capitec Bank is only listed on glassdoor.co.za — canary for SA fallback."""
+        provider = GlassdoorProvider()
+        company = Company(name="Capitec Bank", domain="capitecbank.co.za", id=99)
+
+        result = provider.enrich(company)
+
+        if not result.success:
+            pytest.skip(f"Glassdoor SA integration unavailable: {result.error}")
+
+        assert result.raw.get("sa_fallback") is True, "Expected SA fallback to be triggered"
+        assert company.glassdoor_rating is not None, "Expected a rating from glassdoor.co.za"
+        assert 1.0 <= company.glassdoor_rating <= 5.0
+
+    def test_stripe_sa_fallback_absent(self) -> None:
+        """Stripe is on .com — sa_fallback must not appear in its raw dict."""
+        provider = GlassdoorProvider()
+        company = Company(name="Stripe", domain="stripe.com", id=1)
+
+        result = provider.enrich(company)
+
+        if not result.success:
+            pytest.skip(f"Glassdoor integration unavailable: {result.error}")
+
+        assert "sa_fallback" not in result.raw, (
+            "sa_fallback should only be present when .com search returned no results"
+        )

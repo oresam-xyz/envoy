@@ -45,15 +45,17 @@ class DiscoveryOrchestrator:
         config: AppConfig,
         db: DatabaseTracker,
         handler: DiscoveryHandler,
+        browser=None,
     ) -> None:
         self._config = config
         self._db = db
         self._handler = handler
+        self._browser = browser
 
     def run(self) -> DiscoverySummary:
         """Run discovery and return an aggregated summary."""
         summary = DiscoverySummary()
-        adapters = get_enabled_adapters(self._config)
+        adapters = get_enabled_adapters(self._config, browser=self._browser)
 
         logger.info(
             "Starting discovery with %d adapter(s)",

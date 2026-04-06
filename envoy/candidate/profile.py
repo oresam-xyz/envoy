@@ -67,6 +67,7 @@ class CandidateProfile(BaseModel):
     current_company: str | None = None
     currently_employed: bool = True       # False = unemployed; prevents learned_answers from overriding
     years_of_experience: int | None = None
+    notice_period: str | None = None      # e.g. "2-4 weeks", "1 month", "Available Immediately"
     linkedin_url: str | None = None
     github_url: str | None = None
     portfolio_url: str | None = None
@@ -74,6 +75,9 @@ class CandidateProfile(BaseModel):
     photo_path: str | None = None           # absolute path to headshot image (for PDF render)
     # Extracted resume text — populated at load time, never persisted to DB or API.
     resume_text: str | None = Field(default=None, exclude=True)
+
+    # Language fluency (used by AnswerResolver for "Do you speak X?" questions)
+    languages: list[str] = []              # e.g. ["English", "Afrikaans", "Zulu"]
 
     # EEO / demographic (all optional — candidate chooses what to disclose)
     gender_identity: str | None = None

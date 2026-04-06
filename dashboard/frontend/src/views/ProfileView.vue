@@ -42,6 +42,7 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   current_company: '',
   currently_employed: true,
   years_of_experience: undefined,
+  notice_period: '',
   linkedin_url: '',
   github_url: '',
   portfolio_url: '',
@@ -133,15 +134,19 @@ async function saveProfile() {
     }
     return
   }
-  const err = await res.json()
+  let err: any = {}
+  try { err = await res.json() } catch { /* ignore */ }
   if (res.status === 422 && Array.isArray(err.detail)) {
+    const messages: string[] = []
     for (const e of err.detail) {
       const loc = e.loc?.slice(1).join('.') ?? 'unknown'
       profileErrors.value[loc] = e.msg
+      messages.push(`${loc}: ${e.msg}`)
     }
-    showToast('Please fix the errors below', 'error')
+    showToast(`Validation errors — ${messages.join(' · ')}`, 'error', 8000)
   } else {
-    showToast('Failed to save profile', 'error')
+    const detail = err.detail ?? err.message ?? `HTTP ${res.status}`
+    showToast(`Failed to save profile: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`, 'error', 8000)
   }
 }
 
@@ -504,6 +509,19 @@ onMounted(async () => {
               <input v-model.number="profileForm.years_of_experience" type="number" min="0" class="input w-full" placeholder="5" />
             </div>
           </div>
+          <div>
+            <label class="block text-xs text-gray-400 mb-1">Notice Period</label>
+            <select v-model="profileForm.notice_period" class="input w-full">
+              <option value="">— select —</option>
+              <option value="Available immediately">Available immediately</option>
+              <option value="1 week">1 week</option>
+              <option value="2 weeks">2 weeks</option>
+              <option value="1 month">1 month</option>
+              <option value="2 months">2 months</option>
+              <option value="3 months">3 months</option>
+              <option value="6 months">6 months</option>
+            </select>
+          </div>
           <div class="space-y-3">
             <div>
               <label class="block text-xs text-gray-400 mb-1">LinkedIn URL</label>
@@ -775,11 +793,6 @@ onMounted(async () => {
           <div>
             <label class="block text-xs text-gray-400 mb-1">Description</label>
             <textarea v-model="editingItem.description" rows="3" class="input w-full resize-y" placeholder="Brief description of the project…"></textarea>
-          </div>
-
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">Highlights <span class="text-gray-600">(one per line)</span></label>
-            <textarea v-model="highlightsText" rows="4" class="input w-full resize-y font-mono text-sm" placeholder="Built X that achieved Y&#10;Reduced latency by Z%"></textarea>
           </div>
 
           <div class="flex gap-3 justify-end">

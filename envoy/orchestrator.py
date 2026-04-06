@@ -25,8 +25,11 @@ from typing import TYPE_CHECKING
 import httpx
 
 from envoy.application.runner import ApplicationRunner
+from envoy.ats.indeed import IndeedATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
+from envoy.browser.manager import BrowserManager
 from envoy.candidate.profile import load_profile
+from envoy.captcha.solver import CaptchaSolver
 from envoy.config import AppConfig, load_config, load_config_from_db
 from envoy.credentials.store import CredentialsStore
 from envoy.database.migration import apply_migration
@@ -57,10 +60,6 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # ATS adapters — explicit list, not auto-discovered
-        self._adapters = [MockBoardATSAdapter()]
-        # TODO Phase 3: add GreenhouseAdapter(config), LeverAdapter(config)
-
         # LLM — optional; disabled if Ollama is unreachable
         self._llm: LLMClient | None = None
         try:
@@ -76,12 +75,49 @@ class Orchestrator:
                 extra={"phase": "orchestrator", "action": "llm_init"},
             )
 
+        # Browser + CAPTCHA infrastructure for Indeed
+        self._browser = BrowserManager(config)
+        _captcha = CaptchaSolver(config.llm.base_url, config.indeed.captcha_model)
+        _gmail = self._init_gmail_client()
+
+        # ATS adapters — explicit list, not auto-discovered
+        self._adapters = [
+            MockBoardATSAdapter(),
+            IndeedATSAdapter(self._browser, _captcha, _gmail, self._llm),
+        ]
+        # TODO Phase 3: add GreenhouseAdapter(config), LeverAdapter(config)
+
         # Email monitor — optional; skipped if credentials/profile unavailable
         self._monitor = self._init_email_monitor()
 
     # ------------------------------------------------------------------
     # Initialisation helpers
     # ------------------------------------------------------------------
+
+    def _init_gmail_client(self):
+        """Try to build a GmailClient. Returns None if credentials unavailable."""
+        from envoy.email.gmail_client import GmailClient, GmailClientError
+        try:
+            creds = self._credentials_store
+            client_id = creds.get("gmail_client_id")
+            client_secret = creds.get("gmail_client_secret")
+            refresh_token = creds.get("gmail_refresh_token")
+            if not all([client_id, client_secret, refresh_token]):
+                return None
+            return GmailClient(client_id, client_secret, refresh_token)
+        except GmailClientError:
+            logger.warning(
+                "Gmail credentials unavailable — OTP interception disabled",
+                extra={"phase": "orchestrator", "action": "gmail_init"},
+            )
+            return None
+        except Exception as exc:
+            logger.warning(
+                "GmailClient init failed: %s",
+                exc,
+                extra={"phase": "orchestrator", "action": "gmail_init"},
+            )
+            return None
 
     def _init_email_monitor(self):
         """Try to build an EmailMonitor. Returns None if credentials/address unavailable."""
@@ -151,7 +187,7 @@ class Orchestrator:
     # ------------------------------------------------------------------
 
     def _run_cycle(self) -> dict:
-        discovery_summary = run_discovery(self._config, self._db)
+        discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
         scoring_summary = rescore_all(self._config, self._db)
 
         candidate = load_profile(self._db)

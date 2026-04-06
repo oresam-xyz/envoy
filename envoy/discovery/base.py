@@ -64,12 +64,17 @@ def register(cls: type[BaseDiscoveryAdapter]) -> type[BaseDiscoveryAdapter]:
     return cls
 
 
-def get_enabled_adapters(config: AppConfig) -> list[BaseDiscoveryAdapter]:
+def get_enabled_adapters(config: AppConfig, browser=None) -> list[BaseDiscoveryAdapter]:
     """Return instantiated adapters for all sources enabled in config.
 
     Sources enabled in config but not present in the registry are logged as
     warnings and skipped — never raise.
+
+    Args:
+        browser: Optional BrowserManager, passed to adapters that accept it
+                 (e.g. IndeedDiscoveryAdapter).
     """
+    import inspect
     sources = config.discovery.sources
     enabled_names = [name for name, flag in sources.model_dump().items() if flag]
     adapters: list[BaseDiscoveryAdapter] = []
@@ -82,5 +87,9 @@ def get_enabled_adapters(config: AppConfig) -> list[BaseDiscoveryAdapter]:
             )
             continue
         adapter_cls = _REGISTRY[name]
-        adapters.append(adapter_cls(config))  # type: ignore[call-arg]
+        sig = inspect.signature(adapter_cls.__init__)
+        if "browser" in sig.parameters and browser is not None:
+            adapters.append(adapter_cls(config, browser=browser))  # type: ignore[call-arg]
+        else:
+            adapters.append(adapter_cls(config))  # type: ignore[call-arg]
     return adapters

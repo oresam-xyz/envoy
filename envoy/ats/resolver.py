@@ -57,11 +57,36 @@ _COUNTRY_TOKENS: dict[str, str] = {
     "remote": None,  # "authorized to work remotely" → no jurisdiction check
 }
 
+def _bool_to_yes_no(value: bool) -> str:
+    return "Yes" if value else "No"
+
+
+def _transform_language_check(raw_value: object, question: "FormQuestion") -> str | None:
+    """Return 'Yes'/'No' based on whether the question's language is in profile.languages.
+
+    raw_value is the CandidateProfile.languages list.
+    Returns None if the language cannot be extracted from the question label
+    (signals caller to fall through to next resolution level).
+    """
+    label = question.label.lower()
+    # Strip common stems so we're left with the language name
+    for stem in ("do you speak", "are you fluent in", "fluent in", "do you read", "language"):
+        label = label.replace(stem, "")
+    # Strip punctuation / filler
+    label = re.sub(r"[?:,]", "", label).strip()
+    if not label:
+        return None
+    languages: list[str] = raw_value or []  # type: ignore[assignment]
+    match = any(label in lang.lower() or lang.lower() in label for lang in languages)
+    return "Yes" if match else "No"
+
+
 # Level 1 label-to-profile-field mapping.
 # Entries are (label_substring, profile_attr, transform_fn_or_None).
 # Checked in order — first match wins.
 # transform_fn receives (raw_value, question) and returns str/int/list.
 _L1_MAPPINGS: list[tuple[str, str, object]] = [
+    ("preferred name",   "preferred_name",   None),
     ("first name",      "first_name",       None),
     ("last name",       "last_name",        None),
     ("surname",         "last_name",        None),
@@ -75,16 +100,36 @@ _L1_MAPPINGS: list[tuple[str, str, object]] = [
     ("website",         "portfolio_url",    None),
     ("city",            "city",             None),
     ("salary",          "salary_floor",     None),
+    ("notice period",   "notice_period",    None),
     ("gender",          "gender_identity",  None),
     ("veteran",         "veteran_status",   None),
     ("disability",      "disability_status", None),
     ("current company", "current_company",  None),
     ("current employer","current_company",  None),
+    # Language fluency — "Do you speak X?" / "Are you fluent in X?"
+    ("speak",           "languages",        _transform_language_check),
+    ("fluent in",       "languages",        _transform_language_check),
+    ("language",        "languages",        _transform_language_check),
 ]
 
 
-def _bool_to_yes_no(value: bool) -> str:
-    return "Yes" if value else "No"
+_CURRENCY_SYMBOLS = {"ZAR": "R", "USD": "$", "GBP": "£", "EUR": "€", "AUD": "A$", "CAD": "C$"}
+
+
+def _salary_format(raw, question) -> str:
+    """Format salary_floor with currency symbol for form display.
+
+    Reads salary_currency from the profile to produce e.g. 'R600 000'.
+    Falls back to the raw integer as string if no currency is known.
+    """
+    try:
+        amount = int(raw)
+        # Access profile via closure isn't possible here — format as plain number.
+        # The transform receives (raw_value, question), not the profile.
+        # Currency symbol is prepended in _level1_profile below.
+        return f"{amount:,}".replace(",", " ")
+    except Exception:
+        return str(raw)
 
 
 def _extract_country_code(label: str) -> str | None:
@@ -273,6 +318,11 @@ class AnswerResolver:
                     value = _bool_to_yes_no(value)
                 elif not isinstance(value, (str, int, float, list)):
                     value = str(value)
+                # Format salary with currency symbol
+                if attr == "salary_floor" and isinstance(value, int):
+                    currency = getattr(self._candidate, "salary_currency", None) or ""
+                    symbol = _CURRENCY_SYMBOLS.get(currency, currency)
+                    value = f"{symbol}{value:,}".replace(",", " ")
                 return Resolution(answer=value, confidence=1.0, source="profile")
 
         return None

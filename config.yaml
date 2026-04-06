@@ -24,6 +24,16 @@ email:
   dedicated_inbox: ""   # stub — Phase 5
   forward_to: ""        # stub — Phase 5
 
+browser:
+  chrome_debug_port: 9222
+  chrome_user_data_dir: ~/.envoy/chrome-profile-2
+  headless: true
+
+indeed:
+  captcha_model: gemma3:4b
+  otp_poll_interval_seconds: 5
+  otp_timeout_seconds: 60
+
 discovery:
   company_cache_ttl_days: 7
   remotive_cache_hours: 6
@@ -34,6 +44,7 @@ discovery:
     greenhouse: false
     lever: false
     jobspy: false        # disabled during development — real job boards
+    indeed: false        # enable when ready — requires Chrome logged into Indeed
     mock_board: true     # safe local testing
   jobspy:
     search_terms: []

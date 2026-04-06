@@ -28,6 +28,7 @@ dependency in core infrastructure.
 | 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
+| 3d    | ATS Block Detection + Dashboard Retry | Pending    | Normal   |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
@@ -35,12 +36,13 @@ dependency in core infrastructure.
 | 4a.1  | LLM Context Audit + Server Provision | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
-| 4d    | LLM Infrastructure (Ollama + Qwen)   | Pending     | Normal   |
+| 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
 | 4e    | Application Submission Audit Log     | Complete    | —        |
 | 4f    | Phone Number Format Normalisation    | Pending     | Normal   |
 | 5a    | Email Monitor — Gmail Infrastructure | Complete    | —        |
 | 5b    | Email Monitor — Classification + Linking | Complete | —        |
 | 5c    | Email Monitor — Dashboard Integration | Complete   | —        |
+| 5d    | Interview Scheduling — Calendar Conflict Check | Pending | Low   |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
 | 7a    | Monitoring — Funnel Metrics + Time Axis | Pending  | Normal   |
@@ -260,8 +262,43 @@ User-typed answers are never stored raw. Before persisting to `learned_answers`:
 pending → form_fetched → ready_to_submit → submitted
                 │
                 └─► needs_input  ←── user resolves ──► ready_to_submit
+
+pending ──────────────────────────────────────────────► ats_blocked
+form_fetched ─────────────────────────────────────────► ats_blocked
+ready_to_submit ──────────────────────────────────────► ats_blocked
+                                                              │
+                                              user unblocks ──► [resumes from prior state]
 ```
 Applications in `needs_input` are held. Nothing is submitted until all required questions resolved.
+
+**ATS blocking** (`ats_blocked` state): any ATS adapter method (`get_form` or
+`submit`) may raise `ATSBlockedError` when it detects a bot-protection wall
+(Cloudflare challenge, reCAPTCHA that can't be auto-solved, IP ban page, etc.).
+`ApplicationRunner` catches this and transitions the application to `ats_blocked`,
+preserving the pre-block state in a `blocked_from_state` column so the runner
+knows where to resume.
+
+**What triggers `ATSBlockedError`:**
+- Cloudflare JS challenge / interstitial page detected in Playwright
+- HTTP 403 / 429 with a bot-detection body (CF-Ray header present, etc.)
+- CAPTCHA solver exhausted retries without success
+- Any page load that lands on a non-form URL mid-apply
+
+**Dashboard behaviour:**
+- `ats_blocked` applications surface in the blocked queue (same panel as
+  `needs_input`) with a distinct badge — "ATS Blocked" vs. "Missing Answers"
+- User can open the apply URL in a real browser, complete the challenge, then
+  click **Retry** in the dashboard — `POST /api/applications/{id}/retry` resets
+  state to `blocked_from_state` and re-queues the application
+- Discord notification fires immediately when an application hits `ats_blocked`
+  (category: `ats_blocked`, emoji: 🚫)
+
+**Schema additions (future — implement when ATS adapters need it):**
+```sql
+ALTER TABLE applications ADD COLUMN blocked_from_state TEXT;
+ALTER TABLE applications ADD COLUMN blocked_at TIMESTAMP;
+ALTER TABLE applications ADD COLUMN block_reason TEXT;   -- short human-readable reason
+```
 
 ### ATS Dashboard (Phase 3a)
 Vue 3 + Vite SPA, FastAPI backend, SQLite as source of truth. Four views:
@@ -442,6 +479,33 @@ enough to produce statistically meaningful signal (~500+ applications).
 **Safeguard:** system proposes changes, candidate approves before anything is
 committed. Never auto-applies prompt or weight changes — causality is too noisy
 to trust without human review.
+
+### Interview Scheduling — Calendar Conflict Check (Phase 5d)
+
+When an email is classified as `interview_invite`, the agent parses proposed
+times from the email body and checks them against the candidate's calendar
+before drafting a reply.
+
+**What it does:** Extracts proposed interview slots from the invite email,
+checks for conflicts, and surfaces the results to the candidate for approval
+before any reply is sent. Never auto-accepts — candidate always confirms.
+
+**How it works:**
+1. Phase 5b classifier detects `interview_invite` category
+2. LLM extracts proposed datetime slots from the email body (structured output)
+3. Agent checks each slot against a calendar source for conflicts
+4. Dashboard surfaces: proposed slots + conflict status + draft reply for candidate approval
+5. Candidate approves/edits → reply sent from job inbox
+
+**Calendar source:** Tuta has no API. Options in priority order:
+- Google Calendar API (if candidate syncs Tuta → Google Calendar — one-time setup)
+- Local `.ics` file (manually exported from Tuta, path configurable in settings)
+- No calendar source configured → skip conflict check, surface slots for manual review only
+
+**Key dependencies:** Phase 5b (email classification), Phase 11b (draft reply generation).
+
+**Caveat:** Does not auto-send replies. Human approval gate is mandatory — same
+constraint as Phase 11b draft replies.
 
 ### Phase 11 — Inbound Outreach Handling
 
@@ -997,6 +1061,678 @@ enrichment:
 
 ---
 
+## General Playbook — New ATS Adapter from Scratch
+
+Use this playbook for any new job board. It is board-agnostic. The Indeed-specific
+section below this one is a worked example; refer back to it for concrete patterns.
+
+---
+
+### Step 0 — Classify the board before writing any code
+
+Open the board in Chrome DevTools and answer these questions. The answers determine
+your entire implementation strategy.
+
+#### 0a. What ATS is underneath?
+
+| Signal | Likely ATS |
+|---|---|
+| URL contains `greenhouse.io` or `boards.greenhouse.io` | Greenhouse |
+| URL contains `lever.co` or `jobs.lever.co` | Lever |
+| URL contains `workday.com` | Workday |
+| URL contains `smartrecruiters.com` | SmartRecruiters |
+| URL contains `icims.com` | iCIMS |
+| URL contains `taleo.net` | Taleo |
+| `smartapply.indeed.com` in Network tab | Indeed SmartApply |
+| Custom domain, custom form | Proprietary ATS |
+
+**Why it matters:** if the board is a thin wrapper over Greenhouse or Lever, you
+already have an adapter — just add discovery and classifier support. Check
+`envoy/ats/greenhouse.py` and `envoy/ats/lever.py` first before building anything.
+
+#### 0b. Rate the bot difficulty (1–4)
+
+| Level | Signals | Strategy |
+|---|---|---|
+| **1 — Open** | No challenges, standard HTML form, no JS required | Pure `httpx` — no browser needed |
+| **2 — CF-lite** | Cloudflare JS challenge, but passes with valid cookies | Playwright + persistent Chrome profile |
+| **3 — CF-hard / reCAPTCHA** | Cloudflare Turnstile or reCAPTCHA v2 present | Playwright + 2captcha API or vision model |
+| **4 — IP-blocked** | Programmatic navigation returns block page regardless of cookies/stealth | Semi-automated: human navigates, script takes over after |
+
+**Test for level quickly:**
+```python
+# Check if httpx can fetch the page at all
+import httpx
+r = httpx.get("https://board.example.com/jobs/123", follow_redirects=True)
+print(r.status_code, r.text[:200])
+```
+- 200 + readable HTML → level 1
+- 403, CAPTCHA page, or garbled JS → level 2+
+- Immediate "Blocked" with no challenge → level 4
+
+#### 0c. Map the apply flow in DevTools
+
+With Chrome DevTools open (Network tab, Fetch/XHR filter), walk through an
+application manually. Document:
+
+1. **Every URL visited** — note which are same-domain vs cross-domain redirects
+2. **Form structure at each step** — field names, types, options
+3. **Any API calls** — look for `graphql`, `/api/`, `/apply` endpoints with JSON payloads
+4. **Auth mechanism** — headers like `Authorization: Bearer`, session cookies, CSRF tokens
+5. **Pagination** — is the form a single page, multi-step, or dynamically loaded?
+6. **File upload** — how does resume upload work? (multipart form, presigned S3 URL, etc.)
+7. **CAPTCHA location** — which step triggers it?
+8. **2FA / OTP** — is there an OTP step? Where does the code come from?
+
+Write these down before touching any code.
+
+---
+
+### Step 1 — Choose your implementation approach
+
+Based on Step 0, pick one of three approaches:
+
+#### Approach A — API-first (level 1 boards)
+Use `httpx` + BeautifulSoup/JSON parsing. No browser required.
+- Discovery: `httpx.get(rss_or_json_feed)`
+- `get_form()`: parse the form HTML or JSON schema with httpx
+- `submit()`: `httpx.post()` to the form endpoint
+
+Advantages: fast, no browser dependency, easily parallelisable.
+Disadvantage: breaks if the board adds JS-rendering or bot checks.
+
+#### Approach B — Playwright CDP (level 2–3 boards)
+Full browser automation against the user's persistent Chrome session.
+- Connects via `BrowserManager` (CDP to `localhost:9222`)
+- `get_form()` and `submit()` both use `page.goto()` + Playwright interactions
+- CAPTCHA handled by `CaptchaSolver` (Turnstile → 2captcha, reCAPTCHA → vision model)
+
+This is the default for most boards. See `envoy/ats/indeed.py` for the full pattern.
+
+#### Approach C — Semi-automated (level 4 boards, e.g. Indeed viewjob)
+User manually navigates to the job page and clicks Apply. Script detects the
+resulting form page and takes over from there.
+- Discovery: RSS feed or hardcoded URLs (never navigate search pages via script)
+- `get_form()` / `submit()`: poll `context.pages` for the expected URL pattern,
+  then proceed with full Playwright automation
+- Print a prompt telling the user which URL to open and wait for them to do it
+
+Use this only when programmatic navigation is genuinely blocked. It is less
+convenient but produces correct results — the SmartApply portion of Indeed is
+fully automated using this approach.
+
+---
+
+### Step 2 — Research the form fields
+
+For every question the board asks, you need to know:
+- The HTML `name` attribute of the input (this is the key for `FilledAnswer`)
+- The `type` (text, select, radio, checkbox, textarea, file)
+- Whether it is `required`
+- The label text (used by `AnswerResolver` for L1 profile mapping)
+
+**How to extract this from the browser:**
+```javascript
+// Run in DevTools console on the form page
+Array.from(document.querySelectorAll('input, select, textarea')).map(el => ({
+  name: el.name, type: el.type, required: el.required,
+  label: document.querySelector(`label[for="${el.id}"]`)?.innerText?.trim()
+}))
+```
+
+Compare the extracted labels against `_L1_MAPPINGS` in `envoy/ats/resolver.py`.
+If profile fields match cleanly, no resolver changes are needed. Add new L1
+mappings for question types that aren't covered (e.g. "notice period", "languages").
+
+---
+
+### Step 3 — Decide on the form interaction strategy
+
+Different boards use different rendering approaches. Identify yours:
+
+| Board type | Detection | Interaction approach |
+|---|---|---|
+| **Plain HTML form** | `<form action="...">` in source HTML | `page.fill()`, `page.select_option()`, `page.check()` by name/id |
+| **React SPA** | URL changes without page reload; `data-reactroot` or `__react` on DOM nodes | Fill by `name` attribute; poll URL for navigation; never use `wait_for_load_state` |
+| **Shadow DOM** | Elements invisible to `querySelector`; `#shadow-root` in DevTools | `page.locator("css=... >> shadow=...")`  |
+| **iframe-embedded form** | DevTools shows a nested `<iframe>` for the form | `frame = page.frame_locator("iframe[src*='...']")` then interact within frame |
+
+**SPA navigation rule (applies to React, Vue, Angular boards):**
+`wait_for_load_state()` resolves immediately on SPA route changes because no real
+navigation fires. Always poll the URL instead:
+```python
+url_before = page.url
+await page.click(next_button)
+for _ in range(20):
+    await asyncio.sleep(0.5)
+    if page.url != url_before:
+        break
+```
+
+**CSS selector rule:**
+Never use `#id` selectors on dynamically generated IDs (React often generates IDs
+with colons, e.g. `#field-:r0:` which is invalid CSS). Always use `[name="..."]`
+or `[data-testid="..."]` instead.
+
+---
+
+### Step 4 — Handle the session
+
+**Approach B (Playwright CDP):**
+```bash
+# One-time setup: launch Chrome with persistent profile
+google-chrome --remote-debugging-port=9222 \
+  --user-data-dir=~/.envoy/chrome-profile &
+
+# Log in manually in that Chrome window — once only
+# Cookies persist in chrome-profile across restarts
+```
+
+The `BrowserManager` reconnects to this Chrome instance on each run. If the
+process dies, it relaunches Chrome automatically from the stored profile.
+
+**Session freshness checks to add to your adapter:**
+1. After `page.goto()`, check the title for CF challenge indicators:
+   `"just a moment"`, `"checking your browser"`, `"attention required"` → wait up to 20s
+2. Check the title for board-specific block pages:
+   `"blocked"`, `"access denied"`, `"403"` → raise `ATSBlockedError`
+3. Check you're on the expected URL before interacting
+
+```python
+async def _check_page_ok(self, page, expected_url_fragment: str) -> None:
+    title = (await page.title()).lower()
+    if "blocked" in title or "access denied" in title:
+        raise ATSBlockedError(f"Board blocked this session: {page.url}")
+    if expected_url_fragment not in page.url:
+        raise ATSBlockedError(f"Expected {expected_url_fragment!r}, got: {page.url}")
+```
+
+---
+
+### Step 5 — Handle CAPTCHA
+
+| CAPTCHA type | Detection | Handler |
+|---|---|---|
+| **Cloudflare Turnstile** | `<div class="cf-turnstile">` or `cf-turnstile-response` input | `CaptchaSolver.solve_cloudflare_turnstile()` — uses 2captcha API |
+| **reCAPTCHA v2 (checkbox)** | `<div class="g-recaptcha">` or `iframe[src*="recaptcha"]` | Vision model clicks tiles via Ollama |
+| **reCAPTCHA v3** | No visible widget; score-based | Hard to beat — raise `ATSBlockedError` if form rejects |
+| **hCaptcha** | `<div class="h-captcha">` | Same approach as reCAPTCHA v2; different tile layout |
+| **CF JS challenge (auto)** | Title = "Just a moment..." | Wait up to 20s for auto-resolution — do NOT click anything |
+
+**General CAPTCHA rule:** try the form submit first. Many boards have reCAPTCHA
+configured but set to a permissive threshold — the checkbox auto-passes without any
+image challenge for most traffic. Only invoke the full solver if the checkbox click
+doesn't clear.
+
+---
+
+### Step 6 — Implement in this order
+
+Always build and test in this sequence. Each step is independently testable.
+
+**6a. Discovery adapter** (`envoy/discovery/adapters/<board>.py`)
+- Fetch the feed (RSS, JSON API, or scraped HTML)
+- Return `list[Job]` — no browser required
+- Test: `python -m envoy.discovery.run` and check DB
+
+**6b. ATS classifier** (`envoy/discovery/ats_classifier.py`)
+- Add URL pattern → `ats_type` mapping
+- One line: `if "board.example.com" in url: return "boardname", None`
+
+**6c. `get_form()` only** — no submission yet
+- Navigate to a real job URL
+- Scrape the form spec: question labels, names, types
+- Print the `FormSpec` — verify fields match expectations
+- Test script: `python tools/test_<board>_get_form.py "<job_url>"`
+
+**6d. Resolver mappings**
+- For each question in the `FormSpec`, check if `AnswerResolver` resolves it correctly
+- Add L1 mappings in `resolver.py` for anything profile-mappable that isn't covered
+- Run with dry-run mode and print proposed answers — review for correctness
+
+**6e. `submit()` — dry-run first**
+- Patch `_click_submit` to stop at the review page (same pattern as `test_indeed_submit.py`)
+- Run against a real job, verify all fields filled correctly on the review page
+- Check no unexpected fields are blank
+
+**6f. Real submission — limit 1**
+- Remove dry-run patch
+- Submit to one job, confirm post-apply page reached
+- Verify DB: `state = "submitted"`, `status = "applied"`, `submitted_form_json` populated
+
+---
+
+### Step 7 — Wire into the orchestrator
+
+Once submission is verified:
+
+1. **`config.yaml`** — add `discovery.sources.<board>: false` (disabled by default)
+2. **`envoy/config.py`** — add field to `DiscoverySourcesConfig`
+3. **`envoy/orchestrator.py`** — instantiate and register the adapter in `self._adapters`
+4. **`envoy/discovery/adapters/__init__.py`** — import the new discovery adapter
+
+Enable in config and run one full orchestrator cycle to confirm end-to-end.
+
+---
+
+### Step 8 — Anti-rate-limit hygiene
+
+Add these regardless of whether the board shows rate limit errors during testing.
+They will matter at scale.
+
+- **Between jobs:** random delay 30–120s (`_human_delay(30000, 120000)`)
+- **Between form steps:** random delay 0.5–2s
+- **Never** navigate search/discovery pages from the same Chrome session as apply
+- **Max applications per run:** enforce `--limit N` in the CLI entry point
+- **Retry budget:** at most 3 retries on transient errors (network timeout, stale element)
+  then move on — never loop indefinitely
+
+---
+
+### Step 9 — What to record in the DB
+
+Every adapter must record these on success, using the existing `DatabaseTracker` API:
+
+```python
+# Before get_form
+app_id = db.create_application(job_id, status="discovered", adapter_used="<board>")
+
+# After get_form succeeds
+db.update_application_state(app_id, "form_fetched")
+
+# After resolver runs with no blocked questions
+db.update_application_state(app_id, "ready_to_submit")
+
+# After submit succeeds
+db.update_application_state(app_id, "submitted")
+db.update_application_status(app_id, "applied", notes=result.notes)
+db.save_application_audit(
+    app_id,
+    submitted_form_json=json.dumps([a.__dict__ for a in filled.answers]),
+    tailored_cv_json=None,
+)
+
+# On any hard failure
+db.update_application_status(app_id, "rejected", notes=str(error)[:500])
+```
+
+For bot-block failures specifically, raise `ATSBlockedError` from `envoy/ats/base.py`
+and let `ApplicationRunner` handle the state transition to `ats_blocked`.
+
+---
+
+### Common failure modes and fixes
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `page.title() == "Blocked - <Board>"` immediately on goto | IP-level block | Change IP; wait; use semi-auto flow |
+| `page.title() == "Just a moment..."` persists >20s | CF clearance expired or wrong IP | User must navigate to board in Chrome to refresh CF |
+| `wait_for_selector` timeout on form inputs | React not rendered yet | Add `wait_for_selector('input[name^="q_"]', timeout=8000)` before scraping |
+| Button click does nothing | SPA click not triggering React handler | Use JS click: `await btn.evaluate("b => b.click()")` |
+| Next button advances but URL unchanged | SPA route change without URL change | Check DOM changes instead of URL; look for `aria-current="step"` progression |
+| `FOREIGN KEY constraint failed` on `create_application` | `upsert_job` returned stale lastrowid | Always SELECT after upsert — never trust `cursor.lastrowid` for upserts |
+| OTP filled into wrong field | `name*="code"` selector too broad | Use exact `name=` matches only |
+| Answers show as blank on review page | React synthetic event not fired | Use `page.fill()` + `page.dispatch_event("input")` + `page.dispatch_event("change")` |
+| Pop-up tab not captured by `expect_page` | Popup opened before listener registered | Fall back to polling `context.pages` |
+
+---
+
+## Adding a New Job Board Adapter
+
+This section documents the end-to-end process used to build the Indeed adapter.
+Follow the same sequence for every new board (PNet, Executive Placements, etc.).
+
+### Phase 1 — Research (browser automation)
+
+Before writing any code, explore the board's apply flow live using Claude's
+browser tools (MCP chrome extension). The goal is to map every URL, DOM pattern,
+and API call before designing anything.
+
+**What to document during exploration:**
+- Apply URL structure (direct link vs. redirect to a hosted ATS)
+- Does it use an embedded iframe ATS (e.g. smartapply.indeed.com)?
+- Step-by-step URL path for each form screen
+- DOM structure of question pages (label selectors, input types, name attributes)
+- Any CAPTCHA, 2FA, or bot-detection present
+- Any GraphQL/REST API calls visible in DevTools Network tab
+- Session/auth mechanism (cookie-based? OAuth? persistent?)
+- Whether sessions survive Chrome restart (persistent user-data-dir)
+
+**Output:** A written summary of every step, URL, and selector — saved in this
+CLAUDE.md section as notes before any code is written.
+
+**Indeed findings (reference):**
+- Direct job URL → redirects to `smartapply.indeed.com/beta/indeedapply/form/<job_id>`
+- Steps in order: `profile-location` → `contact-info-module` → `resume-selection-module`
+  → `questions-module/questions/{n}` → `questions-module/intervention` (optional, disqualifiers)
+  → `questions-module/supporting-info` (reason for applying) → `resume-module/relevant-experience`
+  → `review-module` → `post-apply`
+- GraphQL API at `apis.indeed.com/graphql` exists but shares auth with browser session —
+  pure Playwright is simpler and avoids auth-sharing complexity
+- reCAPTCHA v2 appears on `review-module`; image challenge solvable via local LLM vision
+- 2FA OTP: code emailed from `login@indeed.com`, subject line contains 6-digit code
+- Session persists indefinitely via `--user-data-dir` Chrome profile
+- **`za.indeed.com` viewjob and search pages block all programmatic navigation** —
+  see "Indeed Adapter — Hard-Won Lessons" section for full details and workarounds
+- **SmartApply (`smartapply.indeed.com`) is fully automatable** — only the viewjob
+  page navigation requires human interaction
+
+### Phase 2 — Architecture decisions
+
+For each board, answer:
+
+| Question | Indeed answer | Your board |
+|---|---|---|
+| Auth mechanism | Persistent Chrome profile (`--user-data-dir`) | |
+| Apply approach | Pure Playwright (not API) | |
+| CAPTCHA | gemma3:4b vision via Ollama | |
+| 2FA / OTP | Gmail monitor (`GmailClient.search_messages`) | |
+| Discovery | RSS feed (`za.indeed.com/rss`) | |
+| Session sharing | `BrowserManager` (shared singleton) | |
+
+**Key decision for Indeed:** Pure Playwright was chosen over hybrid API+Playwright
+because the GraphQL API shares the browser's auth cookies — maintaining two parallel
+auth sessions (httpx + Playwright) adds complexity with no benefit.
+
+### Phase 3 — Files to create/modify
+
+**New files (minimal set for any board):**
+```
+envoy/ats/<board>.py                        ← ATSAdapter subclass
+envoy/discovery/adapters/<board>.py         ← BaseDiscoveryAdapter subclass (if has feed)
+```
+
+**Files always modified:**
+```
+envoy/discovery/ats_classifier.py           ← add URL → ats_type detection
+envoy/discovery/adapters/__init__.py        ← register new discovery adapter
+envoy/orchestrator.py                       ← wire ATS adapter into self._adapters
+config.yaml                                 ← add discovery.sources.<board>: false
+envoy/config.py                             ← add DiscoverySourcesConfig field
+```
+
+**Files modified if new infrastructure needed:**
+```
+envoy/browser/manager.py                    ← already exists (shared)
+envoy/captcha/solver.py                     ← already exists (shared)
+envoy/candidate/profile.py                  ← add profile fields if new question types
+envoy/ats/resolver.py                       ← add L1 mappings for new question patterns
+```
+
+### Phase 4 — CAPTCHA + session testing
+
+Before wiring up the full adapter, test the CAPTCHA solver and session persistence
+in isolation using the manual test script:
+
+```bash
+# 1. Start Chrome with persistent profile
+google-chrome --remote-debugging-port=9222 \
+  --user-data-dir=~/.envoy/chrome-profile &
+
+# 2. Log into the board manually in that Chrome window
+
+# 3. Run the e2e test script against a real job URL
+python3 tools/test_indeed_e2e.py "https://za.indeed.com/job?jk=<id>"
+```
+
+The test script (`tools/test_indeed_e2e.py`) covers:
+- CDP connection via `BrowserManager`
+- reCAPTCHA detection and solving via `CaptchaSolver` + gemma3:4b
+- `get_form()` — scraping all question pages and printing the `FormSpec`
+
+**Verify before shipping:**
+- [ ] Chrome reconnects after restart without re-login
+- [ ] CAPTCHA auto-passes on first checkbox click (most traffic)
+- [ ] CAPTCHA image challenge solved correctly by gemma3:4b
+- [ ] `get_form()` returns all screening questions with correct `field_type`
+- [ ] OTP interception triggers and resolves within 60s (if 2FA present)
+
+### Phase 5 — Full integration test
+
+Once the adapter is implemented:
+```bash
+# Enable the board in config
+# discovery.sources.<board>: true
+
+# Run one discovery cycle and check jobs are stored
+python3 -m envoy.discovery.run
+
+# Run the orchestrator for one cycle (applies to top-scoring job)
+python3 -m envoy.orchestrator
+```
+
+Check the dashboard Applications view to confirm the application was submitted
+and `submitted_form_json` is populated.
+
+---
+
+## Indeed Adapter — Hard-Won Lessons
+
+Everything below was learned through live end-to-end testing. Do not skip this
+section when modifying the Indeed adapter or debugging apply failures.
+
+### Bot detection — the two-domain split
+
+`za.indeed.com` and `smartapply.indeed.com` have completely different bot postures:
+
+| Domain | Bot posture | What you can do |
+|---|---|---|
+| `za.indeed.com/viewjob` | **Aggressive** — returns "Blocked - Indeed.com" at HTTP level for any programmatic navigation | Human must navigate manually |
+| `za.indeed.com/jobs` (search) | **Aggressive** — same block, triggered faster | Avoid entirely in automation |
+| `smartapply.indeed.com` | **Light** — Playwright form scraping and filling works fine | Full automation works |
+
+**The critical insight:** the viewjob page and search pages return "Blocked - Indeed.com"
+as an HTTP-level response (server-side decision). This is NOT Cloudflare — it happens
+before any JavaScript runs. `playwright-stealth`, CF clearance cookies, and all JS
+fingerprint patching are irrelevant. The block is based on IP reputation + request
+patterns detected at the CDN/edge layer.
+
+**SmartApply is fully automatable.** Once the user has clicked "Apply now" manually
+and SmartApply is open in a tab, the script can scrape questions, fill all fields,
+and submit without any human involvement.
+
+### IP-level blocking — how to trigger it and how to recover
+
+**What triggers it:**
+1. Navigating to `za.indeed.com/jobs?q=...` (search) via `page.goto()` — triggers immediately
+2. Navigating to `za.indeed.com/viewjob?jk=...` via `page.goto()` — triggers immediately
+3. Multiple automation attempts in quick succession escalate from session-level to IP-level
+
+**How it manifests:**
+```
+page.title() → "Blocked - Indeed.com"
+page.url    → https://za.indeed.com/viewjob?jk=...
+```
+Only the nav shell renders (one `<button aria-label="Primary navigation">` button).
+No job content, no Apply button.
+
+**Recovery:**
+- Session-level blocks: clear all site data for `indeed.com` in Chrome
+  (`chrome://settings/content/all` → search "indeed" → Clear all)
+- IP-level blocks: use a different IP (mobile hotspot, residential proxy) or wait
+  1–24h. Mullvad/datacenter VPN IPs get blocked faster and harder.
+- **Never run discovery (search page navigation) through the same Chrome session
+  that will be used for SmartApply.** Search navigation triggers the block and
+  poisons the session for subsequent viewjob navigation.
+
+**Fresh Chrome profile does NOT help if the IP is blocked.** The block is at the
+network edge, not per-session or per-cookie.
+
+### The correct apply flow — semi-automated
+
+The recommended approach given Indeed's restrictions:
+
+1. **Discovery** — use RSS feed (`za.indeed.com/rss`) or hardcoded job URLs.
+   Never navigate search pages (`/jobs?q=...`) through the Playwright browser.
+
+2. **User opens the viewjob URL manually** in Chrome (types in address bar or
+   clicks a link from the RSS reader). This is not automatable.
+
+3. **User clicks "Apply now"** — SmartApply opens in a **new popup tab**.
+
+4. **Script detects the SmartApply tab** — poll `context.pages` for a page on
+   `smartapply.indeed.com` that is not on `applybyapplyablejobid` (loading state).
+
+5. **Script fills and submits** — full automation from here.
+
+For the polling in step 4, use `context.pages` directly — do not rely on
+`context.expect_page()` if the popup opened before the listener was registered:
+```python
+for _ in range(60):
+    for p in page.context.pages:
+        if _SMARTAPPLY_HOST in p.url and "applybyapplyablejobid" not in p.url:
+            smartapply_page = p
+            break
+    else:
+        await asyncio.sleep(1)
+        continue
+    break
+```
+
+### SmartApply SPA routing — navigation pitfalls
+
+SmartApply is a React SPA. Standard Playwright navigation helpers do not work:
+
+| Pattern | Problem | Fix |
+|---|---|---|
+| `page.wait_for_load_state("domcontentloaded")` after clicking Next | Resolves immediately — React routing doesn't trigger a real load | Poll `page.url` until it changes |
+| `page.wait_for_navigation()` | Same — no real navigation fires | Poll URL |
+| CSS selector `#text-question-input-:ro:` | React generates IDs with colons which break CSS | Always use `input[name="q_..."]` |
+| `page.click("button:has-text('Continue')")` | Button found but click doesn't advance | Use JS fallback: `await button.evaluate("b => b.click()")` |
+
+**`_click_next` must poll for URL change:**
+```python
+url_before = page.url
+# ... click the button ...
+for _ in range(20):  # up to 10s
+    await asyncio.sleep(0.5)
+    if page.url != url_before:
+        return True
+return True  # caller checks URL in next iteration
+```
+
+### SmartApply form filling — field selector rules
+
+1. **Always use `input[name^="q_"]`** to find question inputs. Never use IDs.
+2. **Radio buttons:** click the `<label>` element, not the `<input>`. The input
+   is hidden; clicking it does nothing. Find the label by text then click it.
+3. **Select dropdowns:** use `page.select_option(f"select[name='{name}']", value)`.
+4. **Wait for React render** before scraping: `page.wait_for_selector('input[name^="q_"]', timeout=8000)`.
+5. **OTP field detection:** use exact name matches only (`input[name="otp"]`,
+   `input[name="verificationCode"]`). Never use `input[name*="code"]` — it matches
+   `postal_code` and other false positives.
+
+### Apply button popup handling
+
+Indeed's Apply button opens SmartApply in a **new tab**, not in-place. Two strategies:
+
+**Strategy A — `context.expect_page()`** (preferred when timing is known):
+```python
+async with context.expect_page(timeout=8000) as popup_info:
+    await page.click("button[aria-label='Apply now']")
+popup_page = await popup_info.value
+# Navigate main page to popup URL, close popup
+popup_url = popup_page.url
+await popup_page.close()
+await page.goto(popup_url, ...)
+```
+
+**Strategy B — poll existing tabs** (fallback when popup may already be open):
+```python
+for _ in range(30):
+    for p in context.pages:
+        if _SMARTAPPLY_HOST in p.url:
+            return p
+    await asyncio.sleep(1)
+```
+
+If `context.expect_page()` times out with no popup, it means:
+- The button wasn't found / wasn't clickable (check for "Applied" state)
+- The page is in a blocked state (check title for "Blocked - Indeed.com")
+- SmartApply opened but was captured by the browser's popup blocker
+
+### Cloudflare handling
+
+Indeed's viewjob pages use Cloudflare. CF fires `domcontentloaded` early while its
+JS challenge runs in the background. After `page.goto()` returns, check the title:
+
+```python
+cf_titles = {"just a moment", "checking your browser", "attention required"}
+for _ in range(20):
+    title = (await page.title()).lower()
+    if not any(t in title for t in cf_titles):
+        break
+    await asyncio.sleep(1)
+```
+
+**CF clearance is IP-bound.** A `cf_clearance` cookie issued on a Mullvad datacenter
+IP will not work on a home IP and vice versa. After changing IPs, the user must
+navigate to `za.indeed.com` in Chrome and pass any CF challenge before the script runs.
+
+**Datacenter IPs (Mullvad, Hetzner, etc.):** CF clearance lasts ~5–30 minutes.
+**Residential IPs:** CF clearance lasts hours to days.
+
+### Database gotchas
+
+**`upsert_job` lastrowid is unreliable:** For an `INSERT ... ON CONFLICT DO UPDATE`
+where the row already exists (UPDATE path), SQLite's `last_insert_rowid()` returns
+the previous INSERT's rowid (e.g., from a `status_history` insert), not the updated
+row's ID. Always SELECT after upsert:
+```python
+self._conn.commit()
+# Do NOT use cur.lastrowid — always SELECT
+row = self._conn.execute(
+    "SELECT id FROM jobs WHERE source = ? AND external_id = ?",
+    (source, external_id),
+).fetchone()
+return row["id"]
+```
+
+**Application state machine:** New applications start with `state = NULL`, treated
+as "pending" by `update_application_state()`. Do NOT call
+`update_application_state(app_id, "pending")` on a freshly created application —
+it raises `Invalid state transition: 'pending' → 'pending'`.
+
+**`resolve_form` returns a tuple:** `AnswerResolver.resolve_form()` returns
+`(filled_answers: list[FilledAnswer], blocked: list[FormQuestion])`, NOT a
+`FilledForm`. Build the `FilledForm` manually after resolving:
+```python
+filled_answers, blocked = resolver.resolve_form(spec, job_dict, app_id=app_id)
+filled = FilledForm(form_spec=spec, answers=filled_answers,
+                   resume_path=profile.resume_path or "", cover_letter=None)
+```
+
+### playwright-stealth
+
+Installed (`pip install playwright-stealth`) and wired into `BrowserManager.get_page()`
+via `_apply_stealth()`. Patches `navigator.webdriver`, timing APIs, and other JS
+fingerprint signals. Apply it to every page, not just new ones:
+
+```python
+from playwright_stealth import stealth_async
+await stealth_async(page)
+```
+
+**Limitation:** stealth only fixes JavaScript-level detection. It does NOT fix
+HTTP-level blocks ("Blocked - Indeed.com"). If the IP or session is hard-blocked,
+stealth is irrelevant.
+
+### What works vs. what doesn't
+
+| Action | Works? | Notes |
+|---|---|---|
+| `page.goto("za.indeed.com/viewjob?...")` | ❌ | "Blocked - Indeed.com" |
+| `page.goto("za.indeed.com/jobs?...")` | ❌ | Blocked, also poisons session |
+| `window.location.assign(url)` via evaluate | ❌ | Same block |
+| Human types URL in Chrome address bar | ✅ | Must be done manually |
+| SmartApply form scraping | ✅ | 10 questions reliably extracted |
+| SmartApply field filling | ✅ | Use `input[name="q_..."]` selectors |
+| SmartApply Next/Submit clicking | ✅ | Poll for URL change after click |
+| OTP interception via Gmail | ✅ | Exact name selectors only |
+| playwright-stealth | ✅ partial | Fixes JS fingerprinting, not HTTP blocks |
+
+---
+
 ## Working Pattern — Implementation Prompts
 
 Non-trivial implementation tasks (new phases, significant features) are handed off
@@ -1012,6 +1748,38 @@ Prompt files follow the naming convention `<phase_id>_<description>_prompt.md`:
 
 When a user says "let's do X next", discuss the design here then write the prompt
 to `~/Downloads/`. Do not start editing project files directly.
+
+---
+
+## Reading the Gmail Inbox
+
+`GmailClient` in `envoy/email/gmail_client.py` wraps the Gmail v1 REST API.
+Requires `gmail_client_id`, `gmail_client_secret`, `gmail_refresh_token` in
+`CredentialsStore` (not yet configured — Phase 5a setup pending).
+
+**Available methods:**
+- `search_messages(query, max_results)` — Gmail search syntax, returns full message dicts
+- `list_message_ids_since(history_id)` — history-based polling (used by monitor)
+- `get_message(message_id)` — fetch single message by ID
+
+**To search for Indeed OTP emails once credentials are set:**
+```python
+from envoy.credentials.store import CredentialsStore
+from envoy.email.gmail_client import GmailClient
+
+store = CredentialsStore()
+client = GmailClient(store.get('gmail_client_id'), store.get('gmail_client_secret'), store.get('gmail_refresh_token'))
+messages = client.search_messages('from:indeed.com', max_results=5)
+```
+
+**OTP interception for Indeed 2FA (Indeed adapter):**
+The Indeed account email should be set to the Gmail job inbox. Indeed sends OTP
+emails from `login@indeed.com` with the subject:
+`"Confirm your new email address on Indeed with code: XXXXXX."`
+The 6-digit code is in the subject line — no body parsing needed.
+
+Poll loop: `search_messages('from:login@indeed.com subject:code newer_than:2m', max_results=1)`
+every 5s with 60s timeout. Extract code: `re.search(r'\b(\d{6})\b', subject).group(1)`
 
 ---
 

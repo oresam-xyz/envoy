@@ -53,6 +53,10 @@ def classify_ats(apply_url: str) -> str:
     if host == "lever.co" or host.endswith(".lever.co"):
         return "lever"
 
+    # Indeed — direct job listings and smartapply
+    if "indeed.com" in host:
+        return "indeed"
+
     # Mock board (local testing) — check host:port
     if parsed.netloc.startswith("localhost:8889") or parsed.netloc.startswith("127.0.0.1:8889"):
         return "mock_board"

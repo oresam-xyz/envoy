@@ -192,6 +192,7 @@ export interface CandidateProfile {
   current_company?: string | null
   currently_employed?: boolean
   years_of_experience?: number | null
+  notice_period?: string | null
   linkedin_url?: string | null
   github_url?: string | null
   portfolio_url?: string | null

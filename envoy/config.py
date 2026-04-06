@@ -62,6 +62,7 @@ class DiscoverySourcesConfig(BaseModel):
     greenhouse: bool = True
     lever: bool = True
     jobspy: bool = True
+    indeed: bool = False
     mock_board: bool = False  # safe local testing — never enable in production
 
 
@@ -126,6 +127,18 @@ class LLMConfig(BaseModel):
     model: str = "qwen2.5"
 
 
+class BrowserConfig(BaseModel):
+    chrome_debug_port: int = 9222
+    chrome_user_data_dir: str = "~/.envoy/chrome-profile"
+    headless: bool = True
+
+
+class IndeedConfig(BaseModel):
+    captcha_model: str = "gemma3:4b"
+    otp_poll_interval_seconds: int = 5
+    otp_timeout_seconds: int = 60
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig = Field(default_factory=CandidateConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
@@ -135,6 +148,8 @@ class AppConfig(BaseModel):
     enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    browser: BrowserConfig = Field(default_factory=BrowserConfig)
+    indeed: IndeedConfig = Field(default_factory=IndeedConfig)
 
 
 def load_config_from_db(db) -> AppConfig:
@@ -184,6 +199,7 @@ def load_config_from_db(db) -> AppConfig:
                 "greenhouse":       get("discovery.sources.greenhouse", False),
                 "lever":            get("discovery.sources.lever", False),
                 "jobspy":           get("discovery.sources.jobspy", False),
+                "indeed":           get("discovery.sources.indeed", False),
                 "mock_board":       get("discovery.sources.mock_board", False),
             },
             "jobspy": {
@@ -217,6 +233,16 @@ def load_config_from_db(db) -> AppConfig:
         "llm": {
             "base_url": get("llm.base_url", "http://localhost:11434"),
             "model":    get("llm.model",    "qwen2.5"),
+        },
+        "browser": {
+            "chrome_debug_port":    get("browser.chrome_debug_port", 9222),
+            "chrome_user_data_dir": get("browser.chrome_user_data_dir", "~/.envoy/chrome-profile"),
+            "headless":             get("browser.headless", True),
+        },
+        "indeed": {
+            "captcha_model":             get("indeed.captcha_model", "gemma3:4b"),
+            "otp_poll_interval_seconds": get("indeed.otp_poll_interval_seconds", 5),
+            "otp_timeout_seconds":       get("indeed.otp_timeout_seconds", 60),
         },
     }
     return AppConfig.model_validate(raw)

@@ -3,6 +3,7 @@
 from envoy.discovery.adapters import (  # noqa: F401
     greenhouse,
     hn_who_is_hiring,
+    indeed,
     jobspy,
     lever,
     mock_board,
@@ -17,5 +18,6 @@ __all__ = [
     "greenhouse",
     "lever",
     "jobspy",
+    "indeed",
     "mock_board",
 ]

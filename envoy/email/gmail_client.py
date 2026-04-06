@@ -103,6 +103,17 @@ class GmailClient:
 
         return message_ids, new_history_id
 
+    def search_messages(self, query: str, max_results: int = 10) -> list[dict]:
+        """Search messages using Gmail search syntax (e.g. 'from:indeed.com subject:code').
+
+        Returns a list of full message dicts, most recent first.
+        """
+        result = self._service.users().messages().list(
+            userId="me", q=query, maxResults=max_results
+        ).execute()
+        messages = result.get("messages", [])
+        return [self.get_message(m["id"]) for m in messages]
+
     def get_message(self, message_id: str) -> dict:
         """Fetch a full message by ID (format='full')."""
         return (

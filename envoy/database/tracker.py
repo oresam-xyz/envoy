@@ -169,8 +169,9 @@ class DatabaseTracker:
              description, raw, now, score),
         )
         self._conn.commit()
-        if cur.lastrowid:
-            return cur.lastrowid
+        # Always SELECT — lastrowid is unreliable for upserts that hit the
+        # UPDATE path (SQLite returns the previous INSERT's rowid, not the
+        # updated row's id).
         row = self._conn.execute(
             "SELECT id FROM jobs WHERE source = ? AND external_id = ?",
             (source, external_id),
