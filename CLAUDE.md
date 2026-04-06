@@ -34,6 +34,7 @@ dependency in core infrastructure.
 | 4     | Application Flow (core)              | Complete    | —        |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
+| 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
@@ -965,6 +966,26 @@ Job description distribution across 20 real listings:
 **Safeguard:** truncate job descriptions at 10K tokens before any LLM call. This
 keeps every context under 14K, eliminates tail risk, and has no quality impact
 (signal density drops off sharply after the first ~5K tokens of any JD).
+See Phase 4a.2 for implementation.
+
+### JD Truncation Cap (Phase 4a.2)
+
+**What it does:** Truncates job description text to a maximum of 10,000 tokens
+before it is included in any LLM prompt.
+
+**How it works:** Single utility function `truncate_to_tokens(text, max_tokens=10000)`
+in `envoy/llm/client.py` (or a shared `envoy/llm/utils.py`). Uses tiktoken
+`cl100k_base` encoding — the same tokeniser used for the context audit. Called
+at the point where the job description is inserted into the prompt, not at
+storage time (full description preserved in DB).
+
+**Key dependencies:** `envoy/llm/answer.py` (answer generation prompt),
+`envoy/resume/tailor.py` (CV tailoring prompt), any future LLM calls that
+include a job description.
+
+**Caveat:** 10K token cap is conservative — p90 JD is 8,386 tokens and only one
+listing in the audit sample exceeded the cap. Re-evaluate if the job corpus
+shifts toward longer specs (e.g. firmware/embedded roles).
 
 ---
 
