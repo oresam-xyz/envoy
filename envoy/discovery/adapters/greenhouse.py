@@ -1,38 +1,195 @@
 """
-Greenhouse job board discovery adapter stub.
+Greenhouse job board discovery adapter — secondary source.
 
-TODO Phase 2.3: Implement fetch from the Greenhouse Job Board API
-(https://boards-api.greenhouse.io/v1/boards/{company}/jobs). Requires a list
-of known Greenhouse board tokens, populated dynamically by the discovery
-pipeline as companies are identified.
+Fetches job listings from the public Greenhouse Board API for each company whose
+board token has been discovered and stored in the DB by a primary adapter. No
+authentication required.
+
+API: https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true
+
+Board tokens accumulate automatically: when any primary adapter (remoteok, jobspy,
+indeed, etc.) surfaces a job whose apply_url is on boards.greenhouse.io, the
+discovery handler calls update_company_board_token() to store the slug. On the
+next discovery cycle, this adapter picks it up and fetches the full board.
+
+Enable via config:
+    discovery:
+      sources:
+        greenhouse: true
 """
 
 from __future__ import annotations
 
 import logging
+import time
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+import httpx
 
 from envoy.config import AppConfig
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
 
+if TYPE_CHECKING:
+    from envoy.database.tracker import DatabaseTracker
+
 logger = logging.getLogger("envoy.discovery.adapters.greenhouse")
+
+_BASE_URL = "https://boards-api.greenhouse.io/v1/boards"
+_TIMEOUT = 15.0
+_MAX_RETRIES = 3
+_RETRY_BACKOFF = [1.0, 2.0, 4.0]
 
 
 @register
 class GreenhouseAdapter(BaseDiscoveryAdapter):
-    name = "greenhouse"
+    """Secondary discovery adapter for Greenhouse job boards.
 
-    def __init__(self, config: AppConfig) -> None:
+    Queries the public Greenhouse Board API for each company slug stored in the
+    DB. Runs after primary adapters so newly discovered board tokens are available.
+    """
+
+    name = "greenhouse"
+    secondary = True
+
+    def __init__(self, config: AppConfig, db: "DatabaseTracker") -> None:
         self._config = config
+        self._db = db
 
     def requires_credentials(self) -> bool:
         return False
 
     def fetch(self) -> list[Job]:
-        # TODO Phase 2.3: Fetch listings from known Greenhouse board tokens.
-        # Board token list is populated dynamically at runtime — no seed data.
-        logger.debug(
-            "Greenhouse adapter fetch called (stub)",
-            extra={"phase": "discovery", "action": "stub_fetch"},
+        """Fetch listings from all Greenhouse boards stored in the DB."""
+        tokens = self._db.get_companies_with_board_token("greenhouse")
+        if not tokens:
+            logger.debug(
+                "No Greenhouse board tokens in DB — skipping",
+                extra={"phase": "discovery", "action": "fetch_skip"},
+            )
+            return []
+
+        jobs: list[Job] = []
+        for entry in tokens:
+            slug_jobs = self._fetch_slug(entry["board_token"], entry["name"])
+            jobs.extend(slug_jobs)
+            logger.info(
+                "Greenhouse slug=%r (%s) fetched %d jobs (total so far: %d)",
+                entry["board_token"],
+                entry["name"],
+                len(slug_jobs),
+                len(jobs),
+                extra={"phase": "discovery", "action": "slug_complete", "slug": entry["board_token"]},
+            )
+
+        logger.info(
+            "GreenhouseAdapter fetched %d jobs across %d boards",
+            len(jobs),
+            len(tokens),
+            extra={"phase": "discovery", "action": "fetch_complete"},
         )
-        return []
+        return jobs
+
+    # ------------------------------------------------------------------
+    # Internal
+    # ------------------------------------------------------------------
+
+    def _fetch_slug(self, slug: str, company_name: str) -> list[Job]:
+        """Fetch all jobs for a single Greenhouse board slug."""
+        url = f"{_BASE_URL}/{slug}/jobs?content=true"
+        response = None
+
+        for attempt, backoff in enumerate(_RETRY_BACKOFF, start=1):
+            try:
+                response = httpx.get(url, timeout=_TIMEOUT)
+                response.raise_for_status()
+                break
+            except httpx.HTTPStatusError as exc:
+                logger.warning(
+                    "Greenhouse slug=%r HTTP %d (attempt %d/%d)",
+                    slug,
+                    exc.response.status_code,
+                    attempt,
+                    _MAX_RETRIES,
+                    extra={"phase": "discovery", "action": "http_error", "slug": slug},
+                )
+                if attempt < _MAX_RETRIES:
+                    time.sleep(backoff)
+                else:
+                    return []
+            except httpx.RequestError as exc:
+                logger.warning(
+                    "Greenhouse slug=%r request error: %s (attempt %d/%d)",
+                    slug,
+                    exc,
+                    attempt,
+                    _MAX_RETRIES,
+                    extra={"phase": "discovery", "action": "request_error", "slug": slug},
+                )
+                if attempt < _MAX_RETRIES:
+                    time.sleep(backoff)
+                else:
+                    return []
+
+        if response is None:
+            return []
+
+        raw_jobs: list[dict] = response.json().get("jobs", [])
+        jobs: list[Job] = []
+        for raw in raw_jobs:
+            job = self._normalise(raw, slug, company_name)
+            if job is not None:
+                jobs.append(job)
+        return jobs
+
+    def _normalise(self, raw: dict, slug: str, company_name: str) -> Job | None:
+        """Map a Greenhouse API job dict to the Job schema."""
+        try:
+            job_id = raw["id"]
+            location_name = raw.get("location", {}).get("name")
+            return Job(
+                external_id=f"greenhouse_{slug}_{job_id}",
+                source="greenhouse",
+                title=raw["title"],
+                company_name=company_name,
+                company_domain=None,
+                location=location_name,
+                remote=_detect_remote(raw, location_name),
+                salary_min=None,
+                salary_max=None,
+                currency=None,
+                description=raw.get("content", ""),
+                apply_url=f"https://boards.greenhouse.io/{slug}/jobs/{job_id}",
+                url=raw.get("absolute_url"),
+                posted_at=_parse_datetime(raw.get("updated_at")),
+                raw=raw,
+            )
+        except Exception:
+            logger.exception(
+                "Failed to normalise Greenhouse job: slug=%r id=%r",
+                slug,
+                raw.get("id"),
+                extra={"phase": "discovery", "action": "normalise_error", "slug": slug},
+            )
+            return None
+
+
+def _detect_remote(raw: dict, location_name: str | None) -> bool:
+    """Return True if the listing signals a remote-friendly role."""
+    if location_name and "remote" in location_name.lower():
+        return True
+    for dept in raw.get("departments", []):
+        if "remote" in dept.get("name", "").lower():
+            return True
+    return False
+
+
+def _parse_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc)
+    except (ValueError, AttributeError):
+        return None

@@ -1,6 +1,9 @@
 """
 GET    /api/profile
 PUT    /api/profile
+GET    /api/profile/resume/structure
+POST   /api/profile/resume/extract
+POST   /api/profile/cv/preview
 GET    /api/portfolio
 POST   /api/portfolio
 PUT    /api/portfolio/reorder
@@ -127,6 +130,19 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
 
 
 # ------------------------------------------------------------------
+# GET /api/profile/resume/structure
+# ------------------------------------------------------------------
+
+@router.get("/resume/structure")
+def get_resume_structure(db: DatabaseTracker = Depends(get_db)):
+    """Return the stored structured resume JSON, or 404 if not yet extracted."""
+    data = db.load_resume_structured()
+    if data is None:
+        raise HTTPException(status_code=404, detail="No structured resume found. Run extraction first.")
+    return data
+
+
+# ------------------------------------------------------------------
 # POST /api/profile/resume/extract
 # ------------------------------------------------------------------
 
@@ -162,13 +178,77 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
     try:
         from envoy.llm.client import LLMClient
         from envoy.resume.extractor import extract_structure
-        with LLMClient() as llm:
+        cfg = db.get_settings()
+        base_url = cfg.get("llm.base_url", "http://localhost:11434")
+        model = cfg.get("llm.model", "qwen2.5:7b")
+        with LLMClient(base_url, model) as llm:
             structured = extract_structure(resume_text, llm)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"LLM parse failed: {exc}")
 
     db.save_resume_structured(structured)
     return {"ok": True, "preview": structured}
+
+
+# ------------------------------------------------------------------
+# POST /api/profile/cv/preview
+# ------------------------------------------------------------------
+
+@router.post("/cv/preview")
+def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+    """Tailor the CV against an ad-hoc JD and return the PDF.
+
+    Body: {"title": "...", "description": "..."}
+
+    Responses:
+        200: PDF bytes (application/pdf)
+        404: profile or structured resume not found
+        422: missing title or description
+        500: tailoring or render failed
+    """
+    from fastapi.responses import Response as FastAPIResponse
+
+    title = (body.get("title") or "").strip()
+    description = (body.get("description") or "").strip()
+    if not title or not description:
+        raise HTTPException(status_code=422, detail="title and description are required")
+
+    profile = load_profile(db)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="No candidate profile found")
+
+    structured = db.load_resume_structured()
+    if structured is None:
+        raise HTTPException(status_code=404, detail="No structured resume found. Run extraction first.")
+
+    job = {"title": title, "description": description}
+
+    try:
+        from envoy.llm.client import LLMClient
+        from envoy.resume.tailor import select_projects, tailor
+        from envoy.resume.renderer import render_pdf
+
+        cfg = db.get_settings()
+        base_url = cfg.get("llm.base_url", "http://localhost:11434")
+        model = cfg.get("llm.model", "qwen2.5:7b")
+        items = [dict(r) for r in db.get_portfolio_items()]
+        with LLMClient(base_url, model) as llm:
+            selected_projects = select_projects(items, job, llm)
+            tailored_cv = tailor(structured, job, None, selected_projects, llm)
+
+        if profile.email:
+            user, _, domain = profile.email.partition("@")
+            tailored_cv["email"] = f"{user}+preview@{domain}"
+
+        pdf_bytes = render_pdf(tailored_cv, photo_path=profile.photo_path)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Preview failed: {exc}") from exc
+
+    return FastAPIResponse(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'inline; filename="cv_preview.pdf"'},
+    )
 
 
 # ------------------------------------------------------------------

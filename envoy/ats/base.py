@@ -36,6 +36,14 @@ from abc import ABC, abstractmethod
 from envoy.ats.schemas import ApplicationResult, FilledForm, FormSpec
 
 
+class ATSBlockedError(Exception):
+    """Raised when an ATS adapter detects a bot-protection wall.
+
+    ApplicationRunner catches this and transitions the application to
+    ats_blocked, preserving the pre-block state for later retry.
+    """
+
+
 class ATSAdapter(ABC):
     """Base class for all ATS submission adapters."""
 

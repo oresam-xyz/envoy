@@ -38,7 +38,7 @@ discovery:
   company_cache_ttl_days: 7
   remotive_cache_hours: 6
   sources:
-    remoteok: false
+    remoteok: true
     remotive: false
     hn_who_is_hiring: false
     greenhouse: false
@@ -54,7 +54,6 @@ discovery:
   mock_board:
     base_url: "http://localhost:8889"
     board_token: "mock"
-
 enrichment:
   providers:
     layoffs_fyi: false   # disabled for mock board testing — fake companies don't exist

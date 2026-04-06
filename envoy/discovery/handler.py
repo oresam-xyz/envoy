@@ -27,7 +27,13 @@ from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.ats_classifier import classify_ats, extract_board_token
 from envoy.discovery.company import normalise_company_name, resolve_company
-from envoy.discovery.dedup import compute_dedup_hash, is_duplicate
+from envoy.discovery.dedup import (
+    compute_dedup_hash,
+    find_cross_source_duplicate,
+    is_duplicate,
+    normalise_title,
+    _source_rank,
+)
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.handler")
@@ -123,9 +129,44 @@ class DiscoveryHandler:
                 salary_currency=job.currency,
                 description=job.description,
                 raw_json=job.raw,
+                posted_at=job.posted_at.isoformat() if job.posted_at else None,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
             self._score_and_persist(job_id, job, company, candidate)
+
+            # Phase 10g: cross-source duplicate detection
+            if job.posted_at and company.id is not None:
+                dup = find_cross_source_duplicate(
+                    self._db, company.id, job.source, job.title, job.posted_at
+                )
+                if dup == -1:
+                    # New job is more canonical — mark matching inferior existing jobs
+                    posted_at_iso = job.posted_at.date().isoformat()
+                    new_norm = normalise_title(job.title)
+                    new_rank = _source_rank(job.source)
+                    for candidate_row in self._db.get_jobs_in_window(company.id, posted_at_iso):
+                        if (
+                            candidate_row["id"] != job_id
+                            and candidate_row["source"] != job.source
+                            and normalise_title(candidate_row["title"]) == new_norm
+                            and _source_rank(candidate_row["source"]) > new_rank
+                        ):
+                            self._db.mark_job_canonical_duplicate(candidate_row["id"], job_id)
+                            logger.debug(
+                                "Cross-source dedup: job_id=%d (canonical, %s) supersedes job_id=%d (%s)",
+                                job_id, job.source, candidate_row["id"], candidate_row["source"],
+                                extra={"phase": "discovery", "action": "cross_source_dedup"},
+                            )
+                elif dup is not None:
+                    # New job defers to an existing canonical job
+                    self._db.mark_job_canonical_duplicate(job_id, dup)
+                    result.duplicates += 1
+                    logger.debug(
+                        "Cross-source dedup: job_id=%d (%s) defers to job_id=%d",
+                        job_id, job.source, dup,
+                        extra={"phase": "discovery", "action": "cross_source_dedup"},
+                    )
+
             result.new += 1
 
         return result

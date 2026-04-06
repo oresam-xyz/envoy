@@ -18,9 +18,18 @@ envoy/
     orchestrator.py  ← coordinates adapters, aggregates results, isolates failures
     handler.py       ← filters, deduplicates, classifies ATS type, resolves company, scores
     ats_classifier.py← classifies apply URL → ats_type + extracts board token
+    dedup.py         ← compute_dedup_hash, is_duplicate, find_cross_source_duplicate
     base.py          ← BaseDiscoveryAdapter, @register, get_enabled_adapters
     run.py           ← run_discovery(config, db) — CLI entry point
-    adapters/        ← mock_board (default), jobspy (disabled), rest stubs
+    adapters/
+      mock_board.py  ← local test board (default during dev, port 8889)
+      jobspy.py      ← Indeed SA via JobSpy (disabled by default)
+      remoteok.py    ← RemoteOK public JSON API
+      remotive.py    ← Remotive API (6-hour cache)
+      greenhouse.py  ← Greenhouse Board API (secondary — DB-driven board tokens)
+      lever.py       ← Lever Posting API (secondary — DB-driven board tokens)
+      indeed.py      ← Indeed via Chrome CDP + SmartApply (semi-automated)
+      hn_who_is_hiring.py ← stub
   enrichment/
     runner.py        ← EnrichmentRunner — orchestrates providers per company
     providers/       ← Layoffs.fyi (Airtable), Glassdoor (HTTP), Levels.fyi (internal API)
@@ -30,13 +39,23 @@ envoy/
     run.py           ← rescore_all(config, db) — CLI entry point
   candidate/
     profile.py       ← CandidateProfile model, load_profile(), save_profile()
+  resume/
+    extractor.py     ← LLM-powered structured data extraction from PDF résumé
+    renderer.py      ← Jinja2 + WeasyPrint PDF renderer
+    tailor.py        ← tailors rendered résumé to a specific job description
+    cover_letter.py  ← LLM cover letter generator
+  browser/
+    manager.py       ← BrowserManager — CDP connection to persistent Chrome profile
+  captcha/
+    solver.py        ← CaptchaSolver — Cloudflare Turnstile (2captcha) + reCAPTCHA (vision LLM)
   ats/
-    base.py          ← ATSAdapter (abstract: detect, get_form, submit)
+    base.py          ← ATSAdapter (abstract: detect, get_form, submit) + ATSBlockedError
     schemas.py       ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
     resolver.py      ← AnswerResolver — 4-level priority chain (profile → learned → LLM → blocked)
     mock_board.py    ← MockBoardATSAdapter (localhost:8889, safe testing)
     greenhouse.py    ← GreenhouseAdapter (Greenhouse Board API)
-    lever.py         ← LeverAdapter
+    lever.py         ← LeverAdapter (scrape + multipart POST)
+    indeed.py        ← IndeedAdapter (SmartApply via Playwright CDP)
   application/
     runner.py        ← ApplicationRunner — drives pending → submitted state machine
   llm/
@@ -49,9 +68,10 @@ envoy/
     notifier.py      ← DiscordNotifier — best-effort Discord webhook for notable emails
   utils/
     ip_rotator.py    ← IPRotator — shell-command-based VPN/proxy rotation
+    currency.py      ← exchange rate fetching + salary floor conversion
   database/
     tracker.py       ← DatabaseTracker (SQLite wrapper)
-    migration.py     ← incremental migrations: base → phase4 → settings → phase4e → phase5a
+    migration.py     ← incremental migrations (base → phase4 → settings → phase4e → phase5a → phase10g)
   credentials/
     store.py         ← CredentialsStore (encrypted get/set/delete)
   config.py          ← AppConfig, load_config()
@@ -90,9 +110,24 @@ DiscoveryHandler               ← per-job pipeline:
   6. score       JobScorer.score() → update_job_score() + update_company_match_score()
 ```
 
-### JobSpy Adapter
+### Implemented adapters
 
-The only implemented adapter. Scrapes **Indeed** for South African listings.
+| Adapter | Type | Source |
+|---------|------|--------|
+| `jobspy` | Primary | Indeed SA via python-jobspy |
+| `remoteok` | Primary | RemoteOK public JSON API |
+| `remotive` | Primary | Remotive API (6-hour local cache) |
+| `greenhouse` | Secondary | Greenhouse Board API (board tokens discovered from primary results) |
+| `lever` | Secondary | Lever Posting API (board tokens discovered from primary results) |
+| `indeed` | Primary | Indeed SmartApply via Chrome CDP (semi-automated) |
+| `mock_board` | Primary | Local test board — safe dev testing |
+| `hn_who_is_hiring` | Primary | stub |
+
+Secondary adapters run after primaries. They read board tokens stored on company records by primary adapters (e.g. when a RemoteOK listing links to `jobs.lever.co/acme/...`, the Lever secondary adapter will subsequently fetch the full Acme board). No seed list needed — boards accumulate organically.
+
+### JobSpy adapter
+
+Scrapes **Indeed** for South African listings.
 
 ```
 for each search_term:
@@ -124,6 +159,7 @@ Apply URLs are classified at discovery time so the right adapter is selected at 
 | `*.lever.co/*` | `lever` |
 | `*.workday.com/*` | `workday` |
 | `*.myworkdayjobs.com/*` | `workday` |
+| `smartapply.indeed.com/*` | `indeed` |
 | `mailto:*` | `email` |
 | anything else | `unknown` |
 
@@ -527,7 +563,6 @@ candidate:
   roles: ["Software Engineer", "Backend Engineer"]
   locations: ["Cape Town", "Remote"]
   remote_ok: true
-  salary_floor: 0
 
 limits:
   max_applications_per_day: 20
@@ -536,12 +571,13 @@ limits:
 discovery:
   sources:
     mock_board: true     # safe local testing (start tools/mock_board first)
-    jobspy: false        # enable for real job boards
-    remoteok: false      # stub
-    remotive: false      # stub
+    jobspy: false        # Indeed SA via python-jobspy
+    remoteok: true       # RemoteOK public API
+    remotive: false      # Remotive API
     hn_who_is_hiring: false  # stub
-    greenhouse: false    # stub
-    lever: false         # stub
+    greenhouse: false    # secondary — enable once board tokens accumulate
+    lever: false         # secondary — enable once board tokens accumulate
+    indeed: false        # Chrome CDP + SmartApply (requires Chrome logged in)
   mock_board:
     base_url: "http://localhost:8889"
     board_token: "mock"

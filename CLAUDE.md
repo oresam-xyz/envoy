@@ -33,7 +33,7 @@ dependency in core infrastructure.
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
-| 4a.1  | LLM Context Audit + Server Provision | Pending     | Normal   |
+| 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
@@ -73,7 +73,7 @@ dependency in core infrastructure.
 | 10d   | Rejection Pattern Analysis           | Pending     | Low      |
 | 10e   | Company Blacklist / Whitelist        | Pending     | Low      |
 | 10f   | Application Pacing + Rate Limiting   | Pending     | Medium   |
-| 10g   | Cross-Source Duplicate Role Detection | Pending    | Low      |
+| 10g   | Cross-Source Duplicate Role Detection | Complete   | —        |
 | 10h   | Offer Comparison Dashboard           | Pending     | Low      |
 | 10i   | Stale Listing Detection              | Pending     | Low      |
 | 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
@@ -102,22 +102,23 @@ envoy/
     handler.py           ← DiscoveryHandler — filter, dedup, resolve, store, score
     ats_classifier.py    ← classify apply URL → ats_type + extract board token
     schemas.py           ← Job, Company Pydantic models
-    dedup.py             ← compute_dedup_hash, is_duplicate
+    dedup.py             ← compute_dedup_hash, is_duplicate, find_cross_source_duplicate, normalise_title
     company.py           ← resolve_company
     run.py               ← run_discovery(config, db) — CLI entry point
     adapters/
       jobspy.py          ← JobSpy (Indeed SA) — disabled by default during dev
       mock_board.py      ← MockBoardAdapter — local test board (enabled by default)
-      remoteok.py        ← stub — Phase 2.3e
-      remotive.py        ← stub — Phase 2.3e
-      hn_who_is_hiring.py← stub — Phase 2.3e
-      greenhouse.py      ← stub — Phase 2.3e
-      lever.py           ← stub — Phase 2.3e
+      remoteok.py        ← RemoteOK public JSON API
+      remotive.py        ← Remotive API (6-hour local cache)
+      greenhouse.py      ← Greenhouse Board API — secondary (DB-driven board tokens)
+      lever.py           ← Lever Posting API — secondary (DB-driven board tokens)
+      indeed.py          ← Indeed SmartApply via Chrome CDP (semi-automated)
+      hn_who_is_hiring.py← stub — TODO Phase 2.3e
   enrichment/
     base.py              ← BaseEnrichmentProvider, EnrichmentResult
     runner.py            ← EnrichmentRunner
     providers/
-      layoffs.py         ← Layoffs.fyi via Airtable API
+      airtable.py        ← Layoffs.fyi via Airtable API
       glassdoor.py       ← HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
       levels.py          ← Levels.fyi internal API
   scoring/
@@ -125,29 +126,45 @@ envoy/
     schemas.py           ← SignalResult, ScoringResult
     run.py               ← rescore_all(config, db) — CLI entry point
   ats/
-    base.py              ← ATSAdapter (abstract: detect, get_form, submit)
+    base.py              ← ATSAdapter (abstract: detect, get_form, submit) + ATSBlockedError
     schemas.py           ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
     resolver.py          ← AnswerResolver — 4-level priority chain
     mock_board.py        ← MockBoardATSAdapter (localhost:8889)
-    greenhouse.py        ← GreenhouseAdapter — Phase 3
-    lever.py             ← LeverAdapter — Phase 3
+    greenhouse.py        ← GreenhouseAdapter
+    lever.py             ← LeverAdapter (scrape + multipart POST)
+    indeed.py            ← IndeedAdapter (SmartApply via Playwright CDP)
   application/
     runner.py            ← ApplicationRunner — pending → submitted state machine
   candidate/
     profile.py           ← CandidateProfile model, load_profile(), save_profile()
+  resume/
+    extractor.py         ← LLM structured extraction from PDF résumé
+    renderer.py          ← Jinja2 + WeasyPrint PDF renderer
+    tailor.py            ← tailors résumé to a specific job description
+    cover_letter.py      ← LLM cover letter generator
+  browser/
+    manager.py           ← BrowserManager — CDP connection to persistent Chrome profile
+  captcha/
+    solver.py            ← CaptchaSolver — Turnstile (2captcha) + reCAPTCHA (vision LLM)
   llm/
     client.py            ← LLMClient — Ollama /api/generate wrapper
     answer.py            ← generate_answer(), normalize_answer(), is_same_question()
   email/
-    monitor.py           ← stub — Phase 5
+    monitor.py           ← EmailMonitor — History API polling, linking, classification, state advance
+    classifier.py        ← EmailClassifier — keyword heuristics + LLM fallback
+    gmail_client.py      ← GmailClient — Gmail v1 REST API wrapper
+    notifier.py          ← DiscordNotifier — best-effort Discord webhook
+  utils/
+    ip_rotator.py        ← IPRotator — shell-command-based VPN/proxy rotation
+    currency.py          ← exchange rate fetching + salary floor conversion
   credentials/
     store.py             ← CredentialsStore (get/set/delete, encrypted)
   database/
     tracker.py           ← DatabaseTracker (SQLite wrapper)
-    migration.py         ← apply_migration(), apply_phase4_migration(), apply_settings_migration()
+    migration.py         ← apply_migration() — incremental column/table additions
   config.py              ← AppConfig, load_config()
   logging_setup.py       ← structured JSON logging
-  orchestrator.py        ← top-level orchestrator stub — Phase 6
+  orchestrator.py        ← top-level orchestrator
 ────────────────────────────────────────────────────────────────────
 dashboard/
   api/
@@ -894,44 +911,60 @@ injection constraints in the Constraints section.
 
 ---
 
-## LLM Infrastructure (Undecided — pending context audit)
+## LLM Infrastructure — Decided: AX52 + Qwen 2.5 32B
 
 Speed is not a priority. The agent runs in batches. Key requirements are:
 - Large context window (company profile + job description + candidate profile + portfolio)
 - Strong categorization / structured output (rejection classification, scoring)
 
-### Candidate servers (Hetzner)
+### Decision
 
-| Server | RAM | Price/mo | Max model | Context |
-|--------|-----|----------|-----------|---------|
-| AX52   | 64GB | €49 | Qwen 2.5 32B Q4_K_M (~22GB) | 32K |
-| AX102  | 128GB | €89 | Qwen 2.5 72B Q4_K_M (~40GB) | 128K |
+**Server:** Hetzner AX52 (64GB RAM, €49/mo)
+**Model:** Qwen 2.5 32B Q4_K_M (~22GB RAM, 32K context window)
+**LLM server:** Ollama (REST API on :11434, easy model swaps)
 
-LLM server: **Ollama** (REST API on :11434, easy model swaps)
-Model family: **Qwen 2.5** (best-in-class for structured output and categorization)
+Qwen 2.5 is best-in-class for structured output and categorisation — the primary
+use cases here. Gemma 3 27B was considered; it fits more comfortably in RAM (~17GB)
+and has a 128K context window, but Qwen 2.5 32B consistently outperforms it on
+instruction following and structured JSON tasks, and the extra context window is
+not needed (see audit below).
 
-### Blocker before committing
+`gemma3:4b` remains in use for the CAPTCHA vision solver — it is fast and cheap
+for that specific visual task and does not compete with the main model for RAM.
 
-**Must calculate actual average context size before choosing a server.**
-Estimated context per application call:
+### Context audit (Phase 4a.1 — measured 2026-04-06)
 
-| Component | Estimated tokens |
-|-----------|-----------------|
-| System prompt | ~1K |
-| Candidate profile + resume | ~2K |
-| Portfolio summaries | ~3K |
-| Company enrichment data | ~2K |
-| Job description (full) | ~2K |
-| Screening questions | ~1K |
-| **Total estimate** | **~11K** |
+Measured against real CV (Samuel_ORegan_CV_2026.pdf) and 20 real job descriptions
+from the Remotive feed. Tokeniser: `cl100k_base` via tiktoken.
 
-These are rough estimates. Before committing to AX52 (32K context limit):
-1. Build out Phase 4a (candidate profile + portfolio) and measure actual token counts
-2. Run 20–30 real job descriptions through a tokenizer and measure
-3. If p95 context size stays under 25K → AX52 is safe
-4. If p95 context size exceeds 25K → AX102 required
+| Component | Tokens |
+|---|---|
+| System prompt | 92 |
+| Candidate profile JSON | 321 |
+| CV text (PDF extract) | 658 |
+| Portfolio (3 projects) | 300 |
+| Company enrichment (full: Glassdoor + Levels + Layoffs) | 342 |
+| **Fixed subtotal** | **1,713** |
+| Screening questions — typical (7 questions) | 239 |
+| Screening questions — heavy (15 questions) | 526 |
 
-The upgrade path is straightforward — Ollama + same model, just a larger server.
+Job description distribution across 20 real listings:
+
+| Percentile | JD tokens | Total context (fixed + JD + heavy screening) |
+|---|---|---|
+| p50 | 2,606 | ~4,600 |
+| p75 | 6,020 | ~8,300 |
+| p90 | 8,386 | ~10,600 |
+| p95 | 24,075* | ~26,300 |
+
+*p95 is a single outlier (70K-char firmware spec). All other listings are under 8,400 tokens.
+
+**AX52's 32K context limit is sufficient.** p95 total context is 26,314 tokens —
+6,454 tokens (19%) of headroom remaining.
+
+**Safeguard:** truncate job descriptions at 10K tokens before any LLM call. This
+keeps every context under 14K, eliminates tail risk, and has no quality impact
+(signal density drops off sharply after the first ~5K tokens of any JD).
 
 ---
 

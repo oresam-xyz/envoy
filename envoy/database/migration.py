@@ -156,6 +156,21 @@ def apply_migration(db_path: Path) -> None:
         if "salary_currency" not in existing_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN salary_currency TEXT")
 
+        # Phase 10g: cross-source duplicate detection
+        if "posted_at" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN posted_at TEXT")
+
+        if "canonical_job_id" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE jobs ADD COLUMN canonical_job_id INTEGER REFERENCES jobs(id)"
+            )
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_company_posted "
+            "ON jobs(company_id, posted_at) "
+            "WHERE posted_at IS NOT NULL AND company_id IS NOT NULL"
+        )
+
         # 6. exchange_rates cache table
         conn.execute("""
             CREATE TABLE IF NOT EXISTS exchange_rates (

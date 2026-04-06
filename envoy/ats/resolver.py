@@ -106,6 +106,12 @@ _L1_MAPPINGS: list[tuple[str, str, object]] = [
     ("disability",      "disability_status", None),
     ("current company", "current_company",  None),
     ("current employer","current_company",  None),
+    ("job title",       "current_title",    None),
+    ("current title",   "current_title",    None),
+    ("school",          "school",           None),
+    ("university",      "school",           None),
+    ("college",         "school",           None),
+    ("degree",          "degree",           None),
     # Language fluency — "Do you speak X?" / "Are you fluent in X?"
     ("speak",           "languages",        _transform_language_check),
     ("fluent in",       "languages",        _transform_language_check),
@@ -284,20 +290,53 @@ class AnswerResolver:
                                              "legally authorized", "legally authorised")):
             return self._resolve_work_auth(question)
 
-        # Special case: current company — respect unemployed status
-        # When currently_employed is False, return authoritative empty/skip rather than
-        # falling through to learned_answers (which may hold a stale company name).
-        if any(kw in label_lower for kw in ("current company", "current employer")):
+        # Special case: resume fields — differentiate by field_type.
+        # Both "resume" (input_file) and "resume_text" (textarea) share the label
+        # "Resume/CV", so we handle them here before the general L1 loop.
+        if "resume" in label_lower and question.name in ("resume", "resume_text"):
+            if question.field_type == "input_file":
+                path = self._candidate.resume_path
+                if path:
+                    return Resolution(answer=path, confidence=1.0, source="profile")
+                if question.required:
+                    return Resolution(answer=None, confidence=0.0, source="blocked")
+                return Resolution(answer=None, confidence=0.0, source="skipped")
+            elif question.field_type == "textarea":
+                text = self._candidate.resume_text
+                if text:
+                    return Resolution(answer=text, confidence=1.0, source="profile")
+                return Resolution(answer=None, confidence=0.0, source="skipped")
+
+        # Special case: cover letter — always skipped at L1; text comes from LLM / FilledForm
+        if "cover letter" in label_lower:
+            return Resolution(answer=None, confidence=0.0, source="skipped")
+
+        # Special case: current company / employer — respect unemployed status.
+        # "previous employer" catches labels like "current or previous employer".
+        if any(kw in label_lower for kw in ("current company", "current employer", "previous employer")):
             if not self._candidate.currently_employed:
                 if question.required:
                     return Resolution(answer="N/A", confidence=1.0, source="profile")
                 return Resolution(answer=None, confidence=0.0, source="skipped")
             # Employed — fall through to general mapping
 
+        # Special case: remote work intent ("do you plan to work remotely?")
+        if "work remotely" in label_lower or "plan to work remote" in label_lower:
+            val = _bool_to_yes_no(self._candidate.remote_ok)
+            return Resolution(answer=val, confidence=1.0, source="profile")
+
         # Special case: sponsorship
         if "sponsor" in label_lower:
             val = _bool_to_yes_no(self._candidate.requires_sponsorship)
             return Resolution(answer=val, confidence=1.0, source="profile")
+
+        # Special case: full name (single-field name — used by Lever and similar ATS)
+        if "full name" in label_lower:
+            first = self._candidate.first_name or ""
+            last = self._candidate.last_name or ""
+            full = f"{first} {last}".strip()
+            if full:
+                return Resolution(answer=full, confidence=1.0, source="profile")
 
         # Special case: email — tag with +app{id} for inbox linking (Phase 5a)
         if "email" in label_lower and self._candidate.email:

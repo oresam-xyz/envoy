@@ -65,9 +65,12 @@ class CandidateProfile(BaseModel):
 
     # Professional
     current_company: str | None = None
+    current_title: str | None = None      # current or most recent job title
     currently_employed: bool = True       # False = unemployed; prevents learned_answers from overriding
     years_of_experience: int | None = None
     notice_period: str | None = None      # e.g. "2-4 weeks", "1 month", "Available Immediately"
+    school: str | None = None             # most recent school / university attended
+    degree: str | None = None             # most recent degree obtained, e.g. "Bachelor of Arts"
     linkedin_url: str | None = None
     github_url: str | None = None
     portfolio_url: str | None = None
@@ -98,6 +101,48 @@ def _resolve_resume_path(resume_path: str) -> Path | None:
     return None
 
 
+def _extract_page_text(page) -> str:
+    """Extract text from a pdfplumber page, preserving column order for two-column layouts.
+
+    For pages that have content in two distinct horizontal bands (e.g. a Projects | Education
+    split at the bottom), extract each column top-to-bottom separately so words from adjacent
+    columns don't interleave. For single-column pages the result is identical to extract_text().
+    """
+    words = page.extract_words(x_tolerance=3, y_tolerance=3, keep_blank_chars=False)
+    if not words:
+        return page.extract_text() or ""
+
+    page_width = page.width
+    # Detect whether the page has a clear two-column split by checking if words cluster
+    # on both sides of the midpoint with a gap in between.
+    mid = page_width / 2
+    left_words  = [w for w in words if w["x1"] <= mid + 10]
+    right_words = [w for w in words if w["x0"] >= mid - 10]
+
+    # Only use column splitting if there are meaningful words on both sides and the
+    # right column starts well past the midpoint (genuine two-column layout).
+    right_starts = [w["x0"] for w in right_words]
+    if right_words and min(right_starts) > page_width * 0.45:
+        # Sort each column top-to-bottom, left-to-right within a line
+        def col_text(col_words):
+            lines: dict[int, list] = {}
+            for w in col_words:
+                # Group by rounded y0 (5pt tolerance)
+                key = round(w["top"] / 5) * 5
+                lines.setdefault(key, []).append(w)
+            result = []
+            for key in sorted(lines):
+                line_words = sorted(lines[key], key=lambda w: w["x0"])
+                result.append(" ".join(w["text"] for w in line_words))
+            return "\n".join(result)
+
+        left_text  = col_text(left_words)
+        right_text = col_text(right_words)
+        return left_text + "\n\n" + right_text
+
+    return page.extract_text() or ""
+
+
 def extract_resume_text(resume_path: str | None) -> str | None:
     """Extract plain text from a PDF resume. Returns None on any failure."""
     if not resume_path:
@@ -109,7 +154,7 @@ def extract_resume_text(resume_path: str | None) -> str | None:
     try:
         import pdfplumber
         with pdfplumber.open(resolved) as pdf:
-            return "\n".join(page.extract_text() or "" for page in pdf.pages).strip() or None
+            return "\n".join(_extract_page_text(page) for page in pdf.pages).strip() or None
     except Exception:
         logger.debug("Failed to extract resume text from %s", resolved, exc_info=True)
         return None

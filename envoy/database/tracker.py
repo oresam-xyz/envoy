@@ -139,6 +139,7 @@ class DatabaseTracker:
         description: str | None = None,
         raw_json: dict | None = None,
         score: float | None = None,
+        posted_at: str | None = None,
     ) -> int:
         """Insert or update a job listing. Returns the job id."""
         now = _now()
@@ -148,8 +149,8 @@ class DatabaseTracker:
             INSERT INTO jobs
                 (source, external_id, title, company, location, url, apply_url,
                  ats_type, salary_min, salary_max, salary_currency,
-                 description, raw_json, discovered_at, score)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 description, raw_json, discovered_at, score, posted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, external_id) DO UPDATE SET
                 title           = excluded.title,
                 company         = excluded.company,
@@ -162,11 +163,12 @@ class DatabaseTracker:
                 salary_currency = excluded.salary_currency,
                 description     = excluded.description,
                 raw_json        = excluded.raw_json,
-                score           = excluded.score
+                score           = excluded.score,
+                posted_at       = excluded.posted_at
             """,
             (source, external_id, title, company, location, url, apply_url,
              ats_type, salary_min, salary_max, salary_currency,
-             description, raw, now, score),
+             description, raw, now, score, posted_at),
         )
         self._conn.commit()
         # Always SELECT — lastrowid is unreliable for upserts that hit the
@@ -180,6 +182,35 @@ class DatabaseTracker:
 
     def get_job(self, job_id: int) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+    def get_jobs_in_window(
+        self, company_id: int, posted_at_iso: str, window_days: int = 7
+    ) -> list[sqlite3.Row]:
+        """Return canonical jobs for company_id with posted_at within ±window_days.
+
+        Only returns rows that are themselves canonical (canonical_job_id IS NULL)
+        so we never chain deferred-to jobs.
+        """
+        return self._conn.execute(
+            """
+            SELECT id, source, title, posted_at, canonical_job_id
+            FROM jobs
+            WHERE company_id = ?
+              AND posted_at BETWEEN date(?, ?) AND date(?, ?)
+              AND canonical_job_id IS NULL
+            """,
+            (company_id,
+             posted_at_iso, f"-{window_days} days",
+             posted_at_iso, f"+{window_days} days"),
+        ).fetchall()
+
+    def mark_job_canonical_duplicate(self, job_id: int, canonical_job_id: int) -> None:
+        """Mark job_id as a non-canonical duplicate of canonical_job_id."""
+        self._conn.execute(
+            "UPDATE jobs SET canonical_job_id = ? WHERE id = ?",
+            (canonical_job_id, job_id),
+        )
+        self._conn.commit()
 
     # ------------------------------------------------------------------
     # Exchange rates
@@ -830,6 +861,7 @@ class DatabaseTracker:
             FROM jobs j
             WHERE j.score >= ?
               AND j.status != 'disqualified'
+              AND j.canonical_job_id IS NULL
               AND NOT EXISTS (
                   SELECT 1 FROM applications a WHERE a.job_id = j.id
               )
@@ -1045,3 +1077,24 @@ class DatabaseTracker:
             (json.dumps(raw), company_id),
         )
         self._conn.commit()
+
+    def get_companies_with_board_token(self, ats_type: str) -> list[dict]:
+        """Return [{name, board_token}] for all companies with a stored board token.
+
+        Board tokens are written by update_company_board_token() when any adapter
+        surfaces a job whose apply_url is classified as Greenhouse or Lever.
+        """
+        key = f"{ats_type}_slug"
+        rows = self._conn.execute(
+            "SELECT name, raw_json FROM companies WHERE raw_json IS NOT NULL"
+        ).fetchall()
+        result: list[dict] = []
+        for row in rows:
+            try:
+                raw = json.loads(row["raw_json"])
+                token = raw.get(key)
+                if token:
+                    result.append({"name": row["name"], "board_token": token})
+            except (ValueError, TypeError):
+                pass
+        return result

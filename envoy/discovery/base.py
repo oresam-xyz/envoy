@@ -36,6 +36,7 @@ class BaseDiscoveryAdapter(ABC):
 
     name: str = ""  # subclasses must override
     skip_enrichment: bool = False  # set True for synthetic/test adapters (e.g. mock_board)
+    secondary: bool = False  # True = runs after primaries; reads board tokens from DB
 
     @abstractmethod
     def requires_credentials(self) -> bool:
@@ -64,20 +65,30 @@ def register(cls: type[BaseDiscoveryAdapter]) -> type[BaseDiscoveryAdapter]:
     return cls
 
 
-def get_enabled_adapters(config: AppConfig, browser=None) -> list[BaseDiscoveryAdapter]:
-    """Return instantiated adapters for all sources enabled in config.
+def get_enabled_adapters(
+    config: AppConfig,
+    browser=None,
+    db=None,
+) -> tuple[list[BaseDiscoveryAdapter], list[BaseDiscoveryAdapter]]:
+    """Return (primary_adapters, secondary_adapters) for all sources enabled in config.
+
+    Primary adapters fetch from external platforms and write board tokens to the DB.
+    Secondary adapters read board tokens from the DB and fetch those boards directly.
+    The orchestrator must run primaries before secondaries.
 
     Sources enabled in config but not present in the registry are logged as
     warnings and skipped — never raise.
 
     Args:
-        browser: Optional BrowserManager, passed to adapters that accept it
-                 (e.g. IndeedDiscoveryAdapter).
+        browser: Optional BrowserManager, injected into adapters that accept it.
+        db:      Optional DatabaseTracker, injected into secondary adapters that need it.
     """
     import inspect
     sources = config.discovery.sources
     enabled_names = [name for name, flag in sources.model_dump().items() if flag]
-    adapters: list[BaseDiscoveryAdapter] = []
+    primaries: list[BaseDiscoveryAdapter] = []
+    secondaries: list[BaseDiscoveryAdapter] = []
+
     for name in enabled_names:
         if name not in _REGISTRY:
             logger.warning(
@@ -88,8 +99,24 @@ def get_enabled_adapters(config: AppConfig, browser=None) -> list[BaseDiscoveryA
             continue
         adapter_cls = _REGISTRY[name]
         sig = inspect.signature(adapter_cls.__init__)
+        kwargs: dict = {}
         if "browser" in sig.parameters and browser is not None:
-            adapters.append(adapter_cls(config, browser=browser))  # type: ignore[call-arg]
+            kwargs["browser"] = browser
+        if "db" in sig.parameters:
+            if db is not None:
+                kwargs["db"] = db
+            else:
+                # Secondary adapter requires DB — skip if not provided
+                logger.debug(
+                    "Skipping secondary adapter %r — no DatabaseTracker provided",
+                    name,
+                    extra={"phase": "discovery", "action": "skip_secondary"},
+                )
+                continue
+        instance = adapter_cls(config, **kwargs)  # type: ignore[call-arg]
+        if adapter_cls.secondary:
+            secondaries.append(instance)
         else:
-            adapters.append(adapter_cls(config))  # type: ignore[call-arg]
-    return adapters
+            primaries.append(instance)
+
+    return primaries, secondaries

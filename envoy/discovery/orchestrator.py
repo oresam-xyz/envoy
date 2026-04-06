@@ -21,7 +21,7 @@ import envoy.discovery.adapters  # noqa: F401 — triggers all @register decorat
 
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
-from envoy.discovery.base import get_enabled_adapters
+from envoy.discovery.base import BaseDiscoveryAdapter, get_enabled_adapters
 from envoy.discovery.handler import DiscoveryHandler
 
 logger = logging.getLogger("envoy.discovery.orchestrator")
@@ -53,42 +53,31 @@ class DiscoveryOrchestrator:
         self._browser = browser
 
     def run(self) -> DiscoverySummary:
-        """Run discovery and return an aggregated summary."""
+        """Run discovery and return an aggregated summary.
+
+        Two-pass execution:
+          Pass 1 — primary adapters fetch from external platforms and write
+                   board tokens (Greenhouse/Lever slugs) to the DB.
+          Pass 2 — secondary adapters read those board tokens and fetch the
+                   full boards for companies discovered in pass 1.
+        """
         summary = DiscoverySummary()
-        adapters = get_enabled_adapters(self._config, browser=self._browser)
+        primaries, secondaries = get_enabled_adapters(
+            self._config, browser=self._browser, db=self._db
+        )
 
         logger.info(
-            "Starting discovery with %d adapter(s)",
-            len(adapters),
+            "Starting discovery: %d primary, %d secondary adapter(s)",
+            len(primaries),
+            len(secondaries),
             extra={"phase": "discovery", "action": "start"},
         )
 
-        for adapter in adapters:
-            try:
-                jobs = adapter.fetch()
-            except Exception as exc:
-                logger.error(
-                    "Adapter %r raised an exception during fetch — skipping: %s",
-                    adapter.name,
-                    exc,
-                    extra={"phase": "discovery", "action": "adapter_error"},
-                )
-                summary.adapter_errors[adapter.name] = str(exc)
-                continue
+        for adapter in primaries:
+            self._run_adapter(adapter, summary)
 
-            summary.discovered += len(jobs)
-            logger.debug(
-                "Adapter %r returned %d job(s)",
-                adapter.name,
-                len(jobs),
-                extra={"phase": "discovery", "action": "adapter_fetch"},
-            )
-
-            result = self._handler.process(jobs, source=adapter.name, skip_enrichment=adapter.skip_enrichment)
-            summary.new += result.new
-            summary.duplicates += result.duplicates
-            summary.companies_created += result.companies_created
-            summary.companies_updated += result.companies_updated
+        for adapter in secondaries:
+            self._run_adapter(adapter, summary)
 
         logger.info(
             "Discovery complete: %d discovered, %d new, %d duplicates, "
@@ -111,3 +100,33 @@ class DiscoveryOrchestrator:
             },
         )
         return summary
+
+    def _run_adapter(self, adapter: "BaseDiscoveryAdapter", summary: DiscoverySummary) -> None:
+        """Fetch from one adapter and merge results into summary."""
+        try:
+            jobs = adapter.fetch()
+        except Exception as exc:
+            logger.error(
+                "Adapter %r raised an exception during fetch — skipping: %s",
+                adapter.name,
+                exc,
+                extra={"phase": "discovery", "action": "adapter_error"},
+            )
+            summary.adapter_errors[adapter.name] = str(exc)
+            return
+
+        summary.discovered += len(jobs)
+        logger.debug(
+            "Adapter %r returned %d job(s)",
+            adapter.name,
+            len(jobs),
+            extra={"phase": "discovery", "action": "adapter_fetch"},
+        )
+
+        result = self._handler.process(
+            jobs, source=adapter.name, skip_enrichment=adapter.skip_enrichment
+        )
+        summary.new += result.new
+        summary.duplicates += result.duplicates
+        summary.companies_created += result.companies_created
+        summary.companies_updated += result.companies_updated

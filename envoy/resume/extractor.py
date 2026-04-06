@@ -67,6 +67,15 @@ Rules:
   "end" must be ONLY the end month/year (e.g. "July 2025"), or null if the role is
   explicitly stated as current/ongoing (e.g. "present", "current", "–"). Never put the
   full date range into the "start" field.
+- education must contain ONLY formal qualifications where the institution is a real school,
+  university, college, or accredited certification body (e.g. AWS, Google, Microsoft, Coursera,
+  CompTIA). The institution field must be the name of that school or accredited body — NEVER a
+  company name, project name, game title, or personal/side project.
+- Do NOT include portfolio projects, side projects, open-source work, or self-taught skills
+  as education entries, even if the resume mentions them alongside a technology name.
+- If the institution is not a recognisable educational institution or accredited body, omit
+  the entry entirely.
+- If an entry has no degree/qualification name, omit it from education entirely.
 - Return ONLY the JSON object.
 
 Resume text:
@@ -74,4 +83,22 @@ Resume text:
 {resume_text}
 ---"""
 
-    return llm.complete_structured(prompt, _SCHEMA)
+    result = llm.complete_structured(prompt, _SCHEMA)
+
+    # Post-process: if degree is null but institution looks like a qualification
+    # (common LLM mix-up when degree and institution appear on adjacent lines),
+    # promote institution → degree and leave institution blank.
+    _QUAL_KEYWORDS = (
+        "certificate", "diploma", "degree", "bachelor", "master", "honours",
+        "phd", "doctorate", "matric", "bsc", "ba ", "bcom", "beng",
+    )
+    education = result.get("education") or []
+    for entry in education:
+        if not entry.get("degree") and entry.get("institution"):
+            inst_lower = entry["institution"].lower()
+            if any(k in inst_lower for k in _QUAL_KEYWORDS):
+                entry["degree"] = entry["institution"]
+                entry["institution"] = None
+
+    result["education"] = education
+    return result

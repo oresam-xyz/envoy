@@ -25,7 +25,9 @@ from typing import TYPE_CHECKING
 import httpx
 
 from envoy.application.runner import ApplicationRunner
+from envoy.ats.greenhouse import GreenhouseAdapter
 from envoy.ats.indeed import IndeedATSAdapter
+from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
 from envoy.browser.manager import BrowserManager
 from envoy.candidate.profile import load_profile
@@ -38,8 +40,6 @@ from envoy.discovery.run import run_discovery
 from envoy.llm.client import LLMClient
 from envoy.logging_setup import setup_logging
 from envoy.scoring.run import rescore_all
-
-# TODO Phase 3: add GreenhouseAdapter, LeverAdapter
 
 if TYPE_CHECKING:
     pass
@@ -83,9 +83,10 @@ class Orchestrator:
         # ATS adapters — explicit list, not auto-discovered
         self._adapters = [
             MockBoardATSAdapter(),
+            GreenhouseAdapter(),
+            LeverATSAdapter(),
             IndeedATSAdapter(self._browser, _captcha, _gmail, self._llm),
         ]
-        # TODO Phase 3: add GreenhouseAdapter(config), LeverAdapter(config)
 
         # Email monitor — optional; skipped if credentials/profile unavailable
         self._monitor = self._init_email_monitor()

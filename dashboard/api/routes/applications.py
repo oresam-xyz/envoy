@@ -498,7 +498,7 @@ def suggest_answer(
     try:
         cfg = db.get_settings()
         base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5")
+        model = cfg.get("llm.model", "qwen2.5:7b")
         with LLMClient(base_url, model) as llm:
             suggestion = generate_answer(question, dict(job_row), profile, llm)
     except Exception as exc:
@@ -529,7 +529,7 @@ def _normalize(raw: str, field_type: str, db: DatabaseTracker | None = None) -> 
         )
         cfg = db.get_settings() if db else {}
         base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5")
+        model = cfg.get("llm.model", "qwen2.5:7b")
         with LLMClient(base_url, model) as llm:
             return normalize_answer(raw, fq, llm)
     except Exception:

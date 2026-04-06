@@ -9,7 +9,7 @@ const API = 'http://localhost:8000'
 // ------------------------------------------------------------------
 // Tab state
 // ------------------------------------------------------------------
-const activeTab = ref<'about' | 'portfolio'>('about')
+const activeTab = ref<'about' | 'portfolio' | 'resume'>('about')
 
 // ------------------------------------------------------------------
 // Toast
@@ -47,6 +47,7 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   github_url: '',
   portfolio_url: '',
   resume_path: '',
+  photo_path: '',
   gender_identity: '',
   ethnicity: [],
   veteran_status: '',
@@ -157,8 +158,84 @@ function browseResume() {
 function onResumeSelected(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
-  // Electron exposes file.path; in browser fall back to file.name
   profileForm.resume_path = (file as any).path ?? file.name
+}
+function browsePhoto() {
+  const input = document.getElementById('photo-file-input') as HTMLInputElement
+  input?.click()
+}
+function onPhotoSelected(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  profileForm.photo_path = (file as any).path ?? file.name
+}
+
+const extracting = ref(false)
+async function extractResume() {
+  extracting.value = true
+  try {
+    const res = await fetch(`${API}/api/profile/resume/extract`, { method: 'POST' })
+    if (res.ok) {
+      const data = await res.json()
+      const edu = (data.preview?.education ?? []).length
+      const exp = (data.preview?.experience ?? []).length
+      showToast(`Resume extracted — ${exp} experience entries, ${edu} education entries`, 'success')
+      await loadResumeStructure()
+    } else {
+      let err: any = {}
+      try { err = await res.json() } catch { /* ignore */ }
+      showToast(`Extraction failed: ${err.detail ?? `HTTP ${res.status}`}`, 'error', 6000)
+    }
+  } finally {
+    extracting.value = false
+  }
+}
+
+
+// ------------------------------------------------------------------
+// Resume structure tab
+// ------------------------------------------------------------------
+
+interface ResumeEntry {
+  company: string
+  role: string
+  start: string
+  end: string | null
+  context: string | null
+  bullets: string[]
+}
+
+interface EducationEntry {
+  degree: string
+  institution: string
+  year: string | null
+}
+
+interface ResumeStructure {
+  name: string
+  title: string
+  email: string
+  phone: string | null
+  location: string | null
+  portfolio_url: string | null
+  summary: string
+  experience: ResumeEntry[]
+  education: EducationEntry[]
+}
+
+const resumeStructure = ref<ResumeStructure | null>(null)
+const resumeLoadError = ref<string | null>(null)
+
+async function loadResumeStructure() {
+  resumeLoadError.value = null
+  const res = await fetch(`${API}/api/profile/resume/structure`)
+  if (res.ok) {
+    resumeStructure.value = await res.json()
+  } else if (res.status === 404) {
+    resumeStructure.value = null
+  } else {
+    resumeLoadError.value = `Failed to load (HTTP ${res.status})`
+  }
 }
 
 // ------------------------------------------------------------------
@@ -317,6 +394,7 @@ function formatDateRange(item: PortfolioItem): string {
 onMounted(async () => {
   await loadProfile()
   await loadPortfolio()
+  await loadResumeStructure()
 })
 </script>
 
@@ -332,9 +410,9 @@ onMounted(async () => {
       <!-- Tabs -->
       <div class="flex gap-1 mb-8 border-b border-gray-800">
         <button
-          v-for="tab in [{ id: 'about', label: 'About' }, { id: 'portfolio', label: 'Portfolio' }]"
+          v-for="tab in [{ id: 'about', label: 'About' }, { id: 'portfolio', label: 'Portfolio' }, { id: 'resume', label: 'Extracted Resume' }]"
           :key="tab.id"
-          @click="activeTab = tab.id as 'about' | 'portfolio'"
+          @click="activeTab = tab.id as 'about' | 'portfolio' | 'resume'"
           class="px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px"
           :class="activeTab === tab.id
             ? 'border-indigo-500 text-white'
@@ -540,8 +618,23 @@ onMounted(async () => {
               <div class="flex gap-2">
                 <input v-model="profileForm.resume_path" class="input flex-1" placeholder="/home/user/resume.pdf" />
                 <button @click="browseResume" class="btn-secondary text-sm">Browse</button>
+                <button
+                  @click="extractResume"
+                  :disabled="!profileForm.resume_path || extracting"
+                  class="btn-secondary text-sm whitespace-nowrap"
+                  title="Extract structured data (experience, education) from the PDF via LLM"
+                >{{ extracting ? 'Extracting…' : 'Extract' }}</button>
               </div>
               <input id="resume-file-input" type="file" accept=".pdf" class="hidden" @change="onResumeSelected" />
+              <p class="text-xs text-gray-600 mt-1">After setting the path, click Extract to parse experience &amp; education for the tailored CV.</p>
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Photo Path <span class="text-gray-600">(headshot — embedded in tailored CV)</span></label>
+              <div class="flex gap-2">
+                <input v-model="profileForm.photo_path" class="input flex-1" placeholder="/home/user/.envoy/photo.jpg" />
+                <button @click="browsePhoto" class="btn-secondary text-sm">Browse</button>
+              </div>
+              <input id="photo-file-input" type="file" accept="image/*" class="hidden" @change="onPhotoSelected" />
             </div>
           </div>
         </section>
@@ -802,6 +895,86 @@ onMounted(async () => {
         </div><!-- end add-item panel -->
         </template><!-- end editingItem guard -->
       </div><!-- end portfolio tab -->
+
+      <!-- ============================================================ -->
+      <!-- EXTRACTED RESUME TAB -->
+      <!-- ============================================================ -->
+      <div v-if="activeTab === 'resume'" class="space-y-8">
+
+        <!-- Empty state -->
+        <div v-if="!resumeStructure && !resumeLoadError" class="py-12 text-center">
+          <p class="text-gray-500 text-sm mb-3">No extracted resume data yet.</p>
+          <p class="text-gray-600 text-xs">Set your Resume Path in the About tab and click <strong class="text-gray-400">Extract</strong>.</p>
+        </div>
+
+        <div v-if="resumeLoadError" class="py-8 text-center text-red-400 text-sm">{{ resumeLoadError }}</div>
+
+        <template v-if="resumeStructure">
+
+          <!-- Header: name, title, contact -->
+          <section>
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Header</h2>
+            <div class="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
+              <div><span class="text-gray-500 text-xs">Name</span><p class="text-gray-100 mt-0.5">{{ resumeStructure.name }}</p></div>
+              <div><span class="text-gray-500 text-xs">Title</span><p class="text-gray-100 mt-0.5">{{ resumeStructure.title }}</p></div>
+              <div><span class="text-gray-500 text-xs">Email</span><p class="text-gray-300 mt-0.5">{{ resumeStructure.email }}</p></div>
+              <div><span class="text-gray-500 text-xs">Phone</span><p class="text-gray-300 mt-0.5">{{ resumeStructure.phone ?? '—' }}</p></div>
+              <div><span class="text-gray-500 text-xs">Location</span><p class="text-gray-300 mt-0.5">{{ resumeStructure.location ?? '—' }}</p></div>
+              <div><span class="text-gray-500 text-xs">Portfolio URL</span><p class="text-gray-300 mt-0.5 break-all">{{ resumeStructure.portfolio_url ?? '—' }}</p></div>
+            </div>
+          </section>
+
+          <!-- Summary -->
+          <section>
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-3">Summary</h2>
+            <p class="text-sm text-gray-300 leading-relaxed">{{ resumeStructure.summary }}</p>
+          </section>
+
+          <!-- Experience -->
+          <section v-if="resumeStructure.experience?.length">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">
+              Experience <span class="text-gray-700 font-normal normal-case tracking-normal">({{ resumeStructure.experience.length }})</span>
+            </h2>
+            <div class="space-y-5">
+              <div v-for="(entry, i) in resumeStructure.experience" :key="i" class="bg-gray-900 border border-gray-800 rounded-lg p-4">
+                <div class="flex items-baseline justify-between gap-4 mb-1">
+                  <span class="font-semibold text-white text-sm">{{ entry.company }} · {{ entry.role }}</span>
+                  <span class="text-xs text-gray-500 whitespace-nowrap shrink-0">
+                    {{ entry.start }}{{ entry.end ? ` – ${entry.end}` : ' – Present' }}
+                  </span>
+                </div>
+                <p v-if="entry.context" class="text-xs text-gray-500 italic mb-2">{{ entry.context }}</p>
+                <ul class="space-y-1">
+                  <li v-for="(bullet, j) in entry.bullets" :key="j" class="text-xs text-gray-400 flex gap-2">
+                    <span class="text-gray-600 shrink-0">•</span>
+                    <span>{{ bullet }}</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </section>
+
+          <!-- Education -->
+          <section v-if="resumeStructure.education?.length">
+            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">
+              Education <span class="text-gray-700 font-normal normal-case tracking-normal">({{ resumeStructure.education.length }})</span>
+            </h2>
+            <div class="space-y-3">
+              <div v-for="(edu, i) in resumeStructure.education" :key="i" class="bg-gray-900 border border-gray-800 rounded-lg p-4">
+                <p class="font-semibold text-white text-sm">{{ edu.degree }}</p>
+                <p class="text-sm text-gray-400">{{ edu.institution }}</p>
+                <p v-if="edu.year" class="text-xs text-gray-600 mt-0.5">{{ edu.year }}</p>
+              </div>
+            </div>
+          </section>
+
+          <div v-if="!resumeStructure.experience?.length && !resumeStructure.education?.length" class="text-sm text-gray-600">
+            No experience or education entries were extracted.
+          </div>
+
+        </template>
+      </div><!-- end resume tab -->
+
     </div><!-- end max-w-3xl -->
   </div><!-- end root -->
 </template>
