@@ -149,6 +149,7 @@ class DatabaseTracker:
         title: str | None = None,
         company: str | None = None,
         location: str | None = None,
+        remote: bool = False,
         url: str | None = None,
         apply_url: str | None = None,
         ats_type: str | None = None,
@@ -166,14 +167,15 @@ class DatabaseTracker:
         cur = self._conn.execute(
             """
             INSERT INTO jobs
-                (source, external_id, title, company, location, url, apply_url,
+                (source, external_id, title, company, location, remote, url, apply_url,
                  ats_type, salary_min, salary_max, salary_currency,
                  description, raw_json, discovered_at, score, posted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, external_id) DO UPDATE SET
                 title           = excluded.title,
                 company         = excluded.company,
                 location        = excluded.location,
+                remote          = excluded.remote,
                 url             = excluded.url,
                 apply_url       = excluded.apply_url,
                 ats_type        = excluded.ats_type,
@@ -185,7 +187,7 @@ class DatabaseTracker:
                 score           = excluded.score,
                 posted_at       = excluded.posted_at
             """,
-            (source, external_id, title, company, location, url, apply_url,
+            (source, external_id, title, company, location, int(remote), url, apply_url,
              ats_type, salary_min, salary_max, salary_currency,
              description, raw, now, score, posted_at),
         )

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -219,11 +220,15 @@ def rescore_all(config: AppConfig, db: DatabaseTracker, limit: int | None = None
     if profile.locations:
         c_hash = candidate_locations_hash(profile.locations)
         _UNKNOWN_LOCS = {"undisclosed", "n/a", "na", "unknown", "tbc", "tbd", "various"}
+        _SALARY_LOC_RE = re.compile(
+            r"r\s*[\d,.]|per\s+(?:hour|month|annum|day)\b", re.IGNORECASE
+        )
         unmatched = {
             row["location"]
             for row in rows
             if row["location"]
             and row["location"].lower().strip() not in _UNKNOWN_LOCS
+            and not _SALARY_LOC_RE.search(row["location"])
             and not any(loc.lower() in row["location"].lower() for loc in profile.locations)
         }
         if unmatched:

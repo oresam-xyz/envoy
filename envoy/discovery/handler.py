@@ -120,6 +120,7 @@ class DiscoveryHandler:
                 title=job.title,
                 company=job.company_name,
                 location=job.location,
+                remote=job.remote,
                 url=job.url,
                 apply_url=job.apply_url,
                 ats_type=ats_type,

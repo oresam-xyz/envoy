@@ -451,3 +451,48 @@ def apply_llm_score_cache_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+    apply_remote_migration(db_path)
+
+
+def apply_remote_migration(db_path: Path) -> None:
+    """Add remote column to jobs table and clear stale location cache entries.
+
+    Idempotent: safe to call on any existing database.
+
+    - Adds jobs.remote (INTEGER, default 0) — stores the remote flag from the Job schema
+      so rescore_all() no longer loses it.
+    - Backfills remote=1 for all existing remoteok rows (all RemoteOK jobs are remote).
+    - Clears known-bad location_compat_cache entries that were computed before the LLM
+      prompt was fixed (e.g. "South Africa" incorrectly cached as not compatible).
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+        if "remote" not in existing:
+            conn.execute(
+                "ALTER TABLE jobs ADD COLUMN remote INTEGER NOT NULL DEFAULT 0"
+            )
+            conn.execute("UPDATE jobs SET remote = 1 WHERE source = 'remoteok'")
+
+        # Clear cache entries that are known to be wrong due to the old LLM prompt
+        # ("commuting distance" missed country-level containment) or due to salary
+        # data being treated as location strings.
+        _stale = (
+            "South Africa",
+            "South Africa, za",
+            "Remoto",
+            "R70,000 - R90,000 per month",
+            "R100 per month",
+            "R100 - R800 per month",
+            "R00 per month",
+        )
+        conn.execute(
+            f"DELETE FROM location_compat_cache "
+            f"WHERE job_location IN ({','.join('?' * len(_stale))})",
+            _stale,
+        )
+
+        conn.commit()
+    finally:
+        conn.close()

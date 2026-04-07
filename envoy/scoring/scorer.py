@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import date, datetime, timezone
 
 from typing import TYPE_CHECKING
@@ -27,6 +28,13 @@ if TYPE_CHECKING:
     from envoy.utils.currency import CurrencyConverter
 
 logger = logging.getLogger("envoy.scoring.scorer")
+
+# Matches salary/rate data that sometimes ends up in the location field
+# (e.g. "R350.00 - R400.00 per hour", "R100 per month", "R70,000 - R90,000 per month")
+_SALARY_LOC_RE = re.compile(
+    r"r\s*[\d,.]|per\s+(?:hour|month|annum|day)\b",
+    re.IGNORECASE,
+)
 
 _DOMAIN_KEYWORDS: dict[str, list[str]] = {
     "swe":  ["engineer", "developer", "programmer", "architect", "devops", "sre",
@@ -208,7 +216,9 @@ class JobScorer:
             loc_lower = job.location.lower().strip()
             # Unknown/placeholder locations: don't disqualify — we'll apply and find out
             _UNKNOWN_LOCATIONS = {"undisclosed", "n/a", "na", "unknown", "tbc", "tbd", "various"}
-            if loc_lower not in _UNKNOWN_LOCATIONS:
+            if _SALARY_LOC_RE.search(loc_lower):
+                pass  # salary/rate data in location field — treat as unknown
+            elif loc_lower not in _UNKNOWN_LOCATIONS:
                 # Bidirectional substring match: "South Africa" matches "Cape Town" because
                 # Cape Town is in South Africa, and "Cape Town, South Africa" matches "Cape Town".
                 if not any(

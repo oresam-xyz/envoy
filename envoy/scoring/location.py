@@ -15,8 +15,14 @@ def candidate_locations_hash(locations: list[str]) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-# Non-geographic terms that should not be sent to the LLM as candidate locations
-_NON_GEOGRAPHIC = {"remote", "remote-only", "anywhere", "worldwide", "global"}
+# Non-geographic terms that should not be sent to the LLM as candidate locations.
+# Includes non-English synonyms for "remote" that appear in job location fields.
+_NON_GEOGRAPHIC = {
+    "remote", "remote-only", "anywhere", "worldwide", "global",
+    "remoto",       # Portuguese / Spanish
+    "à distance",   # French
+    "hybrid",       # not a specific city
+}
 
 
 def resolve_location_compat(
@@ -50,8 +56,10 @@ def resolve_location_compat(
             prompt=(
                 f"The candidate lives in / is willing to commute from: {json.dumps(geo_locs)}\n\n"
                 f"These are the locations listed on job postings: {json.dumps(job_locations)}\n\n"
-                "Which of the JOB POSTING locations are suburbs, districts, or areas within "
-                "reasonable commuting distance of any of the candidate locations? "
+                "Which of the JOB POSTING locations are either (a) a specific suburb, district, "
+                "or area within reasonable commuting distance of any candidate location, OR "
+                "(b) a broader city, region, or country that geographically contains or "
+                "encompasses one of the candidate locations? "
                 "Use your knowledge of geography. Only return items from the job posting list."
             ),
             schema={
