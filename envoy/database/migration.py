@@ -404,3 +404,50 @@ def apply_phase5a_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+    apply_location_cache_migration(db_path)
+
+
+def apply_location_cache_migration(db_path: Path) -> None:
+    """Add location_compat_cache table for LLM-backed location matching.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS location_compat_cache (
+                job_location    TEXT NOT NULL,
+                candidate_hash  TEXT NOT NULL,
+                compatible      INTEGER NOT NULL,
+                cached_at       TEXT NOT NULL,
+                PRIMARY KEY (job_location, candidate_hash)
+            );
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+    apply_llm_score_cache_migration(db_path)
+
+
+def apply_llm_score_cache_migration(db_path: Path) -> None:
+    """Add llm_score_cache table for LLM fit adjustment caching.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS llm_score_cache (
+                job_id          INTEGER NOT NULL,
+                candidate_hash  TEXT NOT NULL,
+                adjustment      REAL NOT NULL,
+                reasoning       TEXT,
+                cached_at       TEXT NOT NULL,
+                PRIMARY KEY (job_id, candidate_hash)
+            );
+        """)
+        conn.commit()
+    finally:
+        conn.close()

@@ -37,6 +37,7 @@ VALID_CATEGORIES = frozenset(
         "offer",
         "follow_up_needed",
         "unknown",
+        "job_alert",  # set by EmailMonitor alert adapter path, never by the classifier
     }
 )
 

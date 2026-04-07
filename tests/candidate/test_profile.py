@@ -103,3 +103,20 @@ def test_optional_fields_preserved(migrated_db):
     assert loaded.gender_identity == "Woman"
     assert loaded.ethnicity == ["Black or African American"]
     assert loaded.veteran_status == "I am not a veteran"
+
+
+# ---------------------------------------------------------------------------
+# skills field
+# ---------------------------------------------------------------------------
+
+
+def test_skills_default_empty():
+    p = CandidateProfile(first_name="A", last_name="B", email="a@b.com")
+    assert p.skills == []
+
+
+def test_skills_round_trip(migrated_db):
+    profile = _make_profile(skills=["Python", "BPMN"])
+    save_profile(migrated_db, profile)
+    loaded = load_profile(migrated_db)
+    assert loaded.skills == ["Python", "BPMN"]

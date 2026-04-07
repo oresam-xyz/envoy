@@ -23,6 +23,8 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   roles: string[]
   work_authorizations: string[]
   locations: string[]
+  skills: string[]
+  languages: string[]
   ethnicity: string[]
 }>({
   first_name: '',
@@ -37,12 +39,15 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   roles: [],
   remote_ok: true,
   locations: [],
+  skills: [],
   salary_floor: undefined,
   salary_currency: '',
   current_company: '',
+  current_title: '',
   currently_employed: true,
   years_of_experience: undefined,
   notice_period: '',
+  languages: [],
   linkedin_url: '',
   github_url: '',
   portfolio_url: '',
@@ -65,6 +70,8 @@ function removeTag(list: string[], index: number) {
 const workAuthInput = ref('')
 const rolesInput = ref('')
 const prefLocInput = ref('')
+const skillsInput = ref('')
+const languagesInput = ref('')
 const ethnicityInput = ref('')
 
 function addWorkAuthTag() {
@@ -82,6 +89,16 @@ function addPrefLocTag() {
   if (val && !profileForm.locations.includes(val)) profileForm.locations.push(val)
   prefLocInput.value = ''
 }
+function addSkillsTag() {
+  const val = skillsInput.value.trim()
+  if (val && !(profileForm.skills as string[]).includes(val)) (profileForm.skills as string[]).push(val)
+  skillsInput.value = ''
+}
+function addLanguagesTag() {
+  const val = languagesInput.value.trim()
+  if (val && !(profileForm.languages as string[]).includes(val)) (profileForm.languages as string[]).push(val)
+  languagesInput.value = ''
+}
 function addEthnicityTag() {
   const val = ethnicityInput.value.trim()
   const list = profileForm.ethnicity as string[]
@@ -89,15 +106,85 @@ function addEthnicityTag() {
   ethnicityInput.value = ''
 }
 
+// ------------------------------------------------------------------
+// Onboarding modal — shown when profile is blank
+// ------------------------------------------------------------------
+
+const showOnboardingModal = ref(false)
+const onboardingPath = ref('')
+const onboardingExtracting = ref(false)
+const onboardingError = ref('')
+
+function onOnboardingFileSelected(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  onboardingPath.value = (file as any).path ?? file.name
+  onboardingError.value = ''
+}
+
+function browseOnboardingResume() {
+  const input = document.getElementById('onboarding-file-input') as HTMLInputElement
+  input?.click()
+}
+
+async function onboardingExtract() {
+  if (!onboardingPath.value) return
+  onboardingError.value = ''
+  // Save the path to the profile first so the extract endpoint can find it
+  const saveRes = await fetch(`${API}/api/profile`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      first_name: '', last_name: '', email: '',
+      resume_path: onboardingPath.value,
+    }),
+  })
+  if (!saveRes.ok) {
+    onboardingError.value = 'Could not save resume path — check the path is correct.'
+    return
+  }
+  profileForm.resume_path = onboardingPath.value
+
+  onboardingExtracting.value = true
+  try {
+    const res = await fetch(`${API}/api/profile/resume/extract`, { method: 'POST' })
+    if (res.ok) {
+      const data = await res.json()
+      const updated = data.profile_fields_updated ?? []
+      showOnboardingModal.value = false
+      await loadProfile()
+      await loadResumeStructure()
+      showToast(
+        updated.length
+          ? `Profile seeded from CV — ${updated.length} fields populated`
+          : 'CV extracted — fill in the remaining fields below',
+        'success',
+        5000,
+      )
+    } else {
+      let err: any = {}
+      try { err = await res.json() } catch { /* ignore */ }
+      onboardingError.value = err.detail ?? `Extraction failed (HTTP ${res.status})`
+    }
+  } finally {
+    onboardingExtracting.value = false
+  }
+}
+
 async function loadProfile() {
   const res = await fetch(`${API}/api/profile`)
   const data = await res.json()
-  if (data.exists === false) return
+  if (data.exists === false) {
+    showOnboardingModal.value = true
+    return
+  }
   Object.assign(profileForm, {
     ...data,
     roles: data.roles ?? [],
     work_authorizations: data.work_authorizations ?? [],
     locations: data.locations ?? [],
+    skills: data.skills ?? [],
+    languages: data.languages ?? [],
     ethnicity: data.ethnicity ?? [],
   })
   unemployed.value = data.currently_employed === false ? true : !data.current_company
@@ -127,9 +214,14 @@ async function saveProfile() {
   if (res.ok) {
     const saved = await res.json()
     const imported = saved._gitlab_imported
-    if (imported) {
+    const skillsAdded: string[] = saved._gitlab_skills_added ?? []
+    if (imported || skillsAdded.length) {
       await loadPortfolio()
-      showToast(`Profile saved · Imported ${imported} GitLab project${imported !== 1 ? 's' : ''} into Portfolio`, 'success')
+      const parts: string[] = []
+      if (imported) parts.push(`Imported ${imported} GitLab project${imported !== 1 ? 's' : ''}`)
+      if (skillsAdded.length) parts.push(`${skillsAdded.length} skill${skillsAdded.length !== 1 ? 's' : ''} added (${skillsAdded.slice(0, 4).join(', ')}${skillsAdded.length > 4 ? '…' : ''})`)
+      if (skillsAdded.length) Object.assign(profileForm, { skills: saved.skills ?? profileForm.skills })
+      showToast(`Profile saved · ${parts.join(' · ')}`, 'success', 6000)
     } else {
       showToast('Profile saved', 'success')
     }
@@ -544,6 +636,28 @@ onMounted(async () => {
               @keydown.enter.prevent="addPrefLocTag"
             />
           </div>
+
+
+          <div>
+            <label class="block text-xs text-gray-400 mb-1">Skills</label>
+            <p class="text-xs text-gray-500 mb-2">Used by LLM fit scoring and CV tailoring. Be specific — e.g. Python, Kubernetes, BPMN.</p>
+            <div class="flex flex-wrap gap-1 mb-2">
+              <span
+                v-for="(tag, i) in (profileForm.skills as string[])"
+                :key="i"
+                class="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-900 text-emerald-200 text-xs rounded"
+              >
+                {{ tag }}
+                <button @click="removeTag(profileForm.skills as string[], i)" class="hover:text-white">&times;</button>
+              </span>
+            </div>
+            <input
+              v-model="skillsInput"
+              class="input w-full"
+              placeholder="Python… press Enter to add"
+              @keydown.enter.prevent="addSkillsTag"
+            />
+          </div>
         </section>
 
         <!-- Compensation -->
@@ -582,7 +696,15 @@ onMounted(async () => {
                 placeholder="Acme Corp"
               />
             </div>
-            <div :class="unemployed ? 'col-span-2' : ''">
+            <div v-if="!unemployed">
+              <label class="block text-xs text-gray-400 mb-1">Current Title</label>
+              <input
+                v-model="profileForm.current_title"
+                class="input w-full"
+                placeholder="Senior Software Engineer"
+              />
+            </div>
+            <div :class="unemployed ? 'col-span-2' : 'col-span-2'">
               <label class="block text-xs text-gray-400 mb-1">Years of Experience</label>
               <input v-model.number="profileForm.years_of_experience" type="number" min="0" class="input w-full" placeholder="5" />
             </div>
@@ -599,6 +721,26 @@ onMounted(async () => {
               <option value="3 months">3 months</option>
               <option value="6 months">6 months</option>
             </select>
+          </div>
+          <div class="mb-4">
+            <label class="block text-xs text-gray-400 mb-1">Languages</label>
+            <p class="text-xs text-gray-500 mb-2">Used to answer "Do you speak X?" questions on ATS forms.</p>
+            <div class="flex flex-wrap gap-1 mb-2">
+              <span
+                v-for="(tag, i) in (profileForm.languages as string[])"
+                :key="i"
+                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
+              >
+                {{ tag }}
+                <button @click="removeTag(profileForm.languages as string[], i)" class="hover:text-white">&times;</button>
+              </span>
+            </div>
+            <input
+              v-model="languagesInput"
+              class="input w-full"
+              placeholder="English… press Enter to add"
+              @keydown.enter.prevent="addLanguagesTag"
+            />
           </div>
           <div class="space-y-3">
             <div>
@@ -977,6 +1119,81 @@ onMounted(async () => {
 
     </div><!-- end max-w-3xl -->
   </div><!-- end root -->
+
+  <!-- Onboarding modal — shown when profile is blank -->
+  <Teleport to="body">
+    <Transition name="modal-backdrop">
+      <div
+        v-if="showOnboardingModal"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm px-4"
+      >
+        <Transition name="modal-card">
+          <div
+            v-if="showOnboardingModal"
+            class="w-full max-w-md bg-gray-900 border border-gray-700 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <!-- Header -->
+            <div class="px-6 pt-6 pb-4 border-b border-gray-800">
+              <div class="flex items-center gap-3 mb-1">
+                <span class="text-2xl">📄</span>
+                <h2 class="text-lg font-semibold text-white">Welcome — set up your profile</h2>
+              </div>
+              <p class="text-sm text-gray-400 ml-9">
+                Your profile is empty. Point to your CV and we'll extract your details automatically.
+              </p>
+            </div>
+
+            <!-- Body -->
+            <div class="px-6 py-5 space-y-4">
+              <div>
+                <label class="block text-xs font-medium text-gray-400 mb-1.5">Resume PDF path</label>
+                <div class="flex gap-2">
+                  <input
+                    v-model="onboardingPath"
+                    class="input flex-1"
+                    placeholder="/home/you/resume.pdf"
+                    @keyup.enter="onboardingExtract"
+                  />
+                  <button class="btn-secondary shrink-0" @click="browseOnboardingResume">Browse</button>
+                </div>
+                <input
+                  id="onboarding-file-input"
+                  type="file"
+                  accept=".pdf"
+                  class="hidden"
+                  @change="onOnboardingFileSelected"
+                />
+              </div>
+
+              <p v-if="onboardingError" class="text-red-400 text-xs">{{ onboardingError }}</p>
+
+              <p class="text-xs text-gray-500">
+                Name, email, phone, location, work history, and education will be pre-filled.
+                You can edit everything afterwards.
+              </p>
+            </div>
+
+            <!-- Footer -->
+            <div class="px-6 pb-6 flex items-center justify-between gap-3">
+              <button
+                class="text-xs text-gray-500 hover:text-gray-300 transition-colors"
+                @click="showOnboardingModal = false"
+              >
+                Skip — fill in manually
+              </button>
+              <button
+                class="btn-primary"
+                :disabled="!onboardingPath || onboardingExtracting"
+                @click="onboardingExtract"
+              >
+                {{ onboardingExtracting ? 'Extracting…' : 'Extract & populate' }}
+              </button>
+            </div>
+          </div>
+        </Transition>
+      </div>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -990,5 +1207,26 @@ onMounted(async () => {
 }
 .btn-secondary {
   @apply px-4 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-200 text-sm font-medium rounded transition-colors;
+}
+
+/* Onboarding modal transitions */
+.modal-backdrop-enter-active,
+.modal-backdrop-leave-active {
+  transition: opacity 0.2s ease;
+}
+.modal-backdrop-enter-from,
+.modal-backdrop-leave-to {
+  opacity: 0;
+}
+.modal-card-enter-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.modal-card-leave-active {
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+.modal-card-enter-from,
+.modal-card-leave-to {
+  opacity: 0;
+  transform: translateY(-12px) scale(0.97);
 }
 </style>

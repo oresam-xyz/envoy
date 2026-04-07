@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from envoy.config import load_config, AppConfig, CandidateConfig
+from envoy.config import load_config, AppConfig, CandidateConfig, DiscoveryConfig, ScoringWeightsConfig
 
 
 @pytest.fixture
@@ -97,3 +97,16 @@ def test_config_is_app_config_instance(config_file):
     """)
     cfg = load_config(path)
     assert isinstance(cfg, AppConfig)
+
+
+def test_role_fit_weight_default():
+    assert ScoringWeightsConfig().role_fit == pytest.approx(0.30)
+
+
+def test_discovery_max_workers_default():
+    assert DiscoveryConfig().max_workers == 4
+
+
+def test_max_workers_ge_1_validation():
+    with pytest.raises(ValidationError):
+        DiscoveryConfig(max_workers=0)

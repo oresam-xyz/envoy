@@ -41,13 +41,13 @@ def _build_portfolio_section(portfolio_items: list[dict]) -> str:
 
     lines = []
     if favourites:
-        lines.append("(★ = candidate's favourite projects)")
+        lines.append("(★ = candidate's favourite projects — all are personal/independent work)")
     for item in ordered:
         is_fav = bool(item.get("favorite"))
         prefix = "★ " if is_fav else "- "
         title  = item.get("title") or ""
         desc   = (item.get("description") or "").strip()
-        cap    = 400 if is_fav else 120
+        cap    = 400 if is_fav else 200
         tech   = item.get("tech_stack") or []
         if isinstance(tech, str):
             import json as _json
@@ -55,13 +55,13 @@ def _build_portfolio_section(portfolio_items: list[dict]) -> str:
                 tech = _json.loads(tech)
             except Exception:
                 tech = []
-        line = f"{prefix}{title}"
+        line = f"{prefix}[personal project] {title}"
         if desc:
             line += f": {desc[:cap].rstrip()}"
         if tech:
             line += f" [{', '.join(tech)}]"
         lines.append(line)
-    return "\nPORTFOLIO PROJECTS (personal/independent — not associated with any employer):\n" + "\n".join(lines) + "\n"
+    return "\nPORTFOLIO PROJECTS (all personal/independent — NOT done at any employer):\n" + "\n".join(lines) + "\n"
 
 
 def generate_answer(
@@ -105,11 +105,17 @@ def generate_answer(
 
         STRICT RULES — follow these before anything else:
         1. Use ONLY the facts provided below — do not invent names, titles, dates, or details.
-        2. Portfolio projects are PERSONAL/INDEPENDENT work, NOT done at any employer.
-           Never say "At [company] I built X" for a portfolio project. Never associate a
-           portfolio project with the candidate's current or past employer.
-        3. Only attribute work to an employer if the RESUME explicitly states it.
-        4. If a fact is unavailable, speak in general terms rather than inventing specifics.
+        2. "{company}" is the company being APPLIED TO — the candidate does NOT work there.
+           Never write "At {company}, I..." or attribute any work to {company}.
+           Only reference employers that appear in the RESUME section below.
+        3. Portfolio projects are PERSONAL/INDEPENDENT work, NOT done at any employer.
+           When referencing a portfolio project, you MUST frame it as personal work:
+           "In my own time, I built...", "As a personal project, I...", "Outside of work, I..."
+           NEVER say "At [company] I built X" for a portfolio project.
+        4. Only attribute work to an employer if the RESUME explicitly states it.
+           If an employer's experience bullets are missing or sparse, do NOT invent work —
+           speak in general terms or draw on personal portfolio projects instead.
+        5. If a fact is unavailable, speak in general terms rather than inventing specifics.
 
         JOB DETAILS:
         Company: {company}

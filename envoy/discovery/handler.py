@@ -15,7 +15,6 @@ Knows nothing about where jobs came from — that is the orchestrator's concern.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -186,6 +185,7 @@ class DiscoveryHandler:
             roles=self._config.candidate.roles,
             locations=self._config.candidate.locations,
             remote_ok=self._config.candidate.remote_ok,
+            skills=self._config.candidate.skills,
         )
 
     def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:
@@ -227,18 +227,11 @@ class DiscoveryHandler:
     # ------------------------------------------------------------------
 
     def _should_filter(self, job: Job, candidate: "CandidateProfile") -> bool:
-        """Return True if the job should be excluded from storage."""
-        # Role filter: title must contain at least one target role as a whole word.
-        # Uses word-boundary matching so "Engineer" matches "Senior Engineer" but
-        # not "Recruiter — Engineering" (department qualifier, not the role itself).
-        if candidate.roles:
-            title_lower = job.title.lower()
-            if not any(
-                re.search(r'\b' + re.escape(role.lower()) + r'\b', title_lower)
-                for role in candidate.roles
-            ):
-                return True
+        """Return True if the job should be excluded from storage.
 
+        Role-fit is assessed by the scorer (role_fit signal) rather than here —
+        this filter only enforces hard location/remote constraints.
+        """
         # Location / remote filter
         if not candidate.remote_ok:
             # Remote jobs are not acceptable

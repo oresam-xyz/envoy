@@ -116,7 +116,7 @@ class GitLabClient:
             result["description"] = description
         return result
 
-    def fetch_namespace_projects(self, namespace: str) -> list[dict]:
+    def fetch_namespace_projects(self, namespace: str) -> tuple[list[dict], list[str]]:
         """
         Fetch all public projects for a GitLab user or group namespace.
 
@@ -124,6 +124,10 @@ class GitLabClient:
         if the user endpoint returns 404 (groups don't appear in the users endpoint).
         Returns at most 100 projects (one page), ordered by last activity descending.
         Fetches the language breakdown for each project to populate tech_stack.
+
+        Returns (projects, unique_languages) where unique_languages is a deduplicated
+        list of all programming languages used across all projects, sorted by total
+        usage share descending.
         """
         params = {"per_page": 100, "order_by": "last_activity_at", "sort": "desc"}
         for endpoint in (
@@ -133,6 +137,7 @@ class GitLabClient:
             try:
                 projects = self._get(endpoint, params=params).json()
                 result = []
+                lang_totals: dict[str, float] = {}
                 for p in projects:
                     if not isinstance(p, dict) or p.get("marked_for_deletion_at"):
                         continue
@@ -140,13 +145,18 @@ class GitLabClient:
                         _extract_project_path(p["web_url"]), safe=""
                     )
                     langs = self._fetch_languages(encoded)
+                    for lang, pct in langs.items():
+                        lang_totals[lang] = lang_totals.get(lang, 0.0) + pct
                     result.append(self._project_to_portfolio(p, langs))
-                return result
+                unique_langs = [
+                    lang for lang, _ in sorted(lang_totals.items(), key=lambda kv: kv[1], reverse=True)
+                ]
+                return result, unique_langs
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 404:
                     continue
                 raise
-        return []
+        return [], []
 
     def fetch_project_portfolio(self, url: str) -> dict:
         """

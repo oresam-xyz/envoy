@@ -1,5 +1,7 @@
 """GET /api/overview — KPI summary counts."""
 
+import json
+
 from fastapi import APIRouter, Depends
 
 from envoy.database.tracker import DatabaseTracker
@@ -40,6 +42,21 @@ def get_overview(db: DatabaseTracker = Depends(get_db)):
     responses = interviews + offers  # backwards compat
     response_rate = round(responses / applied, 4) if applied else 0.0
 
+    # Profile completeness warnings — surfaced as banner alerts in the dashboard
+    profile_warnings: list[str] = []
+    try:
+        row = conn.execute(
+            "SELECT data_json FROM candidate_profile LIMIT 1"
+        ).fetchone()
+        if row is None:
+            profile_warnings.append("skills_not_configured")
+        else:
+            data = json.loads(row["data_json"] or "{}")
+            if not data.get("skills") and not data.get("roles"):
+                profile_warnings.append("skills_not_configured")
+    except Exception:
+        pass  # table may not exist yet
+
     return {
         "discovered": discovered,
         "applied": applied,
@@ -50,4 +67,5 @@ def get_overview(db: DatabaseTracker = Depends(get_db)):
         "response_rate": response_rate,
         "blocked_count": blocked_count,
         "needs_attention": needs_attention,
+        "profile_warnings": profile_warnings,
     }

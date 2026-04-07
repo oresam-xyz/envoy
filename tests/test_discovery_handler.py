@@ -64,33 +64,24 @@ def test_process_empty_list_returns_zeros(migrated_db):
 
 
 # ---------------------------------------------------------------------------
-# Role filtering
+# Role filtering — title is no longer a discovery gate
 # ---------------------------------------------------------------------------
 
 
-def test_process_filters_job_not_matching_candidate_roles(migrated_db):
+def test_title_mismatch_no_longer_filtered(migrated_db):
+    """Jobs are stored regardless of title — role-fit is a scoring signal, not a discovery gate."""
     config = make_config(roles=["Data Scientist"])
     handler = DiscoveryHandler(config, migrated_db)
-    job = make_job(title="Software Engineer")
-    result = handler.process([job], source="test")
-    assert result.filtered == 1
-    assert result.new == 0
-
-
-def test_process_accepts_job_matching_candidate_role(migrated_db):
-    config = make_config(roles=["Software Engineer"])
-    handler = DiscoveryHandler(config, migrated_db)
-    job = make_job(title="Senior Software Engineer")
-    result = handler.process([job], source="test")
+    result = handler.process([make_job(title="Business Analyst")], source="test")
     assert result.filtered == 0
     assert result.new == 1
 
 
-def test_role_match_is_case_insensitive(migrated_db):
-    config = make_config(roles=["software engineer"])
+def test_unrelated_title_still_stored(migrated_db):
+    """Even a clearly unrelated title is stored; min_match_score gates application, not discovery."""
+    config = make_config(roles=["Engineer"])
     handler = DiscoveryHandler(config, migrated_db)
-    job = make_job(title="SENIOR SOFTWARE ENGINEER")
-    result = handler.process([job], source="test")
+    result = handler.process([make_job(title="Dental Receptionist")], source="test")
     assert result.filtered == 0
     assert result.new == 1
 

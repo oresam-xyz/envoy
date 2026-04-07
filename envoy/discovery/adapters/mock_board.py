@@ -115,7 +115,7 @@ class MockBoardAdapter(BaseDiscoveryAdapter):
                 salary_max=raw.get("salary_max"),
                 currency="USD",
                 description=raw.get("content", ""),
-                apply_url=f"{base_url}/v1/boards/{board_token}/jobs/{job_id}",
+                apply_url=raw.get("apply_url") or f"{base_url}/v1/boards/{board_token}/jobs/{job_id}",
                 url=f"{base_url}/jobs/{job_id}",
                 posted_at=_parse_datetime(raw.get("updated_at")),
                 raw=raw,

@@ -14,6 +14,7 @@ Or imported by the Phase 6 orchestrator:
 
 from __future__ import annotations
 
+import argparse
 import logging
 
 from envoy.config import AppConfig, load_config
@@ -26,7 +27,7 @@ from envoy.logging_setup import setup_logging
 logger = logging.getLogger("envoy.discovery.run")
 
 
-def run_discovery(config: AppConfig, db: DatabaseTracker, browser=None) -> dict:
+def run_discovery(config: AppConfig, db: DatabaseTracker, browser=None, limit: int | None = None) -> dict:
     """Run the discovery pipeline and return a summary dict.
 
     Returns:
@@ -41,7 +42,7 @@ def run_discovery(config: AppConfig, db: DatabaseTracker, browser=None) -> dict:
     """
     handler = DiscoveryHandler(config, db)
     orchestrator = DiscoveryOrchestrator(config, db, handler, browser=browser)
-    summary = orchestrator.run()
+    summary = orchestrator.run(limit=limit)
     return {
         "discovered": summary.discovered,
         "new": summary.new,
@@ -54,14 +55,24 @@ def run_discovery(config: AppConfig, db: DatabaseTracker, browser=None) -> dict:
 
 def main() -> None:
     """CLI entry point: python -m envoy.discovery.run"""
+    parser = argparse.ArgumentParser(description="Run job discovery")
+    parser.add_argument(
+        "--limit", type=int, default=None, metavar="N",
+        help="Stop after N new jobs have been stored (default: unlimited)",
+    )
+    parser.add_argument(
+        "--config", default="config.yaml",
+        help="Path to config.yaml (default: config.yaml)",
+    )
+    args = parser.parse_args()
+
     setup_logging()
-    config = load_config()
+    config = load_config(args.config)
     db_path = _DEFAULT_DB
-    # Ensure Phase 1 tables exist before applying Phase 2.1 migration
     DatabaseTracker(db_path).close()
     apply_migration(db_path)
     with DatabaseTracker(db_path) as db:
-        run_discovery(config, db)
+        run_discovery(config, db, limit=args.limit)
 
 
 if __name__ == "__main__":

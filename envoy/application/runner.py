@@ -146,10 +146,11 @@ class ApplicationRunner:
                     items = [dict(r) for r in self._db.get_portfolio_items()]
                     _selected_projects = select_projects(items, job, self._llm)
                     _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm)
-                    # Tag the CV email with +app{id} so replies link back to this application
+                    # Tag the CV email with a hashed alias so replies link back to this application
                     if self._candidate.email:
+                        from envoy.email.monitor import _app_alias_tag
                         user, _, domain = self._candidate.email.partition("@")
-                        _tailored_cv["email"] = f"{user}+app{app_id}@{domain}"
+                        _tailored_cv["email"] = f"{user}+{_app_alias_tag(app_id)}@{domain}"
                     else:
                         _tailored_cv["email"] = self._candidate.email
                     pdf_bytes = render_pdf(
@@ -213,11 +214,19 @@ class ApplicationRunner:
 
         # 10. Build FilledForm → ready_to_submit
         try:
+            _first = (self._candidate.first_name or "").strip()
+            _last = (self._candidate.last_name or "").strip()
+            _cv_filename = (
+                f"{'_'.join(p for p in [_first, _last] if p)}_CV.pdf"
+                if _first or _last else None
+            )
             filled = FilledForm(
                 form_spec=form_spec,
                 answers=answers,
                 resume_path=tailored_resume_path,
                 cover_letter=cover_letter_text,
+                app_id=app_id,
+                attachment_filename=_cv_filename,
             )
             self._db.update_application_state(app_id, "ready_to_submit")
 

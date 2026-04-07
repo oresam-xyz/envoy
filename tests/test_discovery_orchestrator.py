@@ -225,3 +225,46 @@ def test_run_aggregates_handler_results(migrated_db):
     assert summary.companies_created == 3  # 2 + 1
     assert summary.companies_updated == 2  # 1 + 1
     assert summary.adapter_errors == {}
+
+
+# ---------------------------------------------------------------------------
+# Parallel fetch isolation
+# ---------------------------------------------------------------------------
+
+
+def test_parallel_fetch_isolates_per_adapter_errors(migrated_db):
+    """Two failing adapters + one succeeding: errors isolated, handler called once."""
+    config = AppConfig(
+        candidate=CandidateConfig(roles=["Engineer"]),
+        discovery=DiscoveryConfig(
+            sources=DiscoverySourcesConfig(
+                remoteok=True,
+                remotive=False,
+                hn_who_is_hiring=False,
+                greenhouse=False,
+                lever=False,
+                jobspy=True,
+                careerjunction=True,
+            )
+        ),
+    )
+
+    mock_handler = MagicMock(spec=DiscoveryHandler)
+    mock_handler.process.return_value = zero_handler_result()
+
+    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
+    from envoy.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.careerjunction import CareerJunctionAdapter
+
+    with (
+        patch.object(RemoteOKAdapter, "fetch", side_effect=RuntimeError("remoteok down")),
+        patch.object(JobSpyAdapter, "fetch", side_effect=RuntimeError("jobspy down")),
+        patch.object(CareerJunctionAdapter, "fetch", return_value=[make_job(0)]),
+    ):
+        orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
+        summary = orchestrator.run()
+
+    assert len(summary.adapter_errors) == 2
+    assert "remoteok" in summary.adapter_errors
+    assert "jobspy" in summary.adapter_errors
+    mock_handler.process.assert_called_once()

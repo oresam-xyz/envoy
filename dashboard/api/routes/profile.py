@@ -14,7 +14,10 @@ DELETE /api/portfolio/{id}
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
@@ -67,19 +70,27 @@ def get_profile(db: DatabaseTracker = Depends(get_db)):
 # PUT /api/profile
 # ------------------------------------------------------------------
 
-def _import_gitlab_namespace_if_needed(body: dict, db: DatabaseTracker) -> int:
+def _import_gitlab_namespace_if_needed(
+    body: dict,
+    db: DatabaseTracker,
+    existing: "CandidateProfile | None" = None,
+) -> tuple[int, list[str]]:
     """
     If portfolio_url or github_url in the saved profile body is a GitLab namespace URL,
     fetch all public projects and insert any not already tracked by URL.
-    Returns the count of newly inserted items.
+    Skipped entirely when the URL hasn't changed from the previously saved profile.
+    Returns (count_imported, unique_languages_across_all_projects).
     """
     namespace = None
     for field in ("portfolio_url", "github_url"):
         namespace = extract_gitlab_namespace(body.get(field) or "")
         if namespace:
+            # Skip if this exact URL was already saved — nothing new to import
+            if existing and extract_gitlab_namespace(getattr(existing, field, None) or "") == namespace:
+                return 0, []
             break
     if not namespace:
-        return 0
+        return 0, []
 
     existing_urls = {
         dict(r).get("url") for r in db.get_portfolio_items()
@@ -87,9 +98,9 @@ def _import_gitlab_namespace_if_needed(body: dict, db: DatabaseTracker) -> int:
 
     try:
         with GitLabClient() as client:
-            projects = client.fetch_namespace_projects(namespace)
+            projects, languages = client.fetch_namespace_projects(namespace)
     except Exception:
-        return 0
+        return 0, []
 
     count = 0
     for project in projects:
@@ -97,7 +108,7 @@ def _import_gitlab_namespace_if_needed(body: dict, db: DatabaseTracker) -> int:
             continue
         db.upsert_portfolio_item(project)
         count += 1
-    return count
+    return count, languages
 
 
 def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) -> bool:
@@ -122,8 +133,19 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
         from envoy.candidate.salary import compute_and_store_floor_conversions
         compute_and_store_floor_conversions(profile, db)
 
-    imported = _import_gitlab_namespace_if_needed(body, db)
+    imported, languages = _import_gitlab_namespace_if_needed(body, db, existing)
     result = profile.model_dump()
+
+    if languages:
+        existing_skills = set(profile.skills or [])
+        new_skills = [lang for lang in languages if lang not in existing_skills]
+        if new_skills:
+            updated_skills = list(profile.skills or []) + new_skills
+            updated = profile.model_copy(update={"skills": updated_skills})
+            save_profile(db, updated)
+            result["skills"] = updated_skills
+            result["_gitlab_skills_added"] = new_skills
+
     if imported:
         result["_gitlab_imported"] = imported
     return result
@@ -177,7 +199,7 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
 
     try:
         from envoy.llm.client import LLMClient
-        from envoy.resume.extractor import extract_structure
+        from envoy.resume.extractor import extract_structure, extract_photo_from_pdf, map_to_profile_fields
         cfg = db.get_settings()
         base_url = cfg.get("llm.base_url", "http://localhost:11434")
         model = cfg.get("llm.model", "qwen2.5:7b")
@@ -187,7 +209,33 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"LLM parse failed: {exc}")
 
     db.save_resume_structured(structured)
-    return {"ok": True, "preview": structured}
+
+    # Auto-populate blank profile fields from extracted data
+    existing_raw = db.load_candidate_profile() or {}
+
+    # Try to extract a headshot from the PDF before mapping
+    photo_path: str | None = None
+    if profile.resume_path and not existing_raw.get("photo_path"):
+        photo_path = extract_photo_from_pdf(profile.resume_path)
+
+    profile_updates = map_to_profile_fields(
+        structured,
+        existing_profile=existing_raw,
+        resume_path=profile.resume_path,
+    )
+    if photo_path:
+        profile_updates.setdefault("photo_path", photo_path)
+
+    if profile_updates:
+        merged = {**existing_raw, **profile_updates}
+        try:
+            merged_profile = CandidateProfile.model_validate(merged)
+            save_profile(db, merged_profile)
+        except ValidationError:
+            logger.warning("map_to_profile_fields produced invalid fields; skipping merge")
+            profile_updates = {}
+
+    return {"ok": True, "preview": structured, "profile_fields_updated": sorted(profile_updates.keys())}
 
 
 # ------------------------------------------------------------------

@@ -16,6 +16,16 @@ OAuth scopes needed when generating the refresh token:
 
 from __future__ import annotations
 
+import base64
+import logging
+from email.encoders import encode_base64
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from pathlib import Path
+
+logger = logging.getLogger("envoy.email.gmail_client")
+
 _TOKEN_URI = "https://oauth2.googleapis.com/token"
 _SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
@@ -130,3 +140,64 @@ class GmailClient:
             id=message_id,
             body={"removeLabelIds": ["UNREAD"]},
         ).execute()
+
+    def send_message(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        from_address: str | None = None,
+        resume_path: str | None = None,
+        attachment_filename: str | None = None,
+    ) -> str:
+        """Send an email via the Gmail API. Returns the sent message ID.
+
+        Args:
+            to:           Recipient address.
+            subject:      Email subject line.
+            body:         Plain-text body.
+            from_address: Optional From header override (e.g. user+app42@gmail.com).
+                          Gmail accepts +alias variants of the authenticated account.
+            resume_path:  Absolute path to a PDF to attach. Skipped if None or
+                          the file does not exist.
+
+        Returns:
+            The Gmail message ID of the sent message.
+
+        Raises:
+            GmailClientError: If the API call fails.
+        """
+        attach_file = resume_path and Path(resume_path).is_file()
+
+        if attach_file:
+            msg: MIMEMultipart | MIMEText = MIMEMultipart("mixed")
+            msg.attach(MIMEText(body, "plain", "utf-8"))
+            pdf_bytes = Path(resume_path).read_bytes()
+            part = MIMEApplication(pdf_bytes, _subtype="pdf")
+            part.add_header(
+                "Content-Disposition",
+                "attachment",
+                filename=attachment_filename or Path(resume_path).name,
+            )
+            msg.attach(part)
+        else:
+            msg = MIMEText(body, "plain", "utf-8")
+
+        msg["To"] = to
+        msg["Subject"] = subject
+        if from_address:
+            msg["From"] = from_address
+
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+        try:
+            result = self._service.users().messages().send(
+                userId="me", body={"raw": raw}
+            ).execute()
+        except Exception as exc:
+            raise GmailClientError(f"send_message failed: {exc}") from exc
+
+        logger.info(
+            "Email sent to %s (message_id=%s)", to, result.get("id"),
+            extra={"phase": "email", "action": "send"},
+        )
+        return result["id"]

@@ -25,9 +25,20 @@ from envoy.discovery.ats_classifier import classify_ats, extract_board_token
         # Workday
         ("https://acme.workday.com/en-US/d/jobs", "workday"),
         ("https://meta.wd5.myworkdayjobs.com/jobs", "workday"),
-        # Email
+        # Email — mailto: scheme
         ("mailto:jobs@example.com", "email"),
         ("MAILTO:JOBS@EXAMPLE.COM", "email"),
+        # Email — plain address (no scheme)
+        ("jobs@example.com", "email"),
+        ("apply+role@corp.co.za", "email"),
+        ("hr@company.io", "email"),
+        # SmartRecruiters
+        ("https://jobs.smartrecruiters.com/AcmeCorp/abc-123", "smartrecruiters"),
+        ("https://careers.smartrecruiters.com/AcmeCorp", "smartrecruiters"),
+        # Executive Placements / JobPlacements (same platform)
+        ("https://www.executiveplacements.com/cvs.asp?jobID=1277574", "executive_placements"),
+        ("https://executiveplacements.com/login2.asp", "executive_placements"),
+        ("https://www.jobplacements.com/Display_Job_Details_Full.asp?jobid=1277574", "executive_placements"),
         # Unknown
         ("https://example.com/careers/123", "unknown"),
         ("https://careers.example.com/jobs/456", "unknown"),
@@ -72,6 +83,21 @@ def test_email_returns_none() -> None:
 
 def test_empty_url_returns_none() -> None:
     assert extract_board_token("", "greenhouse") is None
+
+
+def test_smartrecruiters_full_url_token() -> None:
+    url = "https://jobs.smartrecruiters.com/AcmeCorp/abc-123"
+    # Board token is company identifier only (secondary adapter fetches all company jobs)
+    assert extract_board_token(url, "smartrecruiters") == "AcmeCorp"
+
+
+def test_smartrecruiters_company_only_token() -> None:
+    url = "https://careers.smartrecruiters.com/AcmeCorp"
+    assert extract_board_token(url, "smartrecruiters") == "AcmeCorp"
+
+
+def test_smartrecruiters_empty_url_returns_none() -> None:
+    assert extract_board_token("", "smartrecruiters") is None
 
 
 def test_greenhouse_no_path_returns_none() -> None:

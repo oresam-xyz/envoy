@@ -1,8 +1,10 @@
 candidate:
   roles:
-    - "Engineer"
-    - "Developer"
-    - "Architect"
+    - "Software Engineer"
+    - "Software Developer"
+    - "Backend Developer"
+    - "Full Stack Developer"
+    - "DevOps Engineer"
   locations:
     - "Remote"
     - "New York, NY"
@@ -11,6 +13,7 @@ candidate:
     - "Austin"
   remote_ok: true
   salary_floor: 120000
+  skills: []
 
 limits:
   max_applications_per_day: 20
@@ -26,7 +29,7 @@ email:
 
 browser:
   chrome_debug_port: 9222
-  chrome_user_data_dir: ~/.envoy/chrome-profile-2
+  chrome_user_data_dir: ~/.envoy/chrome-profile
   headless: true
 
 indeed:
@@ -37,15 +40,26 @@ indeed:
 discovery:
   company_cache_ttl_days: 7
   remotive_cache_hours: 6
+  max_workers: 4
   sources:
-    remoteok: true
+    remoteok: false
     remotive: false
     hn_who_is_hiring: false
     greenhouse: false
     lever: false
-    jobspy: false        # disabled during development — real job boards
-    indeed: false        # enable when ready — requires Chrome logged into Indeed
-    mock_board: true     # safe local testing
+    jobspy: false           # disabled during development — real job boards
+    indeed: false           # enable when ready — requires Chrome logged into Indeed
+    mock_board: false       # safe local testing
+    smartrecruiters: false  # public API, no credentials required
+    careerjunction: true    # HTML scraping — enable when ready
+    pnet: true              # HTML scraping — Level 1, no credentials required
+    executive_placements: false  # SA job board — Level 1 scraping, no credentials required
+    emerge: false               # SA IT recruitment agency — Level 1 scraping + Playwright apply
+    hire_resolve: false         # SA recruiter — WP REST API discovery + Simplify HR apply (Level 1)
+  smartrecruiters:
+    search_terms: []        # overrides candidate.roles if non-empty
+    location: ""            # e.g. "South Africa" — passed as ?location= param
+    results_wanted: 100     # per search term; max 100 per API page
   jobspy:
     search_terms: []
     location: ""
@@ -54,6 +68,47 @@ discovery:
   mock_board:
     base_url: "http://localhost:8889"
     board_token: "mock"
+  careerjunction:
+    search_terms:
+      - "Software Engineer"
+      - "Software Developer"
+      - "Backend Developer"
+      - "Full Stack Developer"
+      - "DevOps Engineer"
+    location: ""
+    results_wanted: 100
+  pnet:
+    search_terms:
+      - "Software Engineer"
+      - "Software Developer"
+      - "Backend Developer"
+      - "Full Stack Developer"
+      - "DevOps Engineer"
+    location: "South Africa"
+    results_wanted: 100
+    hours_old: 72
+  executive_placements:
+    search_terms:
+      - "Software Engineer"
+      - "Software Developer"
+      - "Backend Developer"
+      - "Full Stack Developer"
+      - "DevOps Engineer"
+    location: ""            # e.g. "Cape Town", "Johannesburg", ""
+    max_pages: 5            # 10 results/page × 5 pages = 50 jobs per term
+  emerge:
+    categories:
+      - "java-jobs"
+      - "cloud-jobs"
+      - "c-net-jobs"
+      - "data-jobs"
+      - "web-mobile-jobs"
+      - "devops-jobs"
+      - "security-jobs"
+    max_pages: 10           # ~12 listings/page × 10 pages = 120 per category
+  hire_resolve:
+    search_terms: []        # falls back to candidate.roles if empty
+    max_jobs: 100           # max jobs per search term
 enrichment:
   providers:
     layoffs_fyi: false   # disabled for mock board testing — fake companies don't exist
@@ -65,6 +120,12 @@ enrichment:
     use_playwright: false     # set true if plain HTTP fails (pip install playwright)
     timeout_seconds: 15
     max_retries: 3
+
+offerzen:
+  enabled: true           # set true to enable visibility monitoring + auto-reapply
+  slug: "samuel-oregan"   # candidate slug from offerzen.com/candidate/{slug}/dashboard
+  check_interval_hours: 12
+  candidate_name: "Samuel"  # name used in TA email sign-off
 
 llm:
   base_url: "http://localhost:11434"

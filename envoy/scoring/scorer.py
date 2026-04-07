@@ -28,6 +28,19 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("envoy.scoring.scorer")
 
+_DOMAIN_KEYWORDS: dict[str, list[str]] = {
+    "swe":  ["engineer", "developer", "programmer", "architect", "devops", "sre",
+             "backend", "frontend", "fullstack", "full stack", "full-stack"],
+    "ba":   ["business analyst", "systems analyst", "functional analyst",
+             "product analyst", "business analysis"],
+    "pm":   ["project manager", "programme manager", "program manager",
+             "scrum master", "delivery manager", "agile coach", "product manager"],
+    "data": ["data analyst", "data scientist", "data engineer", "ml engineer",
+             "machine learning", "analytics engineer"],
+    "mgmt": ["engineering manager", "head of engineering", "vp of engineering",
+             "director of engineering", "tech lead manager"],
+}
+
 _FUNDING_STAGE_SCORES: dict[str, float] = {
     "pre_seed": 0.40,
     "seed":     0.40,
@@ -139,10 +152,11 @@ class JobScorer:
         company_score = self._weighted_average(company_signals)
 
         # 3. Job signals
-        salary_sig  = self._salary_signal(job, candidate, company, w.salary)
-        recency_sig = self._recency_signal(job, w.recency)
-        remote_sig  = self._remote_signal(job, candidate, w.remote)
-        job_signals = [salary_sig, recency_sig, remote_sig]
+        salary_sig   = self._salary_signal(job, candidate, company, w.salary)
+        recency_sig  = self._recency_signal(job, w.recency)
+        remote_sig   = self._remote_signal(job, candidate, w.remote)
+        role_fit_sig = self._role_fit_signal(job, candidate, w.role_fit)
+        job_signals  = [salary_sig, recency_sig, remote_sig, role_fit_sig]
         job_score = self._weighted_average(job_signals)
 
         # 4. Blend
@@ -191,9 +205,17 @@ class JobScorer:
             and job.location is not None
             and candidate.locations
         ):
-            loc_lower = job.location.lower()
-            if not any(loc.lower() in loc_lower for loc in candidate.locations):
-                return "location_mismatch"
+            loc_lower = job.location.lower().strip()
+            # Unknown/placeholder locations: don't disqualify — we'll apply and find out
+            _UNKNOWN_LOCATIONS = {"undisclosed", "n/a", "na", "unknown", "tbc", "tbd", "various"}
+            if loc_lower not in _UNKNOWN_LOCATIONS:
+                # Bidirectional substring match: "South Africa" matches "Cape Town" because
+                # Cape Town is in South Africa, and "Cape Town, South Africa" matches "Cape Town".
+                if not any(
+                    loc.lower() in loc_lower or loc_lower in loc.lower()
+                    for loc in candidate.locations
+                ):
+                    return "location_mismatch"
 
         return None
 
@@ -464,7 +486,10 @@ class JobScorer:
             note = "remote but candidate prefers on-site"
         elif not job.remote and job.location and candidate.locations:
             loc_lower = job.location.lower()
-            if any(loc.lower() in loc_lower for loc in candidate.locations):
+            if any(
+                loc.lower() in loc_lower or loc_lower in loc.lower()
+                for loc in candidate.locations
+            ):
                 value = 0.7
                 note = f"on-site, location matches ({job.location})"
             else:
@@ -479,6 +504,66 @@ class JobScorer:
             weight=weight,
             contributed=True,
             note=note,
+        )
+
+    def _role_fit_signal(self, job: Job, candidate: CandidateProfile, weight: float) -> SignalResult:
+        if not candidate.roles:
+            return SignalResult(
+                name="role_fit",
+                value=None,
+                weight=weight,
+                contributed=False,
+                note="roles not configured",
+            )
+
+        # Derive candidate's domain set from their own role titles
+        candidate_domains: set[str] = set()
+        for role in candidate.roles:
+            role_lower = role.lower()
+            for domain, keywords in _DOMAIN_KEYWORDS.items():
+                if any(kw in role_lower for kw in keywords):
+                    candidate_domains.add(domain)
+                    break
+
+        if not candidate_domains:
+            return SignalResult(
+                name="role_fit",
+                value=None,
+                weight=weight,
+                contributed=False,
+                note="no recognisable domains in candidate roles",
+            )
+
+        title_lower = job.title.lower()
+        matched_domain: str | None = None
+        for domain, keywords in _DOMAIN_KEYWORDS.items():
+            if any(kw in title_lower for kw in keywords):
+                matched_domain = domain
+                break
+
+        if matched_domain is None:
+            return SignalResult(
+                name="role_fit",
+                value=None,
+                weight=weight,
+                contributed=False,
+                note=f"title domain ambiguous: {job.title!r}",
+            )
+
+        if matched_domain in candidate_domains:
+            return SignalResult(
+                name="role_fit",
+                value=1.0,
+                weight=weight,
+                contributed=True,
+                note=f"domain={matched_domain} matches candidate domains",
+            )
+        return SignalResult(
+            name="role_fit",
+            value=0.1,
+            weight=weight,
+            contributed=True,
+            note=f"domain={matched_domain} not in candidate domains {sorted(candidate_domains)}",
         )
 
     # ------------------------------------------------------------------

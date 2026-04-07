@@ -22,19 +22,22 @@ dependency in core infrastructure.
 | 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
 | 2.3f  | Contract Role Classification at Discovery | Pending | Normal  |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
-| 2.3e  | Remaining job board adapters         | Pending     | Normal   |
-| 2.3b  | Multithreaded Discovery + SQLite WAL | Pending     | Low      |
+| 2.3e  | Remaining job board adapters         | Complete    | —        |
+| 2.3b  | Multithreaded Discovery + SQLite WAL | Complete    | —        |
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
+| 2.4   | RAG Search — Vector Embeddings       | Pending     | Normal   |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
 | 3d    | ATS Block Detection + Dashboard Retry | Pending    | Normal   |
+| 3e    | Workday ATS Adapter                  | Pending     | Normal   |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
 | 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
+| 4g    | Manual Approve Mode                  | Pending     | Normal   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
@@ -44,6 +47,7 @@ dependency in core infrastructure.
 | 5b    | Email Monitor — Classification + Linking | Complete | —        |
 | 5c    | Email Monitor — Dashboard Integration | Complete   | —        |
 | 5d    | Interview Scheduling — Calendar Conflict Check | Pending | Low   |
+| 5e    | Email Monitor — Job Alert Adapter Pattern | Complete | —     |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
 | 7a    | Monitoring — Funnel Metrics + Time Axis | Pending  | Normal   |
@@ -78,6 +82,7 @@ dependency in core infrastructure.
 | 10h   | Offer Comparison Dashboard           | Pending     | Low      |
 | 10i   | Stale Listing Detection              | Pending     | Low      |
 | 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
+| OZ    | OfferZen Visibility Monitor          | Complete    | —        |
 
 Always check this table before starting work. Do not implement ahead of the
 current phase without being explicitly asked.
@@ -113,8 +118,14 @@ envoy/
       remotive.py        ← Remotive API (6-hour local cache)
       greenhouse.py      ← Greenhouse Board API — secondary (DB-driven board tokens)
       lever.py           ← Lever Posting API — secondary (DB-driven board tokens)
+      smartrecruiters.py ← SmartRecruiters — secondary (DB-driven company ids)
       indeed.py          ← Indeed SmartApply via Chrome CDP (semi-automated)
-      hn_who_is_hiring.py← stub — TODO Phase 2.3e
+      pnet.py            ← PNet SA — HTML scrape + LD+JSON (Level 1)
+      careerjunction.py  ← Career Junction SA — HTML scrape + JSON-LD (Level 1)
+      executive_placements.py ← Executive Placements SA — httpx POST (Level 1)
+      hire_resolve.py    ← Hire Resolve SA — WP REST API (Level 1)
+      emerge.py          ← e-Merge IT SA — WordPress category pages (Level 1)
+      hn_who_is_hiring.py← stub — not yet implemented
   enrichment/
     base.py              ← BaseEnrichmentProvider, EnrichmentResult
     runner.py            ← EnrichmentRunner
@@ -126,6 +137,8 @@ envoy/
     scorer.py            ← JobScorer — deterministic signals + disqualifiers
     schemas.py           ← SignalResult, ScoringResult
     run.py               ← rescore_all(config, db) — CLI entry point
+    llm_fit.py           ← LLM fit signal — bounded ±0.10 adjustment, SQLite-cached
+    location.py          ← LLM location compatibility resolution, SQLite-cached
   ats/
     base.py              ← ATSAdapter (abstract: detect, get_form, submit) + ATSBlockedError
     schemas.py           ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
@@ -134,6 +147,12 @@ envoy/
     greenhouse.py        ← GreenhouseAdapter
     lever.py             ← LeverAdapter (scrape + multipart POST)
     indeed.py            ← IndeedAdapter (SmartApply via Playwright CDP)
+    careerjunction.py    ← CareerJunctionAdapter (Playwright CDP, one-click apply)
+    executive_placements.py ← ExecutivePlacementsAdapter (httpx, one-click apply)
+    hire_resolve.py      ← HireResolveAdapter (pure httpx, Simplify HR)
+    emerge.py            ← EmergeATSAdapter (Playwright + CF7, no credentials)
+    smartrecruiters.py   ← SmartRecruitersAdapter (get_form via __OC_CONTEXT__; submit TODO)
+    email.py             ← EmailATSAdapter (mailto: apply paths via GmailClient)
   application/
     runner.py            ← ApplicationRunner — pending → submitted state machine
   candidate/
@@ -155,6 +174,11 @@ envoy/
     classifier.py        ← EmailClassifier — keyword heuristics + LLM fallback
     gmail_client.py      ← GmailClient — Gmail v1 REST API wrapper
     notifier.py          ← DiscordNotifier — best-effort Discord webhook
+    adapters/
+      base.py            ← BaseJobAlertAdapter, @register_alert, get_alert_adapters
+      careerjunction.py  ← CareerJunctionAlertAdapter — "Instant Job Alert" emails
+  platforms/
+    offerzen.py          ← OfferZenMonitor — visibility polling + auto-reapply
   utils/
     ip_rotator.py        ← IPRotator — shell-command-based VPN/proxy rotation
     currency.py          ← exchange rate fetching + salary floor conversion
@@ -223,6 +247,32 @@ All enrichment providers use free access:
 - Glassdoor → HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
 - Levels.fyi → internal API endpoint (discovered via devtools)
 
+### Executive Placements discovery + ATS adapter (Phase 2.3e)
+
+SA recruiter-listing board (executiveplacements.com) — South Africa's largest at ~7,880 active
+listings and 2.5M monthly visitors.
+
+**Discovery:** Bot level 1 — plain `httpx` POST works without browser or credentials.
+- Feed: `POST /jobList.asp` with `kwds`, `city`, `start` (pagination by 10)
+- Description: `POST /getJobDescription.php` with `jobID` + `kwds` → HTML fragment
+- Apply URL format: `/cvs.asp?jobID={jobID}`
+- `company_name` is the recruiting agency name (only visible on detail page) — hardcoded `"EP Recruiter"` until we scrape the detail page
+- `currency` hardcoded `"ZAR"`
+- BeautifulSoup gotcha: `html.parser` lowercases all attribute names — must use `data-jobid` (not `data-jobID`)
+
+**ATS apply (Phase 2.3e extension):** EP and JobPlacements.com are the **same backend platform** —
+login via EP sets a cookie on the `jobplacements.com` domain. The logged-in apply path is one-click
+(XHR POST to `Apply_Job.asp`) — no form filling or CV upload, profile/CV already stored.
+`get_form()` returns an empty `FormSpec` (zero questions); `ApplicationRunner` skips the resolver pass.
+
+Apply flow:
+1. Check `jobplacements.com/liHomeC.asp` for logout link — if present, session active
+2. Otherwise POST to `executiveplacements.com/login2.asp` with credentials
+3. Navigate to `jobplacements.com/Display_Job_Details_Full.asp?jobid={jobID}`
+4. Click `.btn-orange` "Apply For This Job" → poll for `joblistI.asp?applied=` redirect
+
+**Credentials:** `executive_placements_username`, `executive_placements_password` in `CredentialsStore`.
+
 ### Glassdoor SA enrichment scraper (Phase 2.2a.1)
 The existing `GlassdoorProvider` targets `glassdoor.com` only and returns no data
 for South African companies (Capitec, PBT Group, etc.). SA companies are listed on
@@ -244,6 +294,220 @@ no schema or runner changes required.
 
 **Caveat:** SA `.co.za` pages may have stricter bot detection than `.com`.
 Test both httpx and Playwright paths before shipping.
+
+### Hire Resolve SA discovery + ATS adapter (Phase 2.3e)
+
+Hire Resolve (hireresolve.co.za) is a SA specialist tech recruitment firm. Job board: **WP Job Manager** (WordPress plugin). Apply flow: **Simplify HR** ATS at `hireresolve.simplify.hr`.
+
+**Discovery — WP REST API (Level 1):**
+- Endpoint: `GET /wp-json/wp/v2/job-listings?per_page=100&page=N&search={term}&status=publish` (note: hyphen, not underscore)
+- 6,693 active listings. Pagination via `X-WP-TotalPages` response header.
+- `_application` meta field = apply URL (`https://hireresolve.simplify.hr/vacancy/{code}`). Falls back to job detail page URL when empty.
+- `_company_name` always "Hire Resolve" (recruiter — actual client hidden in description). `_job_location` consistently empty — location extracted by scanning description for SA city names. `_job_salary` format: "R300 000" or "R1 500 000" (single value, min == max).
+- `external_id = f"hire_resolve_{wp_post_id}"`. `currency = "ZAR"`.
+
+**ATS apply (Level 1 — pure httpx, no browser):**
+- Apply URL: `https://hireresolve.simplify.hr/vacancy/{code}` → apply page at `/Vacancy/Apply/{code}`
+- Three-step flow: (1) GET apply page → CSRF token (`__RequestVerificationToken`) + session cookie; (2) POST `/File/UploadCv` multipart → `{"fileId": <int>, "fileName": "<str>"}` JSON; (3) POST `/Vacancy/Apply/{code}` with all fields.
+- **No login required** — public form, no account needed.
+- Standard form fields: `ApplicationForm.FirstName`, `ApplicationForm.LastName`, `ApplicationForm.Email`, `ApplicationForm.Phone`, `ApplicationForm.GenderId` (1=Male, 2=Female), `ApplicationForm.NationalityId` (1=South Africa default), `ApplicationForm.WorkEligibilityId` (1=citizen/PR, 2=visa, 3=sponsorship), `ApplicationForm.UploadedCvFileId` (from upload), `ApplicationForm.AcceptTermsConditions` (always "true").
+- Success detection: final URL contains "ApplicationSuccess" or response body contains "application has been submitted".
+- **ATS classifier:** `"hireresolve.simplify.hr" in host` → `"hire_resolve"`. `board_token` = vacancy code (e.g. "ndvtnr").
+
+**Confirmed via live audit (2026-04-07):** REST API accessible, upload endpoint `/File/UploadCv` returns `{"fileId": N, "fileName": "cv.pdf"}`, apply form public (no auth required).
+
+### Career Junction (Phase 2.3e + ATS)
+Career Junction (careerjunction.co.za) is a South African job board owned by the
+**Stepstone Group** (same platform as irishjobs.ie). No public API or RSS feed.
+
+**Discovery** — two-phase HTML scraping:
+1. Search pages (`/jobs/results/?Keywords={term}&Page={n}`) — 25 results/page, `.module.job-result` cards
+2. Detail pages (`/{slug}-job-{id}.aspx`) — JSON-LD `JobPosting` schema for description/dates; company name from `a[href*="/companies/"]`
+- Apply URL always on CJ domain: `/application/apply-link/{id}`
+- Job ID extracted from URL: `re.search(r'-job-(\d+)\.aspx', url).group(1)`
+- Bot detection: PerimeterX passive mode — plain httpx loads pages cleanly
+- Adapter: `envoy/discovery/adapters/careerjunction.py` (`name = "careerjunction"`)
+
+**Apply flow (verified with real account, 2026-04-06):**
+- `/application/apply-link/{id}` shows a two-step pre-filled form: email + CV on file
+- **No screening questions** — purely CV-on-file, one-click apply
+- `third_party` jobs (majority): `input[name="ApplyNow"]` has class `third-party-apply`; POST response opens external employer URL in new tab. External URL not in page HTML — captured from the popup tab after submit.
+- `native` jobs (minority): POST stays within CJ, no external redirect
+- Auth: persistent Chrome profile (CDP) — no credentials stored; one-time manual login required
+- Adapter: `envoy/ats/careerjunction.py`
+
+**ATS classifier:** `careerjunction.co.za` + `/application/apply-link/` in URL → `"careerjunction"`
+
+### SmartRecruiters ATS adapter (Phase 3 + 2.3e)
+
+SmartRecruiters is both a secondary discovery source and an ATS platform. Bot level: **Level 2** (DataDome on `jobs.smartrecruiters.com`; Seon session tokens generated at runtime).
+
+**Discovery (secondary adapter):**
+- `secondary = True` — accumulates company identifiers from apply URLs via `get_companies_with_board_token("smartrecruiters")`
+- Per-company listing API: `GET https://api.smartrecruiters.com/v1/companies/{companyId}/postings` — accessible via plain httpx (no bot protection on `api.smartrecruiters.com`)
+- Pagination: offset-based, `?limit=100&offset={n}`, stops when `len(content) < limit`
+- Board token = company identifier only (e.g. `"Stripe"`) — not `companyId/postingId`
+- `external_id = f"smartrecruiters_{postingId}"`
+- `apply_url` from `raw["applyUrl"]`; falls back to `https://jobs.smartrecruiters.com/{companyId}/{id}`
+
+**`get_form()` — `window.__OC_CONTEXT__` extraction:**
+- Navigate to apply URL via Playwright (persistent Chrome profile, `BrowserManager`)
+- Wait for `window.__OC_CONTEXT__.screeningConfiguration !== undefined` (injected server-side into the HTML)
+- Extract `publicationUuid`, `companyIdentifier`, and `screeningConfiguration.questions`
+- Falls back to standard questions only if `__OC_CONTEXT__` times out (board page load failure)
+- Board token stored as `"{companyIdentifier}/{publicationUuid}"` on the `FormSpec`
+
+**Screening question types (SR → field_type mapping):**
+```
+radio       → multi_value_single_select  (Yes/No synthesised if no answerOptions)
+text        → input_text
+textarea    → textarea
+currency    → input_text
+select      → multi_value_single_select
+multiselect → multi_value_multi_select
+```
+
+**`submit()` — TODO (Phase 3-SR-submit):**
+- Still a stub raising `NotImplementedError`
+- Requires Playwright form-filling against Angular SPA with shadow DOM
+- `spl-input` custom elements host `<input>` inside shadow roots — normal Playwright selectors don't reach them
+- Seon session token generated at runtime by the Angular app — must execute in browser context
+- Submission endpoint: `POST /oneclick-ui/api/company/{id}/publication/{uuid}/application` (DataDome protected, browser-only)
+- Payload: `{ profile, metadata, answers, consent, consentDecision, creator, seonSession, serverTrackingParams, utmTracking }`
+
+**URL formats handled by `_parse_sr_url()`:**
+1. Standard: `https://jobs.smartrecruiters.com/{company}/{postingId}` → `(company, postingId)`
+2. Title slug: `.../744000118333897-senior-engineer` → strips slug, returns numeric ID
+3. Oneclick-ui: `.../oneclick-ui/company/{company}/publication/{uuid}` → `(company, uuid)`
+
+**ATS classifier:** `jobs.smartrecruiters.com` or `careers.smartrecruiters.com` → `"smartrecruiters"`
+
+### e-Merge IT Recruitment discovery + ATS adapter (Phase 2.3e)
+
+e-Merge (e-merge.co.za) is a niche South African IT recruitment agency with an active job board (~60+ listings). WordPress site with category-paginated listings and Contact Form 7 (CF7) apply forms. Bot detection: none — plain httpx works cleanly (Level 1).
+
+**Discovery:** Category-based (not keyword-driven) — site organises by tech domain: `/java-jobs/`, `/cloud-jobs/`, `/c-net-jobs/`, `/data-jobs/`, `/web-mobile-jobs/`, `/devops-jobs/`, `/security-jobs/`. Each page lists ~12 jobs; pagination at `/{category}/2/`, etc. `external_id = "emerge_{wp_post_id}"` using the CF7 `_wpcf7_container_post` hidden field. Company: actual client name if visible; `None` otherwise (e-Merge is the recruiter).
+
+**ATS apply (Playwright, Level 2):** Apply URL is the job detail page itself (CF7 form lives there). `get_form()` returns an empty `FormSpec` — CV is the only submission artefact. Flow: (1) navigate to job page via Playwright; (2) extract CF7 hidden fields (`post_id`, `form_id`, `unit_tag`) stored as JSON in `board_token`; (3) upload CV via `input[type="file"]`; (4) handle reCAPTCHA (v3 invisible auto-passes via stealth; v2 checkbox via `CaptchaSolver`); (5) submit and wait for `.wpcf7-mail-sent-ok` or JSON `{"status":"mail_sent"}`. No credentials required.
+
+**ATS classifier:** `"e-merge.co.za" in host` → `"emerge"`
+
+### Email ATS adapter (mailto: apply paths)
+
+When a job's `apply_url` is a `mailto:` link (or a plain email address), the standard ATS automation path doesn't apply. `EmailATSAdapter` handles these by composing and sending an application email via `GmailClient`.
+
+**What it does:** Constructs an email with the candidate's cover letter as the body and CV as an attachment. The From address uses the `+app{id}` alias scheme so Phase 5b Gmail monitoring can link employer replies to the application automatically.
+
+**`get_form():`** Returns a minimal `FormSpec` with a single `textarea` field for the email body — pre-filled with the cover letter generated by Phase 4c. `ApplicationRunner` runs the resolver pass as normal so the cover letter is included in `submitted_form_json`.
+
+**`submit():`** Calls `GmailClient.send_message()`. If `gmail_client` was not injected (not configured), returns `ApplicationResult(success=False)` with a clear message — never raises.
+
+**ATS classifier:** `apply_url.startswith("mailto:")` or regex match of plain email address → `"email"`
+
+### LLM fit signal (Phase 2.2b scorer extension)
+
+`envoy/scoring/llm_fit.py` adds an LLM-backed signal that evaluates job description + candidate profile and returns a bounded adjustment in `{-0.10, -0.05, 0.00, +0.05, +0.10}` applied to the deterministic `final_score`. The LLM reads what the deterministic scorer cannot: tech stack alignment, seniority match, role quality signals, and red flags in the description.
+
+**How it works:**
+- Categorical fit level → score delta: `excellent +0.10`, `good +0.05`, `neutral 0.00`, `poor -0.05`, `bad -0.10`
+- Results cached in SQLite keyed on `(job_id, candidate_fit_hash)` — LLM called once per job per candidate profile state
+- Skipped if description < 100 chars (nothing useful to read)
+- Applied after deterministic scorer; final score clamped to [0, 1]
+
+### Location compatibility resolution (scorer)
+
+`envoy/scoring/location.py` provides LLM-backed location compatibility checking with SQLite caching. Used by `JobScorer` for jobs where the deterministic location signal (exact string match) is insufficient — e.g. "Cape Town" vs "CPT" or "Western Cape".
+
+**How it works:**
+- `resolve_location_compat(job_locations, candidate_locations, llm)` → `{job_location: compatible}` dict
+- Non-geographic terms (`remote`, `anywhere`, etc.) bypassed before LLM call
+- Cached by `(job_location_hash, candidate_locations_hash)` — avoids re-calling LLM for repeat combinations
+- Integrated into the `remote/location` scoring signal in `JobScorer`
+
+### OfferZen visibility monitor (Phase OZ)
+
+OfferZen is a reverse-recruitment platform where candidates are visible to companies. The candidate's profile goes live for 28 days, then enters a 14-day cooldown before they can reapply. Missing the reapply window means losing weeks of visibility.
+
+**What it does:** Polls the candidate's OfferZen dashboard, detects state transitions, and automatically clicks "Reapply to OfferZen" when the cooldown ends. After a successful reapply, sends a brief email to the Talent Advisor via `GmailClient`.
+
+**State cycle:** `vacant → submitted_for_review → live (28 days) → post_live/cooldown_period (14 days) → vacant`
+
+**How it works:**
+- `GET /candidate/{slug}/initial_state` (authenticated via persistent Chrome profile) — JSON response with `state`, `days_remaining`, TA name
+- If state not in `_NO_REAPPLY_STATES` (`live`, `submitted_for_review`, `unknown`), clicks the reapply button
+- Sends TA email via `GmailClient.send_message()` on successful reapply
+- Exposes `OfferZenStatus` dataclass: `state`, `days_remaining`, `reapplied`, `ta_name`
+- Entry point: `python -m envoy.platforms.offerzen` or `OfferZenMonitor(config, db, notifier, gmail_client).run()`
+
+**Key dependencies:** `BrowserManager` (authenticated Chrome profile), `GmailClient` (TA email).
+**Credentials:** OfferZen login stored in persistent Chrome profile — no separate credential entry.
+
+### Workday ATS Adapter (Phase 3e)
+Workday is the dominant ATS at enterprise companies — banks, telecoms, large
+corps — and the most common `ats_type` discovered via PNet and JobSpy listings.
+Bot difficulty: **Level 3** (Cloudflare + Angular SPA + shadow DOM).
+
+**What it does:** Automates `get_form()` and `submit()` against Workday career
+pages (`myworkdayjobs.com` or company-hosted `wd3.myworkdayjobs.com`).
+
+**Apply flow (general Workday pattern):**
+1. Apply URL: `https://{company}.wd3.myworkdayjobs.com/en-US/{board}/job/{slug}/apply`
+2. Step 1 — My Information: name, address, phone, work auth, source
+3. Step 2 — My Experience: resume upload, work history, education (often pre-filled from profile)
+4. Step 3 — Application Questions: custom screening questions (varies by company)
+5. Step 4 — Self Identify: EEO/diversity fields (optional, skippable)
+6. Step 5 — Review + Submit
+
+**Technical challenges:**
+- **Shadow DOM** — Workday renders all inputs inside `<wd-input>` / `<wd-select>`
+  custom elements with shadow roots. Normal Playwright selectors don't reach them.
+  Use `page.locator("css=wd-input >> shadow=input")` or evaluate JS directly:
+  `element.shadowRoot.querySelector('input')`
+- **Angular SPA routing** — page advances without navigation events. Poll for
+  `aria-current="step"` progression or URL hash changes instead of
+  `wait_for_navigation()`
+- **Resume upload** — Workday accepts PDF via a standard `<input type="file">`
+  inside a shadow root. Set the file path via `input_handle.set_input_files(path)`
+  after piercing the shadow root
+- **Work history pre-fill** — many Workday forms parse the uploaded resume via
+  their own OCR and pre-fill work history fields. Wait for the parse to complete
+  (spinner disappears) before proceeding
+- **EEO/diversity fields** — always optional; answer "Prefer not to say" /
+  "Decline to state" for all fields unless the candidate has a preference
+
+**`get_form()` strategy:**
+Navigate step by step, scraping each step's questions into a flat `FormSpec`.
+Tag each question with `step` metadata so `submit()` knows which page to fill it
+on. Workday does not expose a JSON schema for questions — scraping is the only path.
+
+**`submit()` strategy:**
+Replay the step sequence, filling answers from `FilledForm`. On the Review page,
+assert the summary matches expected values before clicking Submit.
+
+**ATS classifier:**
+```python
+if "myworkdayjobs.com" in host or "workday.com" in host:
+    return "workday", None
+```
+
+**Board token:** Workday has no board token concept — the full apply URL is the
+identifier. Store `None` as the board token; the full `apply_url` on the job
+record is used directly.
+
+**Key dependencies:** `BrowserManager` (persistent Chrome profile), `CaptchaSolver`
+(Turnstile on some Workday instances), `envoy/ats/resolver.py` (L1 mappings for
+work auth, EEO fields).
+
+**New L1 mappings needed:**
+- `"authorized to work"` / `"work authorization"` → `work_authorization`
+- `"how did you hear"` / `"source"` → `"LinkedIn"` (hardcoded default)
+- `"race"` / `"ethnicity"` / `"gender"` / `"veteran"` / `"disability"` →
+  `"Prefer not to say"` / `"Decline to state"` (hardcoded defaults)
+
+**Caveat:** Workday customisation varies heavily per company. A phased approach
+is recommended — implement against 2–3 target companies first, then generalise.
+Use the ATS playbook Step 0 (classify bot difficulty, map flow in DevTools) for
+each new company before assuming the general adapter handles it.
 
 ### ATS two-phase apply (Phase 3)
 Every ATS adapter exposes two methods, not one:
@@ -277,17 +541,22 @@ User-typed answers are never stored raw. Before persisting to `learned_answers`:
 
 ### Application states
 ```
-pending → form_fetched → ready_to_submit → submitted
+pending → form_fetched → ready_to_submit → submitted          ← auto mode
+                │                │
+                │                └─► awaiting_approval ──── user approves ──► submitted   ← manual mode
+                │                                       └─── user rejects ──► rejected
                 │
                 └─► needs_input  ←── user resolves ──► ready_to_submit
 
 pending ──────────────────────────────────────────────► ats_blocked
 form_fetched ─────────────────────────────────────────► ats_blocked
 ready_to_submit ──────────────────────────────────────► ats_blocked
+awaiting_approval ────────────────────────────────────► ats_blocked
                                                               │
                                               user unblocks ──► [resumes from prior state]
 ```
 Applications in `needs_input` are held. Nothing is submitted until all required questions resolved.
+In manual approve mode, applications in `awaiting_approval` are also held — see Phase 4g.
 
 **ATS blocking** (`ats_blocked` state): any ATS adapter method (`get_form` or
 `submit`) may raise `ATSBlockedError` when it detects a bot-protection wall
@@ -391,6 +660,7 @@ Settings exposed in the dashboard UI:
 | `salary_floor` + currency | Number input |
 | `remote_ok` | Toggle |
 | `candidate.roles` / `locations` | Tag inputs |
+| `application_mode` (`auto` / `manual`) | Toggle |
 
 ### IP rotation
 Mullvad VPN rotation script available for rate-limited sources. Interface:
@@ -524,6 +794,54 @@ before any reply is sent. Never auto-accepts — candidate always confirms.
 
 **Caveat:** Does not auto-send replies. Human approval gate is mandatory — same
 constraint as Phase 11b draft replies.
+
+### Job Alert Email Adapter Pattern (Phase 5e)
+
+Automated job alert emails from boards (e.g. Career Junction's "Instant Job Alert")
+are parsed into `Job` objects and piped through the discovery → enrich → score pipeline
+rather than treated as recruiter outreach.
+
+**What it does:** `EmailMonitor._process_message()` checks each inbound email against
+registered `BaseJobAlertAdapter` instances before the `EmailClassifier`. On a match the
+job is handed to `DiscoveryHandler.process()` and the email is logged with
+`category="job_alert"`. No recruiter classification runs for alert emails.
+
+**How it works:**
+- `envoy/email/adapters/base.py` — `BaseJobAlertAdapter(ABC)`: `detect(sender, subject, body) -> bool`,
+  `parse(headers, body) -> Job | None`. `@register_alert` + `_ALERT_REGISTRY` mirrors the
+  discovery adapter pattern exactly.
+- `envoy/email/adapters/__init__.py` — side-effect imports trigger `@register_alert`.
+- `EmailMonitor.__init__` loads all registered adapters via `get_alert_adapters()` and
+  accepts an optional `discovery_handler: DiscoveryHandler | None`.
+- Insert point: after `db.log_email()`, before `classifier.classify()`. On `detect()` hit,
+  `parse()` is attempted; on success, `handler.process([job])` runs and monitor returns early.
+  If `parse()` returns None, logs a warning and falls through to the classifier (fail gracefully).
+  `break` after `detect()` — one adapter owns an email; don't try others after a hit.
+
+**`CareerJunctionAlertAdapter`** (`name = "careerjunction_alert"`):
+- `detect()`: sender must contain `@comms.careerjunction.co.za` AND body/subject must match
+  `"instant job alert"` (case-insensitive).
+- `parse()`: extracts `job_id` from `"Job \d+"`, title from subject, company from
+  `"Posted DD Mon YYYY by {company}"`, location from the line immediately before `"Posted"`,
+  salary from `"R Undisclosed"` / `"R 800,000 - R 1,200,000"` (with `(?<!\w)R` lookbehind to
+  avoid matching job refs like "PR000737"), tags from "Desired Skills:" block + contract/seniority
+  patterns. Apply URL constructed deterministically: `/application/apply-link/{job_id}`.
+- `source = "careerjunction_alert"` — dedup hash (company+title+apply_url) cross-dedupes correctly
+  against `source="careerjunction"` scraper jobs.
+
+**No config flags** — adapters are always active; `detect()` is the gate.
+**`discovery_handler=None`** is safe — email still logged as `"job_alert"`, monitor returns early.
+**`"job_alert"` is silent** — added to `VALID_CATEGORIES` (for LLM output validation) and
+`_SILENT` (no Discord ping; alert emails are high-volume and informational).
+
+**Key dependencies:** `envoy/email/monitor.py`, `envoy/discovery/handler.py` (injected),
+`envoy/email/adapters/base.py`, `envoy/email/adapters/careerjunction.py`.
+
+**Adding a new board alert adapter:**
+1. Create `envoy/email/adapters/<board>.py`, subclass `BaseJobAlertAdapter`, apply `@register_alert`
+2. Implement `detect()` (sender domain primary, subject/body secondary)
+3. Implement `parse()` → `Job` with `source="<board>_alert"`, `external_id="<board>_{id}"`
+4. Import in `envoy/email/adapters/__init__.py`
 
 ### Phase 11 — Inbound Outreach Handling
 
@@ -692,6 +1010,66 @@ ack thread is the channel. One follow-up per application only, never repeated.
 Template is personalised with role title and company name. Follow-up is logged
 in `email_log` and the application marked `follow_up_sent`.
 
+### Role-fit scoring signal + multi-domain discovery (Phase 2.3b / scorer)
+
+**Problem solved:** The discovery handler previously hard-dropped any job whose title didn't regex-match `candidate.roles`. This blocked cross-domain roles (Business Analyst, PM) and SWE synonyms (Platform Engineer). Filtered jobs were never stored or scored.
+
+**What changed:**
+- Title regex filter removed from `DiscoveryHandler._should_filter` — only location/remote hard constraints remain.
+- New `role_fit` signal added to `JobScorer` — deterministic domain keyword classification replaces the title gate.
+- `CandidateProfile` gains `role_domains: list[str]` (e.g. `["swe", "ba"]`) and `skills: list[str]`.
+- `ScoringWeightsConfig` gains `role_fit: float = 0.30`.
+
+**Signal logic:** job title classified into a domain via `_DOMAIN_KEYWORDS` map (`swe`, `ba`, `pm`, `data`, `mgmt`). Domain matches `role_domains` → 1.0. Domain doesn't match → 0.1 (penalised, not disqualified). No domain match (ambiguous title) or `role_domains` unconfigured → `contributed=False` (neutral, no effect on score). The `_weighted_average` helper re-normalises over contributing signals only, so adding `role_fit` never changes existing scores when `role_domains=[]`.
+
+**Application ordering:** `get_applicable_jobs` already had `ORDER BY score DESC` — no change needed. Best-matching jobs (by final_score) are submitted first within the daily limit.
+
+### Multithreaded discovery + WAL mode (Phase 2.3b)
+
+**What changed:** `DiscoveryOrchestrator.run()` now runs adapter `fetch()` calls concurrently using `concurrent.futures.ThreadPoolExecutor`. Handle (DB write) remains single-threaded.
+
+**Four-pass pattern:**
+1. `ThreadPoolExecutor` — all primary adapters fetch concurrently (network I/O bound)
+2. Sequential — `handler.process()` for each primary result (writes board tokens to DB)
+3. `ThreadPoolExecutor` — all secondary adapters fetch concurrently (board tokens now available)
+4. Sequential — `handler.process()` for each secondary result
+
+**Thread safety:** All primary adapters are stateless HTTP fetchers — safe to call concurrently. Remotive file cache gets a `threading.Lock` on `_save_cache()`. Secondary adapters (Greenhouse, Lever, SmartRecruiters) must run after primaries are fully handled (they need board tokens). This is preserved by the four-pass structure.
+
+**WAL mode:** `PRAGMA journal_mode=WAL` + `PRAGMA synchronous=NORMAL` added to `DatabaseTracker.__init__`. Enables concurrent dashboard reads during discovery writes without locking. No schema changes required.
+
+**Config:** `discovery.max_workers: int = 4` (range 1–16). Exposed in `config.yaml` and seeded to the settings DB.
+
+### PNet discovery adapter (Phase 2.3e)
+PNet (pnet.co.za), SA's largest general-purpose job board (Stepstone-powered), uses
+HTML scraping — no public JSON API exists. Plain `httpx` works without cookies or
+credentials (Level 1 bot difficulty, confirmed 2026-04-06).
+
+**What it does:** Discovers job listings via a two-step HTML scrape:
+1. Search results page (`/jobs/{keyword}?page=N&ag={age_filter}`) — collects
+   job detail URLs using the stable `data-at="job-item-title"` attribute
+2. Each job detail page — extracts the embedded LD+JSON `JobPosting` schema for
+   full data (title, company, location, `datePosted`, `employmentType`, description)
+
+**How it works:**
+- `search_terms` from `config.discovery.pnet` (falls back to `candidate.roles`)
+- Age filter params: `ag=age_1` (≤24h), `ag=age_7` (≤7 days), else no filter
+- Post-filtered by exact `datePosted` from LD+JSON after retrieval
+- Dedup by `external_id = "pnet_{numeric_id}"` across search terms
+- Polite crawling: 0.5s delay between detail page requests
+
+**Key dependencies:** `httpx`, `beautifulsoup4` (both already dependencies).
+
+**ATS classification:** `"pnet.co.za" in host → "pnet"`. Native PNet apply
+("I'm interested") requires a logged-in PNet account with a saved CV — not
+automatable without credentials. `apply_url` is the job detail page URL;
+`ats_type="pnet"` marks listings as currently unapplicable via automation.
+A dedicated PNet ATS adapter is deferred until there is demand for it.
+
+**Caveat:** Many PNet listings link out to external ATS (Greenhouse, Lever,
+SmartRecruiters, Workday). The ATS classifier will correctly reclassify
+those `apply_url` values when PNet is enabled and real apply URLs are resolved.
+
 ### Contract role classification at discovery (Phase 2.3f)
 Job listings don't reliably label themselves as contract vs. permanent.
 Classification happens in two passes:
@@ -757,6 +1135,79 @@ ir35_preference: str | None = None   # "outside_only", "either", None
 Dashboard jobs view gains a `role_type` filter and displays rate (contract)
 or salary (permanent) conditionally.
 
+### RAG Search — Vector Embeddings (Phase 2.4)
+Adds semantic vector search to the job corpus and answer bank using local
+embeddings. Zero new infrastructure — all vectors stored in SQLite via the
+`sqlite-vec` extension.
+
+**What it does:** Embeds job descriptions at storage time and answer bank entries
+at save time, enabling semantic similarity queries across both corpora.
+
+**Embedding model:** `nomic-embed-text` via Ollama (137M params, ~200MB, runs
+alongside the main Qwen model without GPU contention — it runs on CPU fast enough
+for batch embedding). Produces 768-dimensional vectors.
+
+**Storage:** `sqlite-vec` SQLite extension — a single `.so` loaded at connection
+time, no separate service. Adds a virtual `vec_jobs` table and `vec_answers` table
+alongside existing schema.
+
+```sql
+CREATE VIRTUAL TABLE vec_jobs USING vec0(
+    job_id INTEGER PRIMARY KEY,
+    embedding FLOAT[768]
+);
+
+CREATE VIRTUAL TABLE vec_answers USING vec0(
+    answer_id INTEGER PRIMARY KEY,
+    embedding FLOAT[768]
+);
+```
+
+**Where embeddings are generated:**
+- `DiscoveryHandler` — embed `job.description` after storing a new job record
+- `AnswerResolver` — embed `learned_answer.normalized_answer` + `question_label`
+  after saving a new answer bank entry
+
+**Three use cases:**
+
+**1. Answer bank semantic matching (replaces LLM semantic check)**
+Current flow: exact hash → LLM semantic check. New flow: exact hash → vector
+cosine similarity (threshold 0.85) → LLM check only if similarity is in the
+ambiguous 0.7–0.85 range. Reduces LLM calls on the hot path of every application.
+
+**2. Phase 7f gap analysis**
+Instead of running LLM extraction over every JD at analysis time, embed the
+query "required skills and qualifications" and retrieve the top-K most
+representative JDs via similarity search. Run LLM extraction only over that
+sample rather than the full corpus. Scales gracefully to 10K+ stored jobs.
+
+**3. Dashboard semantic job search**
+`GET /api/jobs?q=<query>` — embed the query string, return jobs ranked by
+cosine similarity to their stored JD embedding. Lets the candidate search
+"cloud infrastructure with Terraform" and get semantically relevant listings
+regardless of exact wording.
+
+**New dependency:** `sqlite-vec` (Python binding: `sqlite-vec` on PyPI).
+Load at DB connection time:
+```python
+import sqlite_vec
+conn.enable_load_extension(True)
+sqlite_vec.load(conn)
+conn.enable_load_extension(False)
+```
+
+**Embedding utility:** `envoy/llm/embeddings.py` — `embed(text: str) -> list[float]`
+wraps the Ollama `/api/embeddings` endpoint with the `nomic-embed-text` model.
+Batch variant `embed_batch(texts: list[str])` for initial corpus indexing.
+
+**Backfill:** On first run after Phase 2.4 is deployed, a one-time migration
+embeds all existing job descriptions and answer bank entries. Progress logged;
+safe to interrupt and resume (skip rows where `vec_jobs.job_id` already exists).
+
+**Caveat:** `sqlite-vec` requires a compiled `.so` for the target platform. Test
+on the deployment machine before shipping — pre-built wheels exist for Linux
+x86_64 and macOS arm64 but may not cover all configurations.
+
 ### Ghosting signal (Phase 2.2b.1)
 Ghosting is tracked at the **company** level so it applies to all future
 listings from that company automatically.
@@ -802,6 +1253,50 @@ field appear together, they are treated as a pair and formatted accordingly.
 save time using `phonenumbers.parse()` — reject invalid values early rather
 than failing silently at form-fill time.
 
+### Manual Approve Mode (Phase 4g)
+A global setting (`application_mode`: `auto` | `manual`, default `auto`) that
+controls whether `ApplicationRunner` submits automatically or holds for user
+approval.
+
+**What it does:** In `manual` mode, once an application reaches `ready_to_submit`
+(form resolved, CV tailored, cover letter generated, answers prepared), the runner
+pauses and transitions the application to `awaiting_approval` instead of submitting.
+The candidate reviews everything in the dashboard and explicitly approves or rejects
+before any submission occurs.
+
+**How it works:**
+- `ApplicationRunner` checks `settings["application_mode"]` after the resolver pass
+- If `manual`: transition to `awaiting_approval`, fire a Discord notification, stop
+- If `auto`: proceed to `submit()` as before
+- `POST /api/applications/{id}/approve` → transitions `awaiting_approval → ready_to_submit`
+  and immediately re-queues the application for submission on the next runner cycle
+- `POST /api/applications/{id}/reject` → transitions `awaiting_approval → rejected`
+  with an optional `notes` field for the candidate's reason
+
+**Dashboard approval panel:**
+The `awaiting_approval` queue surfaces in the Applications view (same panel as
+`needs_input` and `ats_blocked`) with a distinct "Pending Approval" badge.
+Clicking a row opens a full review panel showing:
+- Answer audit table (same as post-submission audit view from Phase 4e)
+- Tailored CV diff — highlights what changed from the base CV for this job
+- Cover letter text
+- Job description + company enrichment summary
+- **Approve** and **Reject** buttons
+
+**Discord notification:** fires when an application enters `awaiting_approval`
+(category: `awaiting_approval`, emoji: 👀) so the candidate knows there's
+something to review without having to poll the dashboard.
+
+**Switching modes mid-run:** changing `application_mode` from `auto` to `manual`
+does not affect already-submitted applications. Applications already in
+`awaiting_approval` are unaffected if the mode is switched back to `auto` — they
+still require explicit approval. Only new `ready_to_submit` transitions respect the
+current mode setting.
+
+**Key dependency:** Phase 4e (audit log) — the approval panel reuses the same
+`submitted_form_json` / `tailored_cv_json` infrastructure, just before submission
+rather than after.
+
 ### Interview prep kit (Phase 3c)
 When an application transitions to `interview_scheduled`, the agent generates
 a prep kit via LLM and stores it on the application record.
@@ -811,15 +1306,62 @@ Inputs to the LLM call:
 - Company enrichment data (Glassdoor, Levels, layoff history)
 - Candidate profile + portfolio
 - Application answers submitted (from `submitted_form_json`)
+- Relevant stories from the candidate's story bank (see below)
 
 Output (structured JSON stored in `applications.prep_kit_json`):
 - Likely interview questions (technical + behavioural)
-- Suggested talking points per question
+- Suggested talking points per question, with relevant story bank entries surfaced per question
 - Company-specific context (recent news, culture signals, known interview style)
 - Questions the candidate should ask the interviewer
 
 Surfaced in the dashboard Applications view as a "Prep Kit" panel when the
 application status is `interview_scheduled` or later.
+
+#### Story bank
+A persistent library of STAR+Reflection narratives tied to the candidate profile.
+Each story covers one experience and is reusable across multiple prep kits.
+
+**STAR+Reflection format:**
+- **Situation** — context and background
+- **Task** — what you were responsible for
+- **Action** — what you specifically did
+- **Result** — measurable outcome
+- **Reflection** — what you learned or would do differently
+
+**Schema** (new `story_bank` table):
+```sql
+CREATE TABLE story_bank (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,          -- short label, e.g. "Led migration to microservices"
+    situation TEXT NOT NULL,
+    task TEXT NOT NULL,
+    action TEXT NOT NULL,
+    result TEXT NOT NULL,
+    reflection TEXT,
+    tags TEXT,                    -- JSON array, e.g. ["leadership", "technical", "conflict"]
+    created_at TIMESTAMP,
+    updated_at TIMESTAMP
+);
+```
+
+**How it is used at prep time:**
+The LLM receives all story bank entries as context alongside the job description.
+For each behavioural question generated, it selects the most relevant story and
+includes it as a suggested answer scaffold. The candidate sees: question → suggested
+story → talking points, not a blank page.
+
+**Dashboard integration:**
+- New "Story Bank" tab in the candidate profile section (alongside portfolio)
+- CRUD: add, edit, delete stories
+- Tag filtering — surface stories by theme (leadership, technical, failure, etc.)
+- Each Prep Kit panel shows which stories were matched to which questions, with
+  a link back to the full story for editing before the interview
+
+**Story authoring flow:**
+Stories are written manually by the candidate in the dashboard. The LLM can assist
+by suggesting a story structure given a free-text description, but the candidate
+always reviews and saves the final version. Stories accumulate over time across all
+applications — not regenerated per job.
 
 ### Email monitor (Phase 5a/5b/5c)
 Monitors a dedicated Gmail inbox for employer responses. Inbox address comes
@@ -912,7 +1454,7 @@ injection constraints in the Constraints section.
 
 ---
 
-## LLM Infrastructure — Decided: AX52 + Qwen 2.5 32B
+## LLM Infrastructure — Decided: Local machine + Qwen 2.5 7B
 
 Speed is not a priority. The agent runs in batches. Key requirements are:
 - Large context window (company profile + job description + candidate profile + portfolio)
@@ -920,18 +1462,25 @@ Speed is not a priority. The agent runs in batches. Key requirements are:
 
 ### Decision
 
-**Server:** Hetzner AX52 (64GB RAM, €49/mo)
-**Model:** Qwen 2.5 32B Q4_K_M (~22GB RAM, 32K context window)
+**Server:** Local machine (AMD RX 6600, 8 GB GDDR6 VRAM)
+**Model:** Qwen 2.5 7B Q4_K_M (~4.5 GB VRAM, fits comfortably with KV cache headroom)
 **LLM server:** Ollama (REST API on :11434, easy model swaps)
 
-Qwen 2.5 is best-in-class for structured output and categorisation — the primary
-use cases here. Gemma 3 27B was considered; it fits more comfortably in RAM (~17GB)
-and has a 128K context window, but Qwen 2.5 32B consistently outperforms it on
-instruction following and structured JSON tasks, and the extra context window is
-not needed (see audit below).
+Local operation was chosen over a dedicated server (Hetzner AX52 was previously
+considered) to minimise infrastructure complexity and cost. The RX 6600 runs Ollama
+via ROCm on Linux. If Ollama doesn't auto-detect the GPU, set
+`HSA_OVERRIDE_GFX_VERSION=10.3.0` before starting `ollama serve`.
 
-`gemma3:4b` remains in use for the CAPTCHA vision solver — it is fast and cheap
-for that specific visual task and does not compete with the main model for RAM.
+**Throughput:** ~40 t/s generation on GPU vs ~2 t/s on the AX52 CPU with 32B.
+At 40 t/s, the LLM processes a full application (CV tailoring + cover letter +
+answer generation) in ~1–2 minutes — well within any realistic daily cap.
+
+Qwen 2.5 7B is best-in-class for structured output at its size class. The 7B model
+fits in 8 GB VRAM with room for the KV cache at the context sizes used here (p90
+total context ~10,600 tokens — Qwen 2.5 7B supports 128K context natively).
+
+`gemma3:4b` remains in use for the CAPTCHA vision solver — it fits alongside the
+main model in VRAM and does not compete for GPU resources during inference.
 
 ### Context audit (Phase 4a.1 — measured 2026-04-06)
 
@@ -960,8 +1509,8 @@ Job description distribution across 20 real listings:
 
 *p95 is a single outlier (70K-char firmware spec). All other listings are under 8,400 tokens.
 
-**AX52's 32K context limit is sufficient.** p95 total context is 26,314 tokens —
-6,454 tokens (19%) of headroom remaining.
+**Qwen 2.5 7B's 128K context window is more than sufficient.** p95 total context is 26,314 tokens —
+well within limits with large headroom.
 
 **Safeguard:** truncate job descriptions at 10K tokens before any LLM call. This
 keeps every context under 14K, eliminates tail risk, and has no quality impact
@@ -1063,6 +1612,8 @@ Key naming: `<service>_<credential_type>`
 | `gmail_client_id` | Email monitor (Phase 5) |
 | `gmail_client_secret` | Email monitor (Phase 5) |
 | `gmail_refresh_token` | Email monitor (Phase 5) |
+| `executive_placements_username` | EP ATS adapter |
+| `executive_placements_password` | EP ATS adapter |
 
 ---
 
@@ -1179,6 +1730,34 @@ application manually. Document:
 8. **2FA / OTP** — is there an OTP step? Where does the code come from?
 
 Write these down before touching any code.
+
+#### 0d. Verify any API endpoints actually exist before designing around them
+
+Third-party documentation, blog posts, and even official API docs sometimes describe
+endpoints that are private, deprecated, or simply wrong. Before designing a discovery
+adapter that depends on a specific API endpoint, hit it:
+
+```python
+import httpx
+r = httpx.get("https://api.example.com/v1/jobs?q=engineer", timeout=10)
+print(r.status_code, r.text[:300])
+```
+
+**What to check:**
+- 200 + expected JSON schema → endpoint exists, design around it
+- 404 → endpoint doesn't exist; look for an alternative (per-company API, scrape, RSS)
+- 401/403 → endpoint exists but requires auth — find out what kind before committing
+- 429 → exists but rate-limited; note limits before deciding on pagination strategy
+- 502/503 → exists but unstable; add aggressive retry logic
+
+**SmartRecruiters lesson:** The plan initially assumed `api.smartrecruiters.com/v1/postings?q=`
+existed as a public global search endpoint (documented in multiple places online). It 404s.
+The only working unauthenticated endpoint is per-company: `/v1/companies/{id}/postings`.
+This changed the entire adapter design from primary (global search) to secondary (per-company,
+DB-driven). Discovering this after writing code would have meant a complete rewrite.
+
+**Rule:** Always `curl` or `httpx.get()` every API endpoint you plan to use **before** writing
+the adapter. One request can save hours of implementation work on a dead end.
 
 ---
 

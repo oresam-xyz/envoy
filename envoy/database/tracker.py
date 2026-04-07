@@ -83,6 +83,23 @@ CREATE TABLE IF NOT EXISTS status_history (
     changed_at     TEXT NOT NULL,
     notes          TEXT
 );
+
+CREATE TABLE IF NOT EXISTS location_compat_cache (
+    job_location    TEXT NOT NULL,
+    candidate_hash  TEXT NOT NULL,
+    compatible      INTEGER NOT NULL,   -- 1 = within commuting distance, 0 = too far
+    cached_at       TEXT NOT NULL,
+    PRIMARY KEY (job_location, candidate_hash)
+);
+
+CREATE TABLE IF NOT EXISTS llm_score_cache (
+    job_id          INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    candidate_hash  TEXT NOT NULL,
+    adjustment      REAL NOT NULL,      -- one of {-0.10, -0.05, 0.00, +0.05, +0.10}
+    reasoning       TEXT,               -- one-sentence LLM explanation
+    cached_at       TEXT NOT NULL,
+    PRIMARY KEY (job_id, candidate_hash)
+);
 """
 
 
@@ -99,6 +116,8 @@ class DatabaseTracker:
         self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
         self._create_tables()
 
     def close(self) -> None:
@@ -209,6 +228,52 @@ class DatabaseTracker:
         self._conn.execute(
             "UPDATE jobs SET canonical_job_id = ? WHERE id = ?",
             (canonical_job_id, job_id),
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Location compatibility cache
+    # ------------------------------------------------------------------
+
+    def get_location_compat(self, job_location: str, candidate_hash: str) -> bool | None:
+        """Return cached compatibility result, or None if not yet cached."""
+        row = self._conn.execute(
+            "SELECT compatible FROM location_compat_cache "
+            "WHERE job_location = ? AND candidate_hash = ?",
+            (job_location, candidate_hash),
+        ).fetchone()
+        return bool(row["compatible"]) if row is not None else None
+
+    def save_location_compat(self, entries: list[tuple[str, str, bool]]) -> None:
+        """Persist (job_location, candidate_hash, compatible) tuples."""
+        now = _now()
+        self._conn.executemany(
+            "INSERT OR REPLACE INTO location_compat_cache "
+            "(job_location, candidate_hash, compatible, cached_at) VALUES (?, ?, ?, ?)",
+            [(loc, h, int(compat), now) for loc, h, compat in entries],
+        )
+        self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # LLM score cache
+    # ------------------------------------------------------------------
+
+    def get_llm_score_cache(self, job_id: int, candidate_hash: str) -> tuple[float, str] | None:
+        """Return (adjustment, reasoning) from cache, or None if not cached."""
+        row = self._conn.execute(
+            "SELECT adjustment, reasoning FROM llm_score_cache "
+            "WHERE job_id = ? AND candidate_hash = ?",
+            (job_id, candidate_hash),
+        ).fetchone()
+        return (row["adjustment"], row["reasoning"] or "") if row is not None else None
+
+    def save_llm_score_cache(self, entries: list[tuple[int, str, float, str]]) -> None:
+        """Persist (job_id, candidate_hash, adjustment, reasoning) tuples."""
+        now = _now()
+        self._conn.executemany(
+            "INSERT OR REPLACE INTO llm_score_cache "
+            "(job_id, candidate_hash, adjustment, reasoning, cached_at) VALUES (?, ?, ?, ?, ?)",
+            [(job_id, h, adj, reason, now) for job_id, h, adj, reason in entries],
         )
         self._conn.commit()
 
@@ -466,6 +531,10 @@ class DatabaseTracker:
     def get_jobs_for_scoring(self) -> list[sqlite3.Row]:
         """Return all non-disqualified jobs with a company_id, joined to companies.
 
+        Jobs disqualified solely for location_mismatch are included so that
+        rescore_all() can re-evaluate them via the LLM geo-resolver (which handles
+        cases like "Western Cape" being compatible with candidate location "Cape Town").
+
         Column aliases avoid collisions between jobs.company (text) and the
         company object fields.
         """
@@ -479,7 +548,7 @@ class DatabaseTracker:
                    c.name AS company_obj_name,
                    c.domain AS company_obj_domain
             FROM jobs j JOIN companies c ON j.company_id = c.id
-            WHERE j.status != 'disqualified'
+            WHERE (j.status != 'disqualified' OR j.disqualify_reason = 'location_mismatch')
             ORDER BY j.discovered_at DESC
             """
         ).fetchall()
@@ -735,6 +804,7 @@ class DatabaseTracker:
         _add("scoring.weights.salary",       config.scoring.weights.salary)
         _add("scoring.weights.recency",      config.scoring.weights.recency)
         _add("scoring.weights.remote",       config.scoring.weights.remote)
+        _add("scoring.weights.role_fit",     config.scoring.weights.role_fit)
 
         # Limits
         _add("limits.max_applications_per_day", config.limits.max_applications_per_day)
@@ -751,6 +821,7 @@ class DatabaseTracker:
         # Discovery
         _add("discovery.company_cache_ttl_days", config.discovery.company_cache_ttl_days)
         _add("discovery.remotive_cache_hours",   config.discovery.remotive_cache_hours)
+        _add("discovery.max_workers",            config.discovery.max_workers)
         _add("discovery.sources.remoteok",        config.discovery.sources.remoteok)
         _add("discovery.sources.remotive",        config.discovery.sources.remotive)
         _add("discovery.sources.hn_who_is_hiring", config.discovery.sources.hn_who_is_hiring)
@@ -964,6 +1035,11 @@ class DatabaseTracker:
         return self._conn.execute(
             "SELECT * FROM applications WHERE gmail_thread_id = ?", (thread_id,)
         ).fetchone()
+
+    def get_all_applications(self) -> "list[sqlite3.Row]":
+        """Return all application rows (id + full row). Used by the email monitor
+        to reverse hashed +alias tags without a dedicated lookup column."""
+        return self._conn.execute("SELECT * FROM applications").fetchall()
 
     def update_application_email_status(
         self,

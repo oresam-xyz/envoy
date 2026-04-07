@@ -52,6 +52,8 @@ class FilledForm:
     answers: list[FilledAnswer]
     resume_path: str
     cover_letter: str | None
+    app_id: int | None = None  # enables +app{id} From alias in EmailATSAdapter
+    attachment_filename: str | None = None  # overrides tmp filename on CV attachment
 
 
 @dataclass

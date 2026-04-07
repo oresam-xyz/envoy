@@ -25,15 +25,22 @@ from typing import TYPE_CHECKING
 import httpx
 
 from envoy.application.runner import ApplicationRunner
+from envoy.ats.careerjunction import CareerJunctionATSAdapter
+from envoy.ats.email import EmailATSAdapter
+from envoy.ats.emerge import EmergeATSAdapter
+from envoy.ats.executive_placements import ExecutivePlacementsATSAdapter
+from envoy.ats.hire_resolve import HireResolveATSAdapter
 from envoy.ats.greenhouse import GreenhouseAdapter
 from envoy.ats.indeed import IndeedATSAdapter
 from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
+from envoy.ats.smartrecruiters import SmartRecruitersATSAdapter
 from envoy.browser.manager import BrowserManager
 from envoy.candidate.profile import load_profile
 from envoy.captcha.solver import CaptchaSolver
 from envoy.config import AppConfig, load_config, load_config_from_db
 from envoy.credentials.store import CredentialsStore
+from envoy.email.notifier import DiscordNotifier
 from envoy.database.migration import apply_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
@@ -85,8 +92,18 @@ class Orchestrator:
             MockBoardATSAdapter(),
             GreenhouseAdapter(),
             LeverATSAdapter(),
+            SmartRecruitersATSAdapter(self._browser),
+            CareerJunctionATSAdapter(self._browser),
             IndeedATSAdapter(self._browser, _captcha, _gmail, self._llm),
+            ExecutivePlacementsATSAdapter(self._browser, self._credentials_store),
+            EmergeATSAdapter(self._browser),
+            HireResolveATSAdapter(),
+            EmailATSAdapter(_gmail),
         ]
+
+        # Discord notifier — optional; skipped if webhook not configured
+        webhook = self._credentials_store.get("discord_webhook_url")
+        self._notifier = DiscordNotifier(webhook)
 
         # Email monitor — optional; skipped if credentials/profile unavailable
         self._monitor = self._init_email_monitor()
@@ -132,7 +149,15 @@ class Orchestrator:
                     extra={"phase": "orchestrator", "action": "email_monitor_init"},
                 )
                 return None
-            monitor = EmailMonitor(self._db, self._credentials_store, profile.email, llm_client=self._llm)
+            from envoy.discovery.handler import DiscoveryHandler
+            _alert_handler = DiscoveryHandler(self._config, self._db)
+            monitor = EmailMonitor(
+                self._db,
+                self._credentials_store,
+                profile.email,
+                llm_client=self._llm,
+                discovery_handler=_alert_handler,
+            )
             logger.info(
                 "Email monitor initialised",
                 extra={"phase": "orchestrator", "action": "email_monitor_init", "email": profile.email},
@@ -213,6 +238,7 @@ class Orchestrator:
         applied, needs_input, apply_failed = self._apply_to_candidates(runner)
 
         emails = self._poll_email()
+        offerzen = self._monitor_offerzen()
 
         return {
             **discovery_summary,
@@ -223,6 +249,7 @@ class Orchestrator:
             "needs_input": needs_input,
             "apply_failed": apply_failed,
             "emails_processed": len(emails),
+            **offerzen,
         }
 
     # ------------------------------------------------------------------
@@ -324,6 +351,52 @@ class Orchestrator:
                 failed += 1
 
         return applied, needs_input, failed
+
+    def _monitor_offerzen(self) -> dict:
+        """Check OfferZen visibility state and reapply if eligible.
+
+        Skipped when offerzen.enabled is false or slug is not configured.
+        Respects check_interval_hours — skips if checked recently.
+        """
+        if not self._config.offerzen.enabled or not self._config.offerzen.slug:
+            return {}
+
+        from datetime import datetime, timezone
+
+        # Respect check_interval_hours — avoid hammering OfferZen
+        settings = self._db.get_settings()
+        last_checked_iso = settings.get("offerzen.last_checked", "")
+        if last_checked_iso:
+            try:
+                last_checked = datetime.fromisoformat(last_checked_iso)
+                interval_hours = self._config.offerzen.check_interval_hours
+                elapsed = (datetime.now(timezone.utc) - last_checked).total_seconds() / 3600
+                if elapsed < interval_hours:
+                    logger.info(
+                        "OfferZen check skipped (checked %.1fh ago, interval=%dh)",
+                        elapsed,
+                        interval_hours,
+                        extra={"phase": "offerzen", "action": "check_skipped"},
+                    )
+                    return {}
+            except ValueError:
+                pass
+
+        from envoy.platforms.offerzen import OfferZenMonitor
+
+        try:
+            monitor = OfferZenMonitor(self._config, self._db, self._notifier, self._init_gmail_client())
+            status = monitor.run()
+            return {
+                "offerzen_state": status.state,
+                "offerzen_live": status.is_live,
+            }
+        except Exception:
+            logger.exception(
+                "OfferZen monitor failed",
+                extra={"phase": "offerzen", "action": "monitor_error"},
+            )
+            return {}
 
     def _poll_email(self) -> list[dict]:
         """Poll the Gmail inbox. Returns processed email dicts (empty if monitor unavailable)."""

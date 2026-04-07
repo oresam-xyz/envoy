@@ -19,15 +19,19 @@ logger = logging.getLogger("envoy.email.notifier")
 # Categories to fire a notification for, and their display metadata.
 # category -> (emoji, label, mention_here)
 _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
-    "interview_invite": ("📅", "Interview Invite", False),
-    "offer":            ("🎉", "Job Offer",        True),
-    "assessment":       ("📝", "Assessment",       False),
-    "follow_up_needed": ("❗", "Follow-up Needed", False),
-    "unknown":          ("❓", "Unknown Email",    False),
+    "interview_invite":   ("📅", "Interview Invite",   False),
+    "offer":              ("🎉", "Job Offer",           True),
+    "assessment":         ("📝", "Assessment",         False),
+    "follow_up_needed":   ("❗", "Follow-up Needed",   False),
+    "unknown":            ("❓", "Unknown Email",      False),
+    # OfferZen visibility events
+    "offerzen_reapplied": ("🔄", "OfferZen Reapplied", False),
+    "offerzen_live":      ("✅", "OfferZen Live",       False),
+    "offerzen_cooldown":  ("⏳", "OfferZen Cooldown",   False),
 }
 
 # Silent categories — never post
-_SILENT = {"rejection", "automated_ack"}
+_SILENT = {"rejection", "automated_ack", "job_alert"}
 
 
 class DiscordNotifier:

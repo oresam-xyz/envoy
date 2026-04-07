@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +30,7 @@ logger = logging.getLogger("envoy.discovery.adapters.remotive")
 _API_URL = "https://remotive.com/api/remote-jobs"
 _CACHE_PATH = Path.home() / ".envoy" / "remotive_cache.json"
 _RETRY_DELAYS = (1.0, 2.0, 4.0)  # seconds between retries
+_CACHE_LOCK = threading.Lock()    # guards concurrent writes to _CACHE_PATH
 
 
 @register
@@ -75,16 +77,17 @@ class RemotiveAdapter(BaseDiscoveryAdapter):
         return None
 
     def _save_cache(self, jobs: list[dict]) -> None:
-        try:
-            _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-            _CACHE_PATH.write_text(
-                json.dumps(
-                    {"fetched_at": datetime.now(timezone.utc).isoformat(), "jobs": jobs},
-                    default=str,
+        with _CACHE_LOCK:
+            try:
+                _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                _CACHE_PATH.write_text(
+                    json.dumps(
+                        {"fetched_at": datetime.now(timezone.utc).isoformat(), "jobs": jobs},
+                        default=str,
+                    )
                 )
-            )
-        except Exception as exc:
-            logger.warning("Remotive: failed to write cache: %s", exc)
+            except Exception as exc:
+                logger.warning("Remotive: failed to write cache: %s", exc)
 
     # ------------------------------------------------------------------
     # HTTP

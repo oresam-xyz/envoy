@@ -1,12 +1,14 @@
 """
-Discovery orchestrator — Phase 2.3.
+Discovery orchestrator — Phase 2.3 / Phase 2.3b.
 
 Coordinates the full discovery pipeline across all enabled adapters:
   1. Load enabled adapters from registry
-  2. For each adapter: call fetch(), pass results to the handler
-  3. Aggregate HandlerResult statistics into a DiscoverySummary
-  4. Isolate adapter-level failures — one failing adapter does not stop others
-  5. Log a structured completion summary
+  2. Fetch from all primary adapters concurrently (ThreadPoolExecutor)
+  3. Handle primary results sequentially (single DB writer)
+  4. Fetch from all secondary adapters concurrently (board tokens now in DB)
+  5. Handle secondary results sequentially
+  6. Aggregate HandlerResult statistics into a DiscoverySummary
+  7. Isolate adapter-level failures — one failing adapter does not stop others
 
 Knows nothing about individual sources or storage — it delegates entirely to
 BaseDiscoveryAdapter (fetch) and DiscoveryHandler (process).
@@ -15,6 +17,7 @@ BaseDiscoveryAdapter (fetch) and DiscoveryHandler (process).
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 import envoy.discovery.adapters  # noqa: F401 — triggers all @register decorators
@@ -52,32 +55,77 @@ class DiscoveryOrchestrator:
         self._handler = handler
         self._browser = browser
 
-    def run(self) -> DiscoverySummary:
+    def run(self, limit: int | None = None) -> DiscoverySummary:
         """Run discovery and return an aggregated summary.
 
-        Two-pass execution:
-          Pass 1 — primary adapters fetch from external platforms and write
-                   board tokens (Greenhouse/Lever slugs) to the DB.
-          Pass 2 — secondary adapters read those board tokens and fetch the
-                   full boards for companies discovered in pass 1.
+        Four-pass execution:
+          Pass 1 — primary adapters fetch concurrently (network I/O in parallel).
+          Pass 2 — primary results handled sequentially (single DB writer;
+                   also writes board tokens enabling secondaries).
+          Pass 3 — secondary adapters fetch concurrently.
+          Pass 4 — secondary results handled sequentially.
+
+        Args:
+            limit: Stop after this many new jobs have been stored. None = unlimited.
         """
         summary = DiscoverySummary()
+        max_workers = getattr(self._config.discovery, "max_workers", 4)
         primaries, secondaries = get_enabled_adapters(
             self._config, browser=self._browser, db=self._db
         )
 
         logger.info(
-            "Starting discovery: %d primary, %d secondary adapter(s)",
+            "Starting discovery: %d primary, %d secondary adapter(s) (max_workers=%d, limit=%s)",
             len(primaries),
             len(secondaries),
+            max_workers,
+            limit if limit is not None else "unlimited",
             extra={"phase": "discovery", "action": "start"},
         )
 
-        for adapter in primaries:
-            self._run_adapter(adapter, summary)
+        # Pass 1: fetch primaries concurrently
+        primary_results = self._fetch_concurrent(primaries, max_workers, summary)
 
-        for adapter in secondaries:
-            self._run_adapter(adapter, summary)
+        # Pass 2: handle primary results sequentially
+        for name, jobs, skip_enrichment in primary_results:
+            if limit is not None and summary.new >= limit:
+                logger.info(
+                    "Limit of %d new jobs reached after primaries — stopping",
+                    limit,
+                    extra={"phase": "discovery", "action": "limit_reached"},
+                )
+                break
+            if limit is not None:
+                jobs = jobs[: limit - summary.new]
+            summary.discovered += len(jobs)
+            logger.debug(
+                "Adapter %r returned %d job(s)",
+                name,
+                len(jobs),
+                extra={"phase": "discovery", "action": "adapter_fetch"},
+            )
+            result = self._handler.process(jobs, source=name, skip_enrichment=skip_enrichment)
+            self._merge(summary, result)
+
+        # Pass 3: fetch secondaries concurrently (board tokens now in DB)
+        if limit is None or summary.new < limit:
+            secondary_results = self._fetch_concurrent(secondaries, max_workers, summary)
+
+            # Pass 4: handle secondary results sequentially
+            for name, jobs, skip_enrichment in secondary_results:
+                if limit is not None and summary.new >= limit:
+                    break
+                if limit is not None:
+                    jobs = jobs[: limit - summary.new]
+                summary.discovered += len(jobs)
+                logger.debug(
+                    "Adapter %r returned %d job(s)",
+                    name,
+                    len(jobs),
+                    extra={"phase": "discovery", "action": "adapter_fetch"},
+                )
+                result = self._handler.process(jobs, source=name, skip_enrichment=skip_enrichment)
+                self._merge(summary, result)
 
         logger.info(
             "Discovery complete: %d discovered, %d new, %d duplicates, "
@@ -101,31 +149,47 @@ class DiscoveryOrchestrator:
         )
         return summary
 
-    def _run_adapter(self, adapter: "BaseDiscoveryAdapter", summary: DiscoverySummary) -> None:
-        """Fetch from one adapter and merge results into summary."""
-        try:
-            jobs = adapter.fetch()
-        except Exception as exc:
-            logger.error(
-                "Adapter %r raised an exception during fetch — skipping: %s",
-                adapter.name,
-                exc,
-                extra={"phase": "discovery", "action": "adapter_error"},
-            )
-            summary.adapter_errors[adapter.name] = str(exc)
-            return
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
 
-        summary.discovered += len(jobs)
-        logger.debug(
-            "Adapter %r returned %d job(s)",
-            adapter.name,
-            len(jobs),
-            extra={"phase": "discovery", "action": "adapter_fetch"},
-        )
+    def _fetch_concurrent(
+        self,
+        adapters: list[BaseDiscoveryAdapter],
+        max_workers: int,
+        summary: DiscoverySummary,
+    ) -> list[tuple[str, list, bool]]:
+        """Fetch from all adapters concurrently. Returns (name, jobs, skip_enrichment) tuples.
 
-        result = self._handler.process(
-            jobs, source=adapter.name, skip_enrichment=adapter.skip_enrichment
-        )
+        Exceptions are isolated per-adapter and recorded in summary.adapter_errors.
+        """
+        results: list[tuple[str, list, bool]] = []
+        if not adapters:
+            return results
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            future_to_meta = {
+                pool.submit(adapter.fetch): (adapter.name, adapter.skip_enrichment)
+                for adapter in adapters
+            }
+            for future in as_completed(future_to_meta):
+                name, skip_enrichment = future_to_meta[future]
+                try:
+                    jobs = future.result()
+                    results.append((name, jobs, skip_enrichment))
+                except Exception as exc:
+                    logger.error(
+                        "Adapter %r raised an exception during fetch — skipping: %s",
+                        name,
+                        exc,
+                        extra={"phase": "discovery", "action": "adapter_error"},
+                    )
+                    summary.adapter_errors[name] = str(exc)
+
+        return results
+
+    def _merge(self, summary: DiscoverySummary, result) -> None:
+        """Accumulate HandlerResult counts into the running summary."""
         summary.new += result.new
         summary.duplicates += result.duplicates
         summary.companies_created += result.companies_created

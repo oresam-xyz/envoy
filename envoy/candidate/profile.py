@@ -55,9 +55,10 @@ class CandidateProfile(BaseModel):
     requires_sponsorship: bool = False
 
     # Job preferences (used by scorer and discovery filter)
-    roles: list[str] = []                   # target job titles for discovery filtering
+    roles: list[str] = []                   # target job titles — used for discovery search terms and role_fit scoring
     remote_ok: bool = True
     locations: list[str] = []               # preferred work locations for on-site matching
+    skills: list[str] = []                  # e.g. ["Python", "BPMN", "Agile"] — LLM tailoring context
 
     # Compensation
     salary_floor: int | None = None         # annual, local currency
@@ -113,34 +114,39 @@ def _extract_page_text(page) -> str:
         return page.extract_text() or ""
 
     page_width = page.width
-    # Detect whether the page has a clear two-column split by checking if words cluster
-    # on both sides of the midpoint with a gap in between.
     mid = page_width / 2
-    left_words  = [w for w in words if w["x1"] <= mid + 10]
-    right_words = [w for w in words if w["x0"] >= mid - 10]
 
-    # Only use column splitting if there are meaningful words on both sides and the
-    # right column starts well past the midpoint (genuine two-column layout).
-    right_starts = [w["x0"] for w in right_words]
-    if right_words and min(right_starts) > page_width * 0.45:
-        # Sort each column top-to-bottom, left-to-right within a line
-        def col_text(col_words):
-            lines: dict[int, list] = {}
-            for w in col_words:
-                # Group by rounded y0 (5pt tolerance)
-                key = round(w["top"] / 5) * 5
-                lines.setdefault(key, []).append(w)
-            result = []
-            for key in sorted(lines):
-                line_words = sorted(lines[key], key=lambda w: w["x0"])
-                result.append(" ".join(w["text"] for w in line_words))
-            return "\n".join(result)
+    # Scan for words that start in or near the right half (within 10px of mid).
+    # min(right_starts) tells us where the right column actually begins.
+    right_candidates = [w for w in words if w["x0"] >= mid - 10]
+    if not right_candidates:
+        return page.extract_text() or ""
 
-        left_text  = col_text(left_words)
-        right_text = col_text(right_words)
-        return left_text + "\n\n" + right_text
+    actual_split = min(w["x0"] for w in right_candidates)
 
-    return page.extract_text() or ""
+    # Only use column splitting when the right column genuinely starts at or beyond
+    # the page midpoint (≥ 49%).  CVs with a narrow sidebar (e.g. 30/70 split) have
+    # right-column content starting at ~30% of page width; splitting at mid=50% cuts
+    # those sentences in half and produces garbled output — fall back to extract_text().
+    if actual_split < page_width * 0.49:
+        return page.extract_text() or ""
+
+    # Genuine ≥50/50 layout.  Use actual_split as the boundary.
+    left_words  = [w for w in words if w["x1"] <= actual_split + 10]
+    right_words = [w for w in words if w["x0"] >= actual_split - 10]
+
+    def col_text(col_words):
+        lines: dict[int, list] = {}
+        for w in col_words:
+            key = round(w["top"] / 5) * 5
+            lines.setdefault(key, []).append(w)
+        result = []
+        for key in sorted(lines):
+            line_words = sorted(lines[key], key=lambda w: w["x0"])
+            result.append(" ".join(w["text"] for w in line_words))
+        return "\n".join(result)
+
+    return col_text(left_words) + "\n\n" + col_text(right_words)
 
 
 def extract_resume_text(resume_path: str | None) -> str | None:
@@ -160,13 +166,74 @@ def extract_resume_text(resume_path: str | None) -> str | None:
         return None
 
 
+def _format_structured_resume(structured: dict) -> str:
+    """Convert resume_structured_json into clean prose for LLM context.
+
+    Uses the LLM-extracted structured data rather than raw PDF text, which
+    avoids column-interleaving artefacts from two-column PDF layouts.
+    """
+    lines: list[str] = []
+
+    name = structured.get("name") or ""
+    title = structured.get("title") or ""
+    if name or title:
+        lines.append(f"{name} — {title}".strip(" —"))
+
+    summary = structured.get("summary") or ""
+    if summary:
+        lines += ["", "SUMMARY:", summary]
+
+    experience = structured.get("experience") or []
+    if experience:
+        lines += ["", "EXPERIENCE:"]
+        for exp in experience:
+            company = exp.get("company") or ""
+            role = exp.get("role") or ""
+            start = exp.get("start") or ""
+            end = exp.get("end") or "Present"
+            header = f"{company} — {role} ({start} – {end})"
+            lines.append(header)
+            context = exp.get("context") or ""
+            if context:
+                lines.append(context)
+            for bullet in exp.get("bullets") or []:
+                lines.append(f"• {bullet}")
+
+    education = structured.get("education") or []
+    if education:
+        lines += ["", "EDUCATION:"]
+        for edu in education:
+            degree = edu.get("degree") or ""
+            institution = edu.get("institution") or ""
+            year = edu.get("year") or ""
+            entry = degree
+            if institution:
+                entry += f" — {institution}"
+            if year:
+                entry += f" ({year})"
+            if entry.strip():
+                lines.append(entry)
+
+    return "\n".join(lines)
+
+
 def load_profile(db: "DatabaseTracker") -> CandidateProfile | None:
-    """Load the candidate profile from the database, or return None if not set."""
+    """Load the candidate profile from the database, or return None if not set.
+
+    Populates resume_text from resume_structured_json if available (clean LLM-extracted
+    structure), falling back to raw PDF extraction only when the structured data is absent.
+    """
     row = db.load_candidate_profile()
     if row is None:
         return None
     profile = CandidateProfile.model_validate(row)
-    profile.resume_text = extract_resume_text(profile.resume_path)
+
+    structured = db.load_resume_structured()
+    if structured:
+        profile.resume_text = _format_structured_resume(structured)
+    else:
+        profile.resume_text = extract_resume_text(profile.resume_path)
+
     return profile
 
 

@@ -338,12 +338,13 @@ class AnswerResolver:
             if full:
                 return Resolution(answer=full, confidence=1.0, source="profile")
 
-        # Special case: email — tag with +app{id} for inbox linking (Phase 5a)
+        # Special case: email — tag with hashed alias for inbox linking (Phase 5a)
         if "email" in label_lower and self._candidate.email:
             app_id = getattr(self, "_app_id", None)
             if app_id is not None:
+                from envoy.email.monitor import _app_alias_tag
                 user, _, domain = self._candidate.email.partition("@")
-                tagged = f"{user}+app{app_id}@{domain}"
+                tagged = f"{user}+{_app_alias_tag(app_id)}@{domain}"
                 return Resolution(answer=tagged, confidence=1.0, source="profile")
 
         # General mappings

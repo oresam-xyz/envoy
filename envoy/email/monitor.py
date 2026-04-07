@@ -2,13 +2,14 @@
 Email monitor — Phase 5a/5b/5c: Gmail infrastructure + email classification + notifications.
 
 Polls the candidate's Gmail inbox for employer responses, links them to
-application records via the +app{id} addressing scheme, classifies them,
-persists them to email_log, and fires Discord notifications for notable emails.
+application records via a hashed alias scheme, classifies them, persists them
+to email_log, and fires Discord notifications for notable emails.
 """
 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -23,6 +24,8 @@ from envoy.email.notifier import DiscordNotifier
 if TYPE_CHECKING:
     from envoy.credentials.store import CredentialsStore
     from envoy.database.tracker import DatabaseTracker
+    from envoy.discovery.handler import DiscoveryHandler
+    from envoy.email.adapters.base import BaseJobAlertAdapter
     from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.email.monitor")
@@ -30,6 +33,16 @@ logger = logging.getLogger("envoy.email.monitor")
 
 class EmailMonitorError(Exception):
     pass
+
+
+def _app_alias_tag(app_id: int) -> str:
+    """Return the 8-char hex alias tag for an application id.
+
+    Used to construct +{tag}@ Gmail aliases that are indistinguishable from
+    normal aliases. Deterministic — the monitor reverses it by hashing all
+    known app_ids.
+    """
+    return hashlib.sha256(str(app_id).encode()).hexdigest()[:8]
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +117,7 @@ class EmailMonitor:
         credentials_store: CredentialsStore,
         candidate_email: str,
         llm_client: "LLMClient | None" = None,
+        discovery_handler: "DiscoveryHandler | None" = None,
     ) -> None:
         if not _is_gmail_address(candidate_email):
             raise EmailMonitorError(
@@ -131,6 +145,12 @@ class EmailMonitor:
         self._candidate_email = candidate_email
         self._classifier = EmailClassifier(llm_client)
         self._notifier = DiscordNotifier(credentials_store.get("discord_webhook_url"))
+        self._discovery_handler = discovery_handler
+
+        # Trigger @register_alert side-effects and load all registered adapters
+        import envoy.email.adapters  # noqa: F401
+        from envoy.email.adapters.base import get_alert_adapters
+        self._alert_adapters: list[BaseJobAlertAdapter] = get_alert_adapters()
 
     # ------------------------------------------------------------------
     # Public API
@@ -229,6 +249,46 @@ class EmailMonitor:
             raw_json=json.dumps(raw),
         )
 
+        # --- Phase 5e: job alert adapter check ---
+        # Run before classification — alert emails are not recruiter outreach.
+        for adapter in self._alert_adapters:
+            if adapter.detect(parsed["sender"], parsed["subject"], parsed["body"]):
+                job = adapter.parse(
+                    headers={
+                        "subject": parsed["subject"],
+                        "received_at": parsed["received_at"],
+                    },
+                    body=parsed["body"],
+                )
+                if job is not None:
+                    if self._discovery_handler is not None:
+                        self._discovery_handler.process([job], source=adapter.name)
+                    self._db.update_email_log_category(message_id, "job_alert")
+                    logger.info(
+                        "Job alert email processed: %s @ %s (adapter=%s)",
+                        job.title,
+                        job.company_name,
+                        adapter.name,
+                        extra={
+                            "phase": "email_monitor",
+                            "action": "job_alert",
+                            "message_id": message_id,
+                            "adapter": adapter.name,
+                        },
+                    )
+                    return {**parsed, "application_id": None}
+                # parse() returned None — log and fall through to classifier
+                logger.warning(
+                    "Alert adapter %r matched but parse() returned None — falling through to classifier",
+                    adapter.name,
+                    extra={
+                        "phase": "email_monitor",
+                        "action": "job_alert_parse_fail",
+                        "message_id": message_id,
+                    },
+                )
+                break  # one adapter owns this email; don't try others after a detect() hit
+
         # --- Phase 5b: classify and write back category ---
         category, confidence = self._classifier.classify(parsed)
         self._db.update_email_log_category(message_id, category)
@@ -309,11 +369,32 @@ class EmailMonitor:
         return "", ""
 
     def _link_application(self, email: dict) -> int | None:
-        """Try to link the email to an application record via +app{id} addressing."""
+        """Try to link the email to an application record via email alias or thread_id."""
         to_header = email.get("to", "")
-        match = re.search(r"\+app(\d+)@", to_header, re.IGNORECASE)
-        if match:
-            app_id = int(match.group(1))
+
+        # Step 1a: hashed alias format — +{8hexchars}@
+        # Reverse by hashing all known app_ids (O(n), n is hundreds at most).
+        new_match = re.search(r"\+([0-9a-f]{8})@", to_header, re.IGNORECASE)
+        if new_match:
+            tag = new_match.group(1).lower()
+            for row in self._db.get_all_applications():
+                if _app_alias_tag(row["id"]) == tag:
+                    return row["id"]
+            logger.warning(
+                "hashed alias tag found but no matching application",
+                extra={
+                    "phase": "email_monitor",
+                    "action": "link_application",
+                    "tag": tag,
+                    "to": to_header,
+                },
+            )
+            return None
+
+        # Step 1b: legacy format — +app{integer}@ (backward compat for existing rows)
+        old_match = re.search(r"\+app(\d+)@", to_header, re.IGNORECASE)
+        if old_match:
+            app_id = int(old_match.group(1))
             row = self._db.get_application(app_id)
             if row is None:
                 logger.warning(

@@ -135,6 +135,34 @@ def test_location_substring_match_not_disqualified(scorer):
     assert result.status == "active"
 
 
+def test_location_country_not_disqualified_when_city_in_country(scorer):
+    """'South Africa' job location should not disqualify a Cape Town candidate.
+
+    Bidirectional check: 'cape town' in 'south africa' is False, but
+    'south africa' in 'cape town' is also False — this case needs the LLM
+    resolver. At scorer level, we only disqualify when neither direction
+    matches. 'South Africa' doesn't match via substring, so it IS disqualified
+    here — the LLM resolver in rescore_all() handles it.
+
+    But 'Cape Town, South Africa' ↔ 'Cape Town' DOES match (bidirectional).
+    """
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        salary_floor=0, remote_ok=True, locations=["Cape Town"],
+    )
+    # "Cape Town, South Africa" contains "Cape Town" → not disqualified
+    job = _make_job(remote=False, location="Cape Town, South Africa")
+    result = scorer.score(job, Company(name="Acme"), candidate)
+    assert result.status == "active"
+
+    # "South Africa" alone — neither is substring of the other, so disqualified
+    # at scorer level (LLM resolver in rescore_all handles this case)
+    job2 = _make_job(remote=False, location="South Africa")
+    result2 = scorer.score(job2, Company(name="Acme"), candidate)
+    assert result2.status == "disqualified"
+    assert result2.disqualify_reason == "location_mismatch"
+
+
 # ------------------------------------------------------------------
 # Stability signal
 # ------------------------------------------------------------------
@@ -444,3 +472,91 @@ def test_recency_weight_changes_rank(scorer):
         - s_light.score(stale, company, candidate).final_score
     )
     assert gap_heavy > gap_light
+
+
+# ------------------------------------------------------------------
+# Role fit signal
+# ------------------------------------------------------------------
+
+
+def test_role_fit_domain_match_scores_1(scorer):
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=["Software Engineer"],
+    )
+    job = _make_job(title="Senior Software Engineer")
+    result = scorer.score(job, Company(name="Acme"), candidate)
+    sig = _get_signal(result, "role_fit")
+    assert sig.contributed
+    assert sig.value == pytest.approx(1.0)
+
+
+def test_role_fit_domain_mismatch_penalised(scorer):
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=["Software Engineer"],
+    )
+    job = _make_job(title="Project Manager")
+    result = scorer.score(job, Company(name="Acme"), candidate)
+    sig = _get_signal(result, "role_fit")
+    assert sig.contributed
+    assert sig.value == pytest.approx(0.1)
+
+
+def test_role_fit_ambiguous_title_not_contributed(scorer):
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=["Software Engineer"],
+    )
+    job = _make_job(title="Operations Associate")
+    result = scorer.score(job, Company(name="Acme"), candidate)
+    sig = _get_signal(result, "role_fit")
+    assert not sig.contributed
+
+
+def test_role_fit_no_roles_configured_not_contributed(scorer):
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=[],
+    )
+    job = _make_job(title="Senior Software Engineer")
+    result = scorer.score(job, Company(name="Acme"), candidate)
+    sig = _get_signal(result, "role_fit")
+    assert not sig.contributed
+
+
+def test_role_fit_present_in_result_signals(scorer, candidate):
+    result = scorer.score(_make_job(), Company(name="Acme"), candidate)
+    names = [s.name for s in result.signals]
+    assert "role_fit" in names
+
+
+def test_role_fit_match_raises_final_score(scorer):
+    """Domain-matching candidate scores higher than one with mismatched roles."""
+    company = Company(name="Acme")
+    job = _make_job(title="Senior Software Engineer")
+
+    candidate_match = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=["Software Engineer"],
+    )
+    candidate_mismatch = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=["Business Analyst"],  # wrong domain → role_fit=0.1
+    )
+    score_match = scorer.score(job, company, candidate_match).final_score
+    score_mismatch = scorer.score(job, company, candidate_mismatch).final_score
+    assert score_match > score_mismatch
+
+
+def test_role_fit_multi_domain_candidate(scorer):
+    """Candidate with both swe and ba roles — ba job should match."""
+    candidate = CandidateProfile(
+        first_name="T", last_name="U", email="t@t.com",
+        roles=["Software Engineer", "Business Analyst"],
+    )
+    job = _make_job(title="Business Analyst")
+    result = scorer.score(job, Company(name="Acme"), candidate)
+    sig = _get_signal(result, "role_fit")
+    assert sig.contributed
+    assert sig.value == pytest.approx(1.0)

@@ -238,7 +238,7 @@ def test_low_confidence_skips_state_update():
 
 
 def test_all_valid_categories_present():
-    """Ensure the VALID_CATEGORIES set contains the expected 7 values."""
+    """Ensure the VALID_CATEGORIES set contains the expected values."""
     expected = {
         "automated_ack",
         "rejection",
@@ -247,5 +247,6 @@ def test_all_valid_categories_present():
         "offer",
         "follow_up_needed",
         "unknown",
+        "job_alert",
     }
     assert VALID_CATEGORIES == expected

@@ -189,14 +189,18 @@ export interface CandidateProfile {
   locations?: string[]
   salary_floor?: number | null
   salary_currency?: string | null
+  skills?: string[]
   current_company?: string | null
+  current_title?: string | null
   currently_employed?: boolean
   years_of_experience?: number | null
   notice_period?: string | null
+  languages?: string[]
   linkedin_url?: string | null
   github_url?: string | null
   portfolio_url?: string | null
   resume_path?: string | null
+  photo_path?: string | null
   gender_identity?: string | null
   ethnicity?: string[] | null
   veteran_status?: string | null
