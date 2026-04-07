@@ -171,6 +171,29 @@ def _strip_html(text: str) -> str:
     return re.sub(r"<[^>]+>", " ", text)
 
 
+_SIG_BOUNDARIES = re.compile(
+    r"""
+    (?:^|\n)                        # start of line
+    (?:
+        --\s*\n                     # standard sig separator  (-- \n)
+      | -{3,}\s*\n                  # triple-dash separator
+      | _{3,}\s*\n                  # underline separator
+      | On\ .{10,}?wrote:\s*\n     # Gmail/Outlook quoted-reply header
+      | From:\ .*?<.+?>\s*\n       # forwarded message header
+    )
+    """,
+    re.VERBOSE | re.MULTILINE,
+)
+
+
+def _strip_signature(body: str) -> str:
+    """Remove email signature and quoted-reply content from body."""
+    m = _SIG_BOUNDARIES.search(body)
+    if m:
+        return body[: m.start()]
+    return body
+
+
 # ---------------------------------------------------------------------------
 # EmailClassifier
 # ---------------------------------------------------------------------------
@@ -218,7 +241,7 @@ class EmailClassifier:
     def _keyword_classify(self, email: dict) -> tuple[str, float] | None:
         """Return *(category, confidence)* based on keyword matching, or None."""
         subject = (email.get("subject") or "").lower()
-        body = _strip_html(email.get("body") or "")[:2000].lower()
+        body = _strip_signature(_strip_html(email.get("body") or ""))[:2000].lower()
         combined = subject + " " + body
 
         best: tuple[str, float] | None = None
@@ -248,7 +271,7 @@ class EmailClassifier:
 
         subject = (email.get("subject") or "")[:500]
         sender = (email.get("sender") or "")[:200]
-        body = _strip_html(email.get("body") or "")[:2000]
+        body = _strip_signature(_strip_html(email.get("body") or ""))[:2000]
 
         prompt = _LLM_PROMPT_TEMPLATE.format(
             subject=subject,
