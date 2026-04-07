@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, computed } from 'vue'
-import type { ApplicationSummary, ApplicationDetail, BlockedApplication } from '../types'
+import type { ApplicationSummary, ApplicationDetail, BlockedApplication, PendingApprovalApp } from '../types'
 import BlockedCard from '../components/BlockedCard.vue'
 import EmailQueue from '../components/EmailQueue.vue'
 import SidePanel from '../components/SidePanel.vue'
@@ -15,6 +15,7 @@ const page = ref(1)
 const applications = ref<ApplicationSummary[]>([])
 const total = ref(0)
 const blocked = ref<BlockedApplication[]>([])
+const pendingApproval = ref<PendingApprovalApp[]>([])
 const loading = ref(false)
 
 // Side panel
@@ -24,13 +25,14 @@ const panelLoading = ref(false)
 const detailTab = ref<'details' | 'emails'>('details')
 const emailCount = ref(0)
 
-const hasBlocked = computed(() => blocked.value.length > 0)
+const hasBlocked = computed(() => blocked.value.length > 0 || pendingApproval.value.length > 0)
 const PER_PAGE = 50
 
 function stateBadgeClass(state: string): string {
   const map: Record<string, string> = {
     submitted:            'bg-blue-700 text-blue-100',
     needs_input:          'bg-amber-700 text-amber-100',
+    awaiting_approval:    'bg-purple-700 text-purple-100',
     ready_to_submit:      'bg-indigo-700 text-indigo-100',
     rejected:             'bg-red-800 text-red-100',
     interview_scheduled:  'bg-green-700 text-green-100',
@@ -64,9 +66,26 @@ function fmtDate(iso: string | null): string {
 
 async function loadBlocked() {
   const res = await fetch('/api/applications/blocked')
-  blocked.value = await res.json()
-  if (blocked.value.length > 0) activeTab.value = 'blocked'
+  const data = await res.json()
+  // Support both old array response and new {blocked, pending_approval} shape
+  blocked.value = Array.isArray(data) ? data : (data.blocked ?? [])
+  pendingApproval.value = Array.isArray(data) ? [] : (data.pending_approval ?? [])
+  if (blocked.value.length > 0 || pendingApproval.value.length > 0) activeTab.value = 'blocked'
   else if (activeTab.value === 'blocked') activeTab.value = 'all'
+}
+
+async function approveApp(id: number) {
+  await fetch(`/api/applications/${id}/approve`, { method: 'POST' })
+  loadBlocked()
+  loadApplications()
+  store.fetch()
+}
+
+async function rejectApp(id: number) {
+  await fetch(`/api/applications/${id}/reject`, { method: 'POST' })
+  loadBlocked()
+  loadApplications()
+  store.fetch()
 }
 
 async function loadApplications() {
@@ -176,15 +195,51 @@ onMounted(() => {
 
     <!-- Blocked tab -->
     <section v-if="activeTab === 'blocked'">
-      <div v-if="hasBlocked" class="space-y-4">
-        <BlockedCard
-          v-for="app in blocked"
-          :key="app.id"
-          :app="app"
-          @resolved="onResolved"
-        />
+      <!-- Pending approval (manual mode) -->
+      <div v-if="pendingApproval.length" class="mb-8">
+        <h3 class="text-xs font-semibold uppercase tracking-widest text-purple-400 mb-3">Pending Approval</h3>
+        <div class="space-y-2">
+          <div
+            v-for="app in pendingApproval"
+            :key="app.id"
+            class="bg-gray-900 border border-purple-800/50 rounded-lg px-4 py-3 flex items-center justify-between"
+          >
+            <div class="min-w-0 mr-4">
+              <p class="text-sm font-medium text-gray-100 truncate">{{ app.company_name }}</p>
+              <p class="text-xs text-gray-400 mt-0.5 truncate">{{ app.job_title }}</p>
+            </div>
+            <div class="flex gap-2 flex-shrink-0">
+              <button
+                class="px-3 py-1.5 text-xs rounded bg-gray-800 hover:bg-gray-700 text-gray-300 transition-colors"
+                @click="openApplication(app.id)"
+              >Review ↗</button>
+              <button
+                class="px-3 py-1.5 text-xs rounded bg-green-800 hover:bg-green-700 text-green-100 transition-colors"
+                @click="approveApp(app.id)"
+              >Approve</button>
+              <button
+                class="px-3 py-1.5 text-xs rounded bg-red-900 hover:bg-red-800 text-red-200 transition-colors"
+                @click="rejectApp(app.id)"
+              >Reject</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <p v-else class="text-gray-500 text-sm">No blocked applications.</p>
+
+      <!-- Needs input (blocked questions) -->
+      <div v-if="blocked.length">
+        <h3 v-if="pendingApproval.length" class="text-xs font-semibold uppercase tracking-widest text-amber-400 mb-3">Missing Answers</h3>
+        <div class="space-y-4">
+          <BlockedCard
+            v-for="app in blocked"
+            :key="app.id"
+            :app="app"
+            @resolved="onResolved"
+          />
+        </div>
+      </div>
+
+      <p v-if="!hasBlocked" class="text-gray-500 text-sm">No blocked applications.</p>
     </section>
 
     <!-- All Applications tab -->
@@ -199,6 +254,7 @@ onMounted(() => {
           <option value="pending">Pending</option>
           <option value="form_fetched">Form fetched</option>
           <option value="needs_input">Needs input</option>
+          <option value="awaiting_approval">Pending approval</option>
           <option value="ready_to_submit">Ready to submit</option>
           <option value="submitted">Submitted</option>
           <option value="interview_scheduled">Interview scheduled</option>
@@ -313,6 +369,19 @@ onMounted(() => {
 
       <!-- Details tab -->
       <div v-if="detailTab === 'details'" class="space-y-6">
+
+        <!-- Approve / Reject (manual mode) -->
+        <div v-if="selectedApp.state === 'awaiting_approval'" class="flex gap-2">
+          <button
+            class="flex-1 py-2 text-xs rounded bg-green-800 hover:bg-green-700 text-green-100 font-medium transition-colors"
+            @click="approveApp(selectedApp.id); closePanel()"
+          >Approve &amp; Queue</button>
+          <button
+            class="flex-1 py-2 text-xs rounded bg-red-900 hover:bg-red-800 text-red-200 font-medium transition-colors"
+            @click="rejectApp(selectedApp.id); closePanel()"
+          >Reject</button>
+        </div>
+
         <!-- Meta -->
         <div class="space-y-1.5 text-xs text-gray-300">
           <div class="flex items-center gap-2">

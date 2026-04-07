@@ -12,13 +12,11 @@ from envoy.discovery.adapters import (  # noqa: F401
     lever,
     mock_board,
     pnet,
-    remoteok,
     remotive,
     smartrecruiters,
 )
 
 __all__ = [
-    "remoteok",
     "remotive",
     "hn_who_is_hiring",
     "greenhouse",

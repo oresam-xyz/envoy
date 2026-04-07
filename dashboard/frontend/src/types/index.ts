@@ -244,6 +244,13 @@ export interface ScoringWeights {
   remote: number
 }
 
+export interface PendingApprovalApp {
+  id: number
+  job_id: number
+  job_title: string
+  company_name: string
+}
+
 export interface Settings {
   scoring: {
     company_job_blend: number
@@ -255,5 +262,6 @@ export interface Settings {
   }
   application: {
     referral_source: string
+    mode: 'auto' | 'manual'
   }
 }

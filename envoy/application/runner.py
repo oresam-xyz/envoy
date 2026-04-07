@@ -230,6 +230,13 @@ class ApplicationRunner:
             )
             self._db.update_application_state(app_id, "ready_to_submit")
 
+            # 10a. Pause here in manual approve mode
+            settings = self._db.get_settings()
+            if settings.get("application.mode", "auto") == "manual":
+                self._db.update_application_state(app_id, "awaiting_approval")
+                logger.info("Application %s awaiting approval (manual mode)", app_id)
+                return "awaiting_approval"
+
             # 11. Submit
             logger.info("Submitting application %s for job_id=%s", app_id, job_id)
             result = adapter.submit(job, filled)

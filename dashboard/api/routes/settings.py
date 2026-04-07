@@ -46,6 +46,7 @@ def _read_settings(db: DatabaseTracker) -> dict:
         },
         "application": {
             "referral_source": get("application.referral_source", ""),
+            "mode": get("application.mode", "auto"),
         },
     }
 
@@ -142,6 +143,11 @@ def put_settings(
     application = body.get("application", {})
     if "referral_source" in application:
         db.set_setting("application.referral_source", application["referral_source"])
+    if "mode" in application:
+        val = application["mode"]
+        if val not in ("auto", "manual"):
+            raise HTTPException(status_code=422, detail=["application.mode must be 'auto' or 'manual'"])
+        db.set_setting("application.mode", val)
 
     # Keep app-level config in sync so future in-process scoring uses new weights
     request.app.state.config = load_config_from_db(db)

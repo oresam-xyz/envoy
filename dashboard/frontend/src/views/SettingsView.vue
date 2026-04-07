@@ -30,6 +30,7 @@ const form = reactive<Settings>({
   },
   application: {
     referral_source: '',
+    mode: 'auto',
   },
 })
 
@@ -67,6 +68,7 @@ async function loadSettings() {
   Object.assign(form.limits, data.limits)
   Object.assign(form.application, {
     referral_source: data.application?.referral_source ?? '',
+    mode: data.application?.mode ?? 'auto',
   })
 }
 
@@ -236,6 +238,29 @@ onMounted(loadSettings)
         <p class="text-xs text-gray-500 mb-6">
           Settings applied at submission time.
         </p>
+
+        <!-- Application Mode -->
+        <div class="flex items-center justify-between mb-2">
+          <div>
+            <label class="text-sm text-gray-300">Application Mode</label>
+            <p class="text-xs text-gray-600 mt-0.5">Manual mode holds each application for your approval before submitting</p>
+          </div>
+          <button
+            type="button"
+            class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
+            :class="form.application.mode === 'manual' ? 'bg-indigo-600' : 'bg-gray-600'"
+            @click="form.application.mode = form.application.mode === 'manual' ? 'auto' : 'manual'"
+          >
+            <span
+              class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform"
+              :class="form.application.mode === 'manual' ? 'translate-x-6' : 'translate-x-1'"
+            />
+          </button>
+        </div>
+        <p class="text-xs text-gray-500 mb-6">
+          {{ form.application.mode === 'manual' ? 'Manual — review &amp; approve before submitting' : 'Auto — submit immediately when ready' }}
+        </p>
+
         <div>
           <label class="block text-xs text-gray-400 mb-1">Referral Source</label>
           <input

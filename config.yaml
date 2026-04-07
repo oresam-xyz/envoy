@@ -42,7 +42,6 @@ discovery:
   remotive_cache_hours: 6
   max_workers: 4
   sources:
-    remoteok: false
     remotive: false
     hn_who_is_hiring: false
     greenhouse: false

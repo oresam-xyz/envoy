@@ -102,7 +102,6 @@ class DiscoverySourcesConfig(BaseModel):
     ``name`` class attribute of the corresponding adapter class exactly.
     """
 
-    remoteok: bool = True
     remotive: bool = True
     hn_who_is_hiring: bool = True
     greenhouse: bool = True
@@ -263,7 +262,6 @@ def load_config_from_db(db) -> AppConfig:
             "remotive_cache_hours":   get("discovery.remotive_cache_hours", 6),
             "max_workers":            get("discovery.max_workers", 4),
             "sources": {
-                "remoteok":         get("discovery.sources.remoteok", False),
                 "remotive":         get("discovery.sources.remotive", False),
                 "hn_who_is_hiring": get("discovery.sources.hn_who_is_hiring", False),
                 "greenhouse":       get("discovery.sources.greenhouse", False),

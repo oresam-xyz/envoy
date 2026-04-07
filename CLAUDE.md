@@ -14,7 +14,7 @@ dependency in core infrastructure.
 | 1     | Scaffolding                          | Complete    | —        |
 | 2.1   | Discovery Infrastructure             | Complete    | —        |
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
-| 2.2a.1| Glassdoor SA enrichment scraper      | Pending     | Normal   |
+| 2.2a.1| Glassdoor SA enrichment scraper      | Complete    | —        |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Pending     | Normal   |

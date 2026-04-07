@@ -28,6 +28,8 @@ VALID_STATUSES = {"discovered", "applied", "rejected", "responded", "interviewin
 ApplicationState = str
 VALID_APPLICATION_STATES = {
     "pending", "form_fetched", "needs_input", "ready_to_submit", "submitted",
+    # Phase 4g — manual approve mode
+    "awaiting_approval",
     # Post-submission (Phase 5b — email-driven)
     "rejected", "interview_scheduled", "assessment_sent", "offer_received",
 }
@@ -35,7 +37,8 @@ _STATE_TRANSITIONS: dict[str, set[str]] = {
     "pending":              {"form_fetched"},
     "form_fetched":         {"needs_input", "ready_to_submit"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
-    "ready_to_submit":      {"submitted"},
+    "ready_to_submit":      {"submitted", "awaiting_approval"},
+    "awaiting_approval":    {"pending", "rejected"},
     "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
     "assessment_sent":      {"rejected", "interview_scheduled"},
     "interview_scheduled":  {"rejected", "offer_received"},

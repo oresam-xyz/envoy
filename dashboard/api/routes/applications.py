@@ -2,6 +2,8 @@
 GET  /api/applications
 GET  /api/applications/blocked
 POST /api/applications/{id}/resolve
+POST /api/applications/{id}/approve
+POST /api/applications/{id}/reject
 """
 
 from __future__ import annotations
@@ -163,7 +165,31 @@ def get_blocked(db: DatabaseTracker = Depends(get_db)):
             }
         )
 
-    return list(apps.values())
+    # Pending approval (Phase 4g — manual mode)
+    approval_rows = conn.execute(
+        """
+        SELECT a.id, a.job_id,
+               j.title AS job_title,
+               COALESCE(c.name, j.company) AS company_name
+        FROM applications a
+        LEFT JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN companies c ON j.company_id = c.id
+        WHERE a.state = 'awaiting_approval'
+        ORDER BY a.id ASC
+        """
+    ).fetchall()
+
+    pending_approval = [
+        {
+            "id": r["id"],
+            "job_id": r["job_id"],
+            "job_title": r["job_title"],
+            "company_name": r["company_name"],
+        }
+        for r in approval_rows
+    ]
+
+    return {"blocked": list(apps.values()), "pending_approval": pending_approval}
 
 
 # ------------------------------------------------------------------
@@ -282,6 +308,60 @@ def resolve_application(
         "remaining_blocked": remaining,
         "propagated_to": propagated,
     }
+
+
+# ------------------------------------------------------------------
+# POST /api/applications/{id}/approve
+# POST /api/applications/{id}/reject
+# ------------------------------------------------------------------
+
+class RejectBody(BaseModel):
+    notes: str | None = None
+
+
+@router.post("/{app_id}/approve")
+def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
+    """Approve a manual-mode application — resets to pending for the next orchestrator run."""
+    conn = db._conn
+    row = conn.execute(
+        "SELECT id, state FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if (row["state"] or "pending") != "awaiting_approval":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
+        )
+    db.update_application_state(app_id, "pending")
+    return {"state": "pending"}
+
+
+@router.post("/{app_id}/reject")
+def reject_application(
+    app_id: int,
+    body: RejectBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Reject a manual-mode application."""
+    conn = db._conn
+    row = conn.execute(
+        "SELECT id, state FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if (row["state"] or "pending") != "awaiting_approval":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
+        )
+    db.update_application_state(app_id, "rejected")
+    if body.notes:
+        conn.execute(
+            "UPDATE applications SET status = 'rejected' WHERE id = ?", (app_id,)
+        )
+        conn.commit()
+    return {"state": "rejected"}
 
 
 def _propagate_answer(
