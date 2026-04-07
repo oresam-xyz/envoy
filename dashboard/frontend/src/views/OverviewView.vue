@@ -41,6 +41,17 @@ const sourceMax = computed(() => {
   if (!d?.by_source?.length) return 1
   return Math.max(...d.by_source.map(r => r.count), 1)
 })
+const roleTypeMax = computed(() => {
+  const d = data.value
+  if (!d?.by_role_type?.length) return 1
+  return Math.max(...d.by_role_type.map(r => r.count), 1)
+})
+const roleTypeColour: Record<string, string> = {
+  permanent:        'bg-blue-500/80',
+  contract:         'bg-amber-500/80',
+  contract_to_hire: 'bg-purple-500/80',
+  unknown:          'bg-gray-500/80',
+}
 
 // 7f.6 — score distribution bar height scaling
 const scoreDistMax = computed(() => {
@@ -208,6 +219,36 @@ const bandColour: Record<string, string> = {
               {{ row.avg_score.toFixed(2) }}
             </span>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── 2.3f: By Role Type ────────────────────────────────────────────── -->
+    <div
+      v-if="data?.by_role_type?.length"
+      class="bg-gray-800 rounded-xl p-5 border border-gray-700"
+    >
+      <h2 class="text-sm font-semibold text-gray-300 mb-4">By Role Type</h2>
+      <div class="space-y-2">
+        <div
+          v-for="row in data.by_role_type"
+          :key="row.role_type"
+          class="flex items-center gap-2"
+        >
+          <span class="w-32 text-xs text-gray-400 truncate capitalize">
+            {{ row.role_type.replace(/_/g, ' ') }}
+          </span>
+          <div class="flex-1 h-4 bg-gray-700 rounded-sm overflow-hidden">
+            <div
+              class="h-full rounded-sm transition-all"
+              :class="roleTypeColour[row.role_type] ?? 'bg-gray-500/80'"
+              :style="{ width: `${(row.count / roleTypeMax) * 100}%` }"
+            />
+          </div>
+          <span class="w-10 text-right text-xs text-gray-500">{{ row.count }}</span>
+          <span v-if="row.avg_score != null" class="w-10 text-right text-xs text-gray-600">
+            {{ row.avg_score.toFixed(2) }}
+          </span>
         </div>
       </div>
     </div>

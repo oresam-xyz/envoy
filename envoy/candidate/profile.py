@@ -59,10 +59,17 @@ class CandidateProfile(BaseModel):
     remote_ok: bool = True
     locations: list[str] = []               # preferred work locations for on-site matching
     skills: list[str] = []                  # e.g. ["Python", "BPMN", "Agile"] — LLM tailoring context
+    role_types: list[str] = []              # accepted role types; empty = no filter
 
     # Compensation
     salary_floor: int | None = None         # annual, local currency
     salary_currency: str | None = None      # ISO 4217
+
+    # Contract preferences — Phase 2.2b.2 / 2.3f
+    contracting_ok: bool = False
+    preferred_day_rate: int | None = None   # daily rate floor, local currency
+    day_rate_currency: str | None = None    # ISO 4217, e.g. "ZAR", "GBP"
+    ir35_preference: str | None = None      # "outside_only" | "either" | None
 
     # Professional
     current_company: str | None = None

@@ -34,6 +34,7 @@ from envoy.discovery.dedup import (
     _source_rank,
 )
 from envoy.discovery.schemas import Job
+from envoy.scoring.contract_classifier import classify_role_type, extract_contract_fields
 
 logger = logging.getLogger("envoy.discovery.handler")
 
@@ -74,6 +75,18 @@ class DiscoveryHandler:
         candidate = self._build_candidate_profile()
 
         for job in jobs:
+            # Phase 2.3f: deterministic contract classification — must run before
+            # _should_filter so the role_type filter can see the classified value.
+            job.role_type = classify_role_type(job.title, job.description)
+            if job.role_type in ("contract", "contract_to_hire"):
+                cf = extract_contract_fields(job.description)
+                if cf.get("day_rate"):
+                    job.day_rate = cf["day_rate"]
+                if cf.get("contract_length"):
+                    job.contract_length = cf["contract_length"]
+                if cf.get("inside_ir35") is not None:
+                    job.inside_ir35 = cf["inside_ir35"]
+
             if self._should_filter(job, candidate):
                 result.filtered += 1
                 logger.debug(
@@ -130,6 +143,10 @@ class DiscoveryHandler:
                 description=job.description,
                 raw_json=job.raw,
                 posted_at=job.posted_at.isoformat() if job.posted_at else None,
+                role_type=job.role_type,
+                day_rate=job.day_rate,
+                contract_length=job.contract_length,
+                inside_ir35=job.inside_ir35,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
             self._score_and_persist(job_id, job, company, candidate)
@@ -187,17 +204,24 @@ class DiscoveryHandler:
             locations=self._config.candidate.locations,
             remote_ok=self._config.candidate.remote_ok,
             skills=self._config.candidate.skills,
+            role_types=self._config.candidate.role_types,
         )
 
     def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:
         """Score job and persist result. Never raises."""
         try:
-            from envoy.scoring.scorer import JobScorer
             from envoy.utils.currency import CurrencyConverter
             converter = CurrencyConverter(self._db)
-            result = JobScorer(self._config.scoring, converter=converter).score(
-                job, company, candidate
-            )
+            if job.role_type in ("contract", "contract_to_hire"):
+                from envoy.scoring.contract_scorer import ContractScorer
+                result = ContractScorer(self._config.scoring, converter=converter).score(
+                    job, company, candidate
+                )
+            else:
+                from envoy.scoring.scorer import JobScorer
+                result = JobScorer(self._config.scoring, converter=converter).score(
+                    job, company, candidate
+                )
             self._db.update_job_score(
                 job_id=job_id,
                 score=result.final_score,
@@ -231,7 +255,7 @@ class DiscoveryHandler:
         """Return True if the job should be excluded from storage.
 
         Role-fit is assessed by the scorer (role_fit signal) rather than here —
-        this filter only enforces hard location/remote constraints.
+        this filter only enforces hard location/remote and role-type constraints.
         """
         # Location / remote filter
         if not candidate.remote_ok:
@@ -243,5 +267,12 @@ class DiscoveryHandler:
                 loc_lower = job.location.lower()
                 if not any(loc.lower() in loc_lower for loc in candidate.locations):
                     return True
+
+        # Role type filter — only applies when candidate has expressed a preference
+        # and classification was successful (unknown is never filtered here — LLM in
+        # rescore_all() will attempt to resolve it).
+        if candidate.role_types and job.role_type != "unknown":
+            if job.role_type not in candidate.role_types:
+                return True
 
         return False

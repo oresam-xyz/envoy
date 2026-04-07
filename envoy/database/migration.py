@@ -496,3 +496,33 @@ def apply_remote_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_contract_migration(db_path)
+
+
+def apply_contract_migration(db_path: Path) -> None:
+    """Add contract role fields to the jobs table — Phase 2.3f.
+
+    Idempotent: safe to call on any existing database.
+
+    Adds:
+      - jobs.role_type       TEXT NOT NULL DEFAULT 'unknown'
+      - jobs.day_rate        INTEGER (nullable)
+      - jobs.contract_length TEXT (nullable)
+      - jobs.inside_ir35     INTEGER (nullable boolean)
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+        for col, ddl in [
+            ("role_type",       "ALTER TABLE jobs ADD COLUMN role_type TEXT NOT NULL DEFAULT 'unknown'"),
+            ("day_rate",        "ALTER TABLE jobs ADD COLUMN day_rate INTEGER"),
+            ("contract_length", "ALTER TABLE jobs ADD COLUMN contract_length TEXT"),
+            ("inside_ir35",     "ALTER TABLE jobs ADD COLUMN inside_ir35 INTEGER"),
+        ]:
+            if col not in existing:
+                conn.execute(ddl)
+        conn.commit()
+    finally:
+        conn.close()

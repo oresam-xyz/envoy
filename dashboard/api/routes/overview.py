@@ -117,6 +117,24 @@ def get_overview(db: DatabaseTracker = Depends(get_db)):
     except Exception:
         pass
 
+    # ── 2.3f: By Role Type ───────────────────────────────────────────────────
+    by_role_type: list[dict] = []
+    try:
+        rows = conn.execute("""
+            SELECT COALESCE(role_type, 'unknown') as role_type,
+                   COUNT(*) as count,
+                   ROUND(AVG(score), 3) as avg_score
+            FROM jobs
+            GROUP BY role_type
+            ORDER BY count DESC
+        """).fetchall()
+        by_role_type = [
+            {"role_type": r["role_type"], "count": r["count"], "avg_score": r["avg_score"]}
+            for r in rows
+        ]
+    except Exception:
+        pass
+
     # ── 7f.4: ATS Distribution ────────────────────────────────────────────────
     ats_distribution: list[dict] = []
     try:
@@ -228,6 +246,7 @@ def get_overview(db: DatabaseTracker = Depends(get_db)):
         # market intelligence panels
         "funnel_over_time": funnel_over_time,
         "by_source": by_source,
+        "by_role_type": by_role_type,
         "ats_distribution": ats_distribution,
         "score_distribution": score_distribution,
         "disqualifier_hit_rates": disqualifier_hit_rates,

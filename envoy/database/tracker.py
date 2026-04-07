@@ -163,17 +163,23 @@ class DatabaseTracker:
         raw_json: dict | None = None,
         score: float | None = None,
         posted_at: str | None = None,
+        role_type: str = "unknown",
+        day_rate: int | None = None,
+        contract_length: str | None = None,
+        inside_ir35: bool | None = None,
     ) -> int:
         """Insert or update a job listing. Returns the job id."""
         now = _now()
         raw = json.dumps(raw_json) if raw_json is not None else None
+        _inside_ir35 = None if inside_ir35 is None else int(inside_ir35)
         cur = self._conn.execute(
             """
             INSERT INTO jobs
                 (source, external_id, title, company, location, remote, url, apply_url,
                  ats_type, salary_min, salary_max, salary_currency,
-                 description, raw_json, discovered_at, score, posted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 description, raw_json, discovered_at, score, posted_at,
+                 role_type, day_rate, contract_length, inside_ir35)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, external_id) DO UPDATE SET
                 title           = excluded.title,
                 company         = excluded.company,
@@ -188,11 +194,16 @@ class DatabaseTracker:
                 description     = excluded.description,
                 raw_json        = excluded.raw_json,
                 score           = excluded.score,
-                posted_at       = excluded.posted_at
+                posted_at       = excluded.posted_at,
+                role_type       = excluded.role_type,
+                day_rate        = excluded.day_rate,
+                contract_length = excluded.contract_length,
+                inside_ir35     = excluded.inside_ir35
             """,
             (source, external_id, title, company, location, int(remote), url, apply_url,
              ats_type, salary_min, salary_max, salary_currency,
-             description, raw, now, score, posted_at),
+             description, raw, now, score, posted_at,
+             role_type, day_rate, contract_length, _inside_ir35),
         )
         self._conn.commit()
         # Always SELECT — lastrowid is unreliable for upserts that hit the
@@ -203,6 +214,22 @@ class DatabaseTracker:
             (source, external_id),
         ).fetchone()
         return row["id"]
+
+    def update_job_role_type(
+        self,
+        job_id: int,
+        role_type: str,
+        day_rate: int | None = None,
+        contract_length: str | None = None,
+        inside_ir35: bool | None = None,
+    ) -> None:
+        """Update contract classification fields on an existing job row."""
+        _ir35 = None if inside_ir35 is None else int(inside_ir35)
+        self._conn.execute(
+            "UPDATE jobs SET role_type=?, day_rate=?, contract_length=?, inside_ir35=? WHERE id=?",
+            (role_type, day_rate, contract_length, _ir35, job_id),
+        )
+        self._conn.commit()
 
     def get_job(self, job_id: int) -> sqlite3.Row | None:
         return self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

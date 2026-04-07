@@ -24,6 +24,10 @@ class CandidateConfig(BaseModel):
     locations: list[str] = Field(default_factory=list, description="Preferred locations")
     remote_ok: bool = True
     skills: list[str] = Field(default_factory=list, description="Candidate skill tags for LLM tailoring context")
+    role_types: list[str] = Field(
+        default_factory=list,
+        description="Accepted role types: permanent, contract, contract_to_hire. Empty = no filter.",
+    )
 
 
 class LimitsConfig(BaseModel):
@@ -174,6 +178,12 @@ class ScoringWeightsConfig(BaseModel):
     recency:      float = 0.35
     remote:       float = 0.25
     role_fit:     float = 0.30
+    # Contract-only signal weights (used by ContractScorer; ignored by JobScorer)
+    rate_vs_market:        float = 0.40
+    contract_length_score: float = 0.20
+    extension_likelihood:  float = 0.20
+    ir35_penalty:          float = 0.15
+    client_type:           float = 0.05
 
 
 class ScoringConfig(BaseModel):
@@ -255,6 +265,12 @@ def load_config_from_db(db) -> AppConfig:
                 "recency":      get("scoring.weights.recency",      0.35),
                 "remote":       get("scoring.weights.remote",       0.25),
                 "role_fit":     get("scoring.weights.role_fit",     0.30),
+                # Contract-only weights
+                "rate_vs_market":        get("scoring.weights.rate_vs_market",        0.40),
+                "contract_length_score": get("scoring.weights.contract_length_score", 0.20),
+                "extension_likelihood":  get("scoring.weights.extension_likelihood",  0.20),
+                "ir35_penalty":          get("scoring.weights.ir35_penalty",          0.15),
+                "client_type":           get("scoring.weights.client_type",           0.05),
             },
         },
         "discovery": {

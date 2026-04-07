@@ -31,6 +31,8 @@ _JOB_FIELDS = {
     "external_id", "source", "title", "company_name", "company_domain",
     "location", "remote", "salary_min", "salary_max", "currency",
     "description", "apply_url", "url", "tags", "posted_at", "discovered_at", "raw",
+    # Contract classification fields — Phase 2.3f
+    "role_type", "day_rate", "contract_length", "inside_ir35",
 }
 
 # Fields from the companies table that map to Company model fields
@@ -105,6 +107,8 @@ def _row_to_job(row: sqlite3.Row) -> Job:
         val = row[field]
         if field == "remote":
             d[field] = bool(val) if val is not None else False
+        elif field == "inside_ir35":
+            d[field] = bool(val) if val is not None else None
         elif field in ("posted_at", "discovered_at"):
             parsed = _parse_datetime(val)
             if parsed is not None:
@@ -302,12 +306,56 @@ def rescore_all(config: AppConfig, db: DatabaseTracker, limit: int | None = None
         except Exception:
             logger.warning("LLM fit pre-computation failed — scoring without LLM adjustment")
 
+    # --- LLM role type classification ---
+    # For jobs still marked 'unknown' after deterministic handler-time classification,
+    # ask the LLM to resolve them before scoring so ContractScorer can be routed correctly.
+    # Results are written back to the DB and patched in-memory via role_type_overrides.
+    role_type_overrides: dict[int, str] = {}
+    unknown_rows = [r for r in rows if (r["role_type"] or "unknown") == "unknown"]
+    if unknown_rows:
+        try:
+            from envoy.llm.client import LLMClient
+            from envoy.scoring.contract_classifier import classify_role_type_llm
+            llm_rt = LLMClient(config.llm.base_url, config.llm.model)
+            for row in unknown_rows:
+                try:
+                    rt_result = classify_role_type_llm(
+                        row["title"] or "", row["description"] or "", llm_rt
+                    )
+                    rt = rt_result["role_type"]
+                    db.update_job_role_type(
+                        row["id"],
+                        rt,
+                        day_rate=rt_result.get("day_rate"),
+                        contract_length=rt_result.get("contract_length"),
+                        inside_ir35=rt_result.get("inside_ir35"),
+                    )
+                    role_type_overrides[row["id"]] = rt
+                except Exception:
+                    logger.warning("LLM role type classification failed for job id=%d", row["id"])
+            logger.info(
+                "LLM role type: classified %d unknown job(s)",
+                len(role_type_overrides),
+            )
+        except Exception:
+            logger.warning("LLM role type pre-computation failed — scoring unknowns as permanent")
+
     rescored = disqualified = 0
     for row in rows:
         try:
             job = _row_to_job(row)
             company = _row_to_company(row)
-            result = scorer.score(job, company, scoring_profile)
+
+            # Apply LLM role type override — sqlite3.Row is read-only so patch via model_copy
+            effective_role_type = role_type_overrides.get(row["id"], job.role_type)
+            if effective_role_type != job.role_type:
+                job = job.model_copy(update={"role_type": effective_role_type})
+
+            if job.role_type in ("contract", "contract_to_hire"):
+                from envoy.scoring.contract_scorer import ContractScorer
+                result = ContractScorer(config.scoring).score(job, company, scoring_profile)
+            else:
+                result = scorer.score(job, company, scoring_profile)
 
             # Apply LLM fit adjustment (bounded ±0.10, additive on top of deterministic score)
             adj, reason = llm_fit_map.get(row["id"], (0.0, "not computed"))

@@ -11,6 +11,7 @@ export interface Overview {
   // market intelligence panels
   funnel_over_time: { week: string; discovered: number; applied: number }[]
   by_source: { source: string; count: number; avg_score: number | null }[]
+  by_role_type: { role_type: string; count: number; avg_score: number | null }[]
   ats_distribution: { ats_type: string; count: number; pct: number }[]
   score_distribution: { band: string; count: number; pct: number }[]
   disqualifier_hit_rates: { signal: string; count: number; pct: number }[]
@@ -41,6 +42,8 @@ export interface JobSummary {
   source: string
   discovered_at: string
   posted_at: string | null
+  role_type: string
+  day_rate: number | null
 }
 
 export interface SignalResult {
@@ -219,6 +222,12 @@ export interface CandidateProfile {
   ethnicity?: string[] | null
   veteran_status?: string | null
   disability_status?: string | null
+  // Contract preferences
+  role_types?: string[]
+  contracting_ok?: boolean
+  preferred_day_rate?: number | null
+  day_rate_currency?: string | null
+  ir35_preference?: string | null
 }
 
 export interface PortfolioItem {

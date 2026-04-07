@@ -33,6 +33,11 @@ class Job(BaseModel):
     apply_url: str
     url: str
     tags: list[str] = Field(default_factory=list)
+    # Contract classification — Phase 2.3f
+    role_type: str = "unknown"          # "permanent" | "contract" | "contract_to_hire" | "unknown"
+    day_rate: int | None = None         # daily rate in local currency
+    contract_length: str | None = None  # e.g. "6 months"
+    inside_ir35: bool | None = None     # None = not applicable / unknown
     posted_at: datetime | None = None
     discovered_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc)
