@@ -19,6 +19,7 @@ and returned as the string "failed".
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import tempfile
@@ -45,11 +46,13 @@ class ApplicationRunner:
         candidate: "CandidateProfile",
         adapters: list["ATSAdapter"],
         llm_client=None,
+        browser=None,
     ) -> None:
         self._db = db
         self._candidate = candidate
         self._adapters = adapters
         self._llm = llm_client
+        self._browser = browser
 
     def run(self, job_id: int) -> str:
         """Drive a job from 'pending' to 'submitted' or 'needs_input'.
@@ -81,6 +84,11 @@ class ApplicationRunner:
         # 3. Resolve ATS adapter
         apply_url = job.get("apply_url") or ""
         adapter = self._find_adapter(apply_url)
+        if adapter is None and self._browser:
+            resolved = self._resolve_apply_url(job)
+            if resolved and resolved != apply_url:
+                apply_url = resolved
+                adapter = self._find_adapter(apply_url)
         if adapter is None:
             raise ValueError(f"No ATS adapter matched apply_url={apply_url!r}")
 
@@ -253,6 +261,81 @@ class ApplicationRunner:
         finally:
             if _temp_pdf_path is not None:
                 _temp_pdf_path.unlink(missing_ok=True)
+
+    def _resolve_apply_url(self, job: dict) -> str | None:
+        """Attempt to resolve an opaque redirect apply_url using the listing page.
+
+        Currently handles remoteok.com/l/{id} redirects — the real employer ATS
+        URL is only revealed by JavaScript when the Apply button is clicked.
+
+        Uses the listing page URL stored in jobs.url, opens it in Playwright,
+        captures the popup URL on Apply click, then persists the result so future
+        runs never need the browser again.
+
+        Returns the resolved URL, or None if resolution fails or is not applicable.
+        """
+        listing_url = (job.get("url") or "").strip()
+        if not listing_url or "remoteok.com" not in listing_url.lower():
+            return None
+        logger.info(
+            "Attempting apply_url resolution for job_id=%s via listing page", job["id"]
+        )
+        try:
+            resolved = asyncio.get_event_loop().run_until_complete(
+                self._resolve_apply_url_async(listing_url)
+            )
+        except Exception:
+            logger.warning(
+                "apply_url resolution failed for job_id=%s", job["id"], exc_info=True
+            )
+            return None
+        if not resolved or "remoteok.com" in resolved.lower():
+            logger.warning(
+                "apply_url resolution for job_id=%s returned unresolvable URL %r",
+                job["id"], resolved,
+            )
+            return None
+        from envoy.discovery.ats_classifier import classify_ats
+        new_ats_type = classify_ats(resolved)
+        self._db.update_job_ats_type(job["id"], resolved, new_ats_type)
+        logger.info(
+            "Resolved apply_url for job_id=%s: %r → %r (ats_type=%r)",
+            job["id"], job.get("apply_url"), resolved, new_ats_type,
+        )
+        return resolved
+
+    async def _resolve_apply_url_async(self, listing_url: str) -> str | None:
+        """Load the listing page in Playwright and extract the real apply URL.
+
+        Strategy:
+        1. Check for a direct href on the Apply button (no click needed).
+        2. Fall back to clicking Apply and capturing the popup URL.
+        """
+        page = await self._browser.get_page()
+        await page.goto(listing_url, wait_until="networkidle", timeout=20_000)
+
+        # Fast path: href is already rendered in the DOM
+        apply_el = await page.query_selector("a.apply[href], a[data-url]")
+        if apply_el:
+            href = (
+                await apply_el.get_attribute("href")
+                or await apply_el.get_attribute("data-url")
+                or ""
+            )
+            if href.startswith("http") and "remoteok.com" not in href.lower():
+                return href
+
+        # Slow path: click Apply and capture the popup tab URL
+        btn = await page.query_selector("a.apply, button.apply, [class*='apply-button']")
+        if btn is None:
+            return None
+        try:
+            async with page.expect_popup(timeout=8_000) as popup_info:
+                await btn.click()
+            popup = await popup_info.value
+            return popup.url
+        except Exception:
+            return None
 
     def _find_adapter(self, apply_url: str) -> "ATSAdapter | None":
         return next((a for a in self._adapters if a.detect(apply_url)), None)

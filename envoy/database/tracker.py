@@ -520,6 +520,18 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    def update_job_ats_type(self, job_id: int, apply_url: str, ats_type: str) -> None:
+        """Update the resolved apply URL and ATS type for a job.
+
+        Called by ApplicationRunner after lazy-resolving an opaque redirect URL
+        (e.g. remoteok.com/l/{id}) into the real employer ATS URL.
+        """
+        self._conn.execute(
+            "UPDATE jobs SET apply_url = ?, ats_type = ? WHERE id = ?",
+            (apply_url, ats_type, job_id),
+        )
+        self._conn.commit()
+
     def update_company_match_score(self, company_id: int, score: float) -> None:
         """Raise company_match_score to *score* if it is the highest seen so far."""
         self._conn.execute(
