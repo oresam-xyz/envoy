@@ -29,6 +29,7 @@ class Job(BaseModel):
     salary_min: int | None = None
     salary_max: int | None = None
     currency: str | None = None
+    salary_period: str | None = None   # "hourly" | "daily" | "weekly" | "monthly" | "annual" | None
     description: str
     apply_url: str
     url: str

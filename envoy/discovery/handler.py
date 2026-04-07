@@ -87,6 +87,13 @@ class DiscoveryHandler:
                 if cf.get("inside_ir35") is not None:
                     job.inside_ir35 = cf["inside_ir35"]
 
+            # Detect salary period — needed to annualise salary at scoring time
+            if job.salary_min is not None or job.salary_max is not None:
+                from envoy.scoring.salary_period import detect_salary_period
+                job.salary_period = detect_salary_period(
+                    f"{job.title} {job.description or ''}"
+                )
+
             if self._should_filter(job, candidate):
                 result.filtered += 1
                 logger.debug(
@@ -147,6 +154,7 @@ class DiscoveryHandler:
                 day_rate=job.day_rate,
                 contract_length=job.contract_length,
                 inside_ir35=job.inside_ir35,
+                salary_period=job.salary_period,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
             self._score_and_persist(job_id, job, company, candidate)
@@ -222,6 +230,34 @@ class DiscoveryHandler:
                 result = JobScorer(self._config.scoring, converter=converter).score(
                     job, company, candidate
                 )
+
+            # LLM fit adjustment — cache-first, never blocks scoring
+            if result.status != "disqualified":
+                try:
+                    from envoy.scoring.llm_fit import compute_llm_fit, candidate_fit_hash
+                    from envoy.scoring.schemas import SignalResult
+                    c_hash = candidate_fit_hash(candidate)
+                    cached = self._db.get_llm_score_cache(job_id, c_hash)
+                    if cached is not None:
+                        adj, reason = cached
+                    else:
+                        from envoy.llm.client import LLMClient
+                        llm = LLMClient(self._config.llm.base_url, self._config.llm.model)
+                        adj, reason = compute_llm_fit(job, company, candidate, llm)
+                        self._db.save_llm_score_cache([(job_id, c_hash, adj, reason)])
+                    if adj != 0.0:
+                        result.signals.append(SignalResult(
+                            name="llm_fit", value=adj, weight=0.0,
+                            contributed=True, note=reason,
+                        ))
+                        result.final_score = max(0.0, min(1.0, result.final_score + adj))
+                except Exception:
+                    logger.warning(
+                        "LLM fit skipped for job_id=%d",
+                        job_id,
+                        extra={"phase": "scoring", "action": "llm_fit_skip"},
+                    )
+
             self._db.update_job_score(
                 job_id=job_id,
                 score=result.final_score,

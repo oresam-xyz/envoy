@@ -201,10 +201,12 @@ class JobScorer:
             job.salary_max is not None
             and (candidate.salary_floor or 0) > 0
         ):
+            from envoy.scoring.salary_period import to_annual
             floor_in_job_currency = self._floor_in_currency(
                 job.currency, candidate.salary_floor, candidate.salary_currency
             )
-            if job.salary_max < floor_in_job_currency:
+            salary_max_annual = to_annual(job.salary_max, job.salary_period)
+            if salary_max_annual < floor_in_job_currency:
                 return "salary_below_floor"
 
         if (
@@ -421,6 +423,14 @@ class JobScorer:
             salary_min = p50
             salary_max = p50
             job_currency = None  # p50 currency unknown, skip conversion
+
+        # Annualise job salary before comparing against the annual floor.
+        from envoy.scoring.salary_period import to_annual
+        period = job.salary_period
+        if salary_min is not None:
+            salary_min = to_annual(salary_min, period)
+        if salary_max is not None:
+            salary_max = to_annual(salary_max, period)
 
         # Convert the candidate's floor into the job's currency for comparison.
         # Job salary values stay in their native currency.

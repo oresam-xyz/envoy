@@ -167,6 +167,7 @@ class DatabaseTracker:
         day_rate: int | None = None,
         contract_length: str | None = None,
         inside_ir35: bool | None = None,
+        salary_period: str | None = None,
     ) -> int:
         """Insert or update a job listing. Returns the job id."""
         now = _now()
@@ -178,8 +179,8 @@ class DatabaseTracker:
                 (source, external_id, title, company, location, remote, url, apply_url,
                  ats_type, salary_min, salary_max, salary_currency,
                  description, raw_json, discovered_at, score, posted_at,
-                 role_type, day_rate, contract_length, inside_ir35)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 role_type, day_rate, contract_length, inside_ir35, salary_period)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, external_id) DO UPDATE SET
                 title           = excluded.title,
                 company         = excluded.company,
@@ -198,12 +199,13 @@ class DatabaseTracker:
                 role_type       = excluded.role_type,
                 day_rate        = excluded.day_rate,
                 contract_length = excluded.contract_length,
-                inside_ir35     = excluded.inside_ir35
+                inside_ir35     = excluded.inside_ir35,
+                salary_period   = excluded.salary_period
             """,
             (source, external_id, title, company, location, int(remote), url, apply_url,
              ats_type, salary_min, salary_max, salary_currency,
              description, raw, now, score, posted_at,
-             role_type, day_rate, contract_length, _inside_ir35),
+             role_type, day_rate, contract_length, _inside_ir35, salary_period),
         )
         self._conn.commit()
         # Always SELECT — lastrowid is unreliable for upserts that hit the
@@ -866,7 +868,6 @@ class DatabaseTracker:
         _add("discovery.company_cache_ttl_days", config.discovery.company_cache_ttl_days)
         _add("discovery.remotive_cache_hours",   config.discovery.remotive_cache_hours)
         _add("discovery.max_workers",            config.discovery.max_workers)
-        _add("discovery.sources.remoteok",        config.discovery.sources.remoteok)
         _add("discovery.sources.remotive",        config.discovery.sources.remotive)
         _add("discovery.sources.hn_who_is_hiring", config.discovery.sources.hn_who_is_hiring)
         _add("discovery.sources.greenhouse",       config.discovery.sources.greenhouse)

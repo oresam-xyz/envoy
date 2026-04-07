@@ -33,6 +33,7 @@ _JOB_FIELDS = {
     "description", "apply_url", "url", "tags", "posted_at", "discovered_at", "raw",
     # Contract classification fields — Phase 2.3f
     "role_type", "day_rate", "contract_length", "inside_ir35",
+    "salary_period",
 }
 
 # Fields from the companies table that map to Company model fields

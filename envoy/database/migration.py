@@ -520,6 +520,7 @@ def apply_contract_migration(db_path: Path) -> None:
             ("day_rate",        "ALTER TABLE jobs ADD COLUMN day_rate INTEGER"),
             ("contract_length", "ALTER TABLE jobs ADD COLUMN contract_length TEXT"),
             ("inside_ir35",     "ALTER TABLE jobs ADD COLUMN inside_ir35 INTEGER"),
+            ("salary_period",   "ALTER TABLE jobs ADD COLUMN salary_period TEXT"),
         ]:
             if col not in existing:
                 conn.execute(ddl)
