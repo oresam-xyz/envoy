@@ -15,36 +15,60 @@ onUnmounted(() => store.stopPolling())
 function isActive(path: string) {
   return route.path === path
 }
+
+const links = [
+  { to: '/',          label: 'Overview' },
+  { to: '/pipeline',  label: 'Pipeline' },
+  { to: '/companies', label: 'Companies' },
+  { to: '/profile',   label: 'Profile' },
+  { to: '/settings',  label: 'Settings' },
+]
 </script>
 
 <template>
-  <nav class="flex items-center justify-between px-6 h-14 bg-gray-900 border-b border-gray-800 shrink-0">
-    <span class="text-indigo-400 font-semibold tracking-wide text-sm">ENVOY</span>
-    <div class="flex items-center gap-1">
+  <nav class="w-52 shrink-0 flex flex-col h-full bg-gray-900 border-r border-cyan-900/40 scanlines">
+    <!-- Logo -->
+    <div class="px-5 py-6 shrink-0">
+      <span class="font-cyber font-bold text-xl tracking-widest text-cyber-cyan text-glow-cyan">
+        ENVOY
+      </span>
+      <div class="mt-0.5 text-[10px] font-mono text-gray-500 tracking-widest uppercase">
+        Job Agent
+      </div>
+    </div>
+
+    <!-- Divider -->
+    <div class="mx-4 mb-2 h-px bg-cyan-900/40" />
+
+    <!-- Nav items -->
+    <div class="flex-1 flex flex-col gap-0.5 px-2 py-1">
       <RouterLink
-        v-for="link in [
-          { to: '/', label: 'Overview' },
-          { to: '/jobs', label: 'Jobs' },
-          { to: '/companies', label: 'Companies' },
-          { to: '/applications', label: 'Applications' },
-          { to: '/profile', label: 'Profile' },
-          { to: '/settings', label: 'Settings' },
-        ]"
+        v-for="link in links"
         :key="link.to"
         :to="link.to"
-        class="relative px-4 py-1.5 rounded text-sm transition-colors"
+        class="relative flex items-center gap-2.5 px-3 py-2.5 rounded text-sm font-cyber font-medium tracking-wide transition-all duration-150"
         :class="isActive(link.to)
-          ? 'text-white bg-gray-700'
-          : 'text-gray-400 hover:text-gray-100 hover:bg-gray-800'"
+          ? 'bg-cyan-900/20 text-cyber-cyan border-l-2 border-cyber-cyan glow-cyan-sm'
+          : 'text-gray-400 hover:text-gray-100 hover:bg-gray-800/50 border-l-2 border-transparent'"
       >
         {{ link.label }}
         <span
-          v-if="link.label === 'Applications' && navBadge > 0"
-          class="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-[10px] font-bold text-white"
+          v-if="link.label === 'Pipeline' && navBadge > 0"
+          class="ml-auto flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-cyber-magenta text-black text-[10px] font-bold font-mono"
         >
           {{ navBadge > 9 ? '9+' : navBadge }}
         </span>
       </RouterLink>
+    </div>
+
+    <!-- Bottom divider -->
+    <div class="mx-4 mt-2 h-px bg-cyan-900/40" />
+
+    <!-- Footer -->
+    <div class="px-5 py-4 shrink-0">
+      <div class="text-[10px] font-mono text-gray-600 tracking-widest uppercase">
+        v0.1.0
+      </div>
     </div>
   </nav>
 </template>

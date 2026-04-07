@@ -13,11 +13,19 @@ from ..deps import get_db
 router = APIRouter()
 
 
+_STAGE_STATES: dict[str, tuple[str, ...]] = {
+    "discovered": ("pending", "form_fetched", "ready_to_submit"),
+    "applied":    ("submitted", "rejected", "ats_blocked"),
+    "active":     ("interview_scheduled", "assessment_sent", "offer_received"),
+}
+
+
 def _row_to_job_summary(row) -> dict[str, Any]:
     location = row["location"] or ""
     remote = bool(row["remote"]) if "remote" in row.keys() else (
         "remote" in location.lower()
     )
+    keys = row.keys()
     return {
         "id": row["id"],
         "title": row["title"],
@@ -27,7 +35,7 @@ def _row_to_job_summary(row) -> dict[str, Any]:
         "remote": remote,
         "salary_min": row["salary_min"],
         "salary_max": row["salary_max"],
-        "currency": None,
+        "currency": row["salary_currency"] if "salary_currency" in keys else None,
         "score": row["score"],
         "ats_type": row["ats_type"],
         "apply_url": row["apply_url"],
@@ -35,7 +43,16 @@ def _row_to_job_summary(row) -> dict[str, Any]:
         "source": row["source"],
         "discovered_at": row["discovered_at"],
         "posted_at": None,
+        "role_type": row["role_type"] if "role_type" in keys else "unknown",
+        "day_rate": row["day_rate"] if "day_rate" in keys else None,
+        "email_status": row["app_email_status"] if "app_email_status" in keys else None,
     }
+
+
+_APP_SUBQUERY = """
+    SELECT job_id, state, email_status, MAX(id) AS latest_id
+    FROM applications GROUP BY job_id
+"""
 
 
 @router.get("")
@@ -47,6 +64,9 @@ def list_jobs(
     status: str | None = None,
     min_score: float | None = None,
     search: str | None = None,
+    role_type: str | None = None,
+    email_status: str | None = None,
+    stage: str | None = None,
     db: DatabaseTracker = Depends(get_db),
 ):
     conn = db._conn
@@ -68,6 +88,17 @@ def list_jobs(
     if status:
         conditions.append("COALESCE(a.state, 'pending') = ?")
         params.append(status)
+    if role_type:
+        conditions.append("j.role_type = ?")
+        params.append(role_type)
+    if email_status:
+        conditions.append("a.email_status = ?")
+        params.append(email_status)
+    if stage and stage in _STAGE_STATES:
+        states = _STAGE_STATES[stage]
+        placeholders = ",".join("?" * len(states))
+        conditions.append(f"COALESCE(a.state, 'pending') IN ({placeholders})")
+        params.extend(states)
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
@@ -75,10 +106,7 @@ def list_jobs(
         SELECT COUNT(*)
         FROM jobs j
         LEFT JOIN companies c ON j.company_id = c.id
-        LEFT JOIN (
-            SELECT job_id, state, MAX(id) AS latest_id
-            FROM applications GROUP BY job_id
-        ) a ON a.job_id = j.id
+        LEFT JOIN ({_APP_SUBQUERY}) a ON a.job_id = j.id
         {where}
     """
     total = conn.execute(count_sql, params).fetchone()[0]
@@ -89,13 +117,11 @@ def list_jobs(
         SELECT j.*,
                COALESCE(c.name, j.company) AS company_name,
                COALESCE(a.state, 'pending') AS app_state,
-               j.status AS job_status
+               j.status AS job_status,
+               a.email_status AS app_email_status
         FROM jobs j
         LEFT JOIN companies c ON j.company_id = c.id
-        LEFT JOIN (
-            SELECT job_id, state, MAX(id) AS latest_id
-            FROM applications GROUP BY job_id
-        ) a ON a.job_id = j.id
+        LEFT JOIN ({_APP_SUBQUERY}) a ON a.job_id = j.id
         {where}
         ORDER BY j.discovered_at DESC
         LIMIT ? OFFSET ?

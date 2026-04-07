@@ -44,6 +44,7 @@ export interface JobSummary {
   posted_at: string | null
   role_type: string
   day_rate: number | null
+  email_status: string | null
 }
 
 export interface SignalResult {
