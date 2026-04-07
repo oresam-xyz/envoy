@@ -8,6 +8,20 @@ export interface Overview {
   response_rate: number
   blocked_count: number
   needs_attention: number
+  // market intelligence panels
+  funnel_over_time: { week: string; discovered: number; applied: number }[]
+  by_source: { source: string; count: number; avg_score: number | null }[]
+  ats_distribution: { ats_type: string; count: number; pct: number }[]
+  score_distribution: { band: string; count: number; pct: number }[]
+  disqualifier_hit_rates: { signal: string; count: number; pct: number }[]
+  score_band_stats: {
+    band: string
+    total_jobs: number
+    applied: number
+    applied_pct: number
+    responses: number
+    response_pct: number
+  }[]
 }
 
 export interface JobSummary {

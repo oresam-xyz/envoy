@@ -50,8 +50,8 @@ dependency in core infrastructure.
 | 5e    | Email Monitor — Job Alert Adapter Pattern | Complete | —     |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
-| 7a    | Monitoring — Funnel Metrics + Time Axis | Pending  | Normal   |
-| 7b    | Monitoring — Segmented Metrics       | Pending     | Normal   |
+| 7a    | Monitoring — Funnel Metrics + Time Axis | Complete | —        |
+| 7b    | Monitoring — Segmented Metrics       | Complete    | —        |
 | 7c    | Monitoring — Answer Quality Analysis | Pending     | Normal   |
 | 7d    | Monitoring — Ghosting Analytics      | Pending     | Normal   |
 | 7e    | Monitoring — Interview + Offer Conversion | Pending | Normal   |
@@ -60,11 +60,11 @@ dependency in core infrastructure.
 | 7f.1  | Gap — Salary Floor vs. Market        | Pending     | Low      |
 | 7f.2  | Gap — Title Mismatch                 | Pending     | Low      |
 | 7f.3  | Gap — Location/Remote Mismatch       | Pending     | Low      |
-| 7f.4  | Market — ATS Distribution            | Pending     | Low      |
+| 7f.4  | Market — ATS Distribution            | Complete    | —        |
 | 7f.5  | Market — Posting Velocity by Company | Pending     | Low      |
-| 7f.6  | Market — Score Distribution of Discovered Jobs | Pending | Low  |
-| 7f.7  | Scoring — Disqualifier Hit Rate      | Pending     | Low      |
-| 7f.8  | Scoring — Score Band vs. Application Rate | Pending | Low      |
+| 7f.6  | Market — Score Distribution of Discovered Jobs | Complete | —  |
+| 7f.7  | Scoring — Disqualifier Hit Rate      | Complete    | —        |
+| 7f.8  | Scoring — Score Band vs. Application Rate | Complete | —      |
 | 8     | Proactive Outreach                   | Pending     | Normal   |
 | 11a   | Inbound Outreach — Detection + Classification | Pending | Normal |
 | 11b   | Inbound Outreach — Draft Reply Generation | Pending | Normal  |
@@ -666,6 +666,44 @@ Settings exposed in the dashboard UI:
 Mullvad VPN rotation script available for rate-limited sources. Interface:
 `IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
 to any specific adapter.
+
+### Funnel Metrics + Time Axis (Phase 7a)
+
+Weekly trend bars for the main pipeline funnel — discovered vs. applied —
+surfaced in the overview dashboard as a simple CSS bar chart (no external chart
+library; consistent with existing ScoreBreakdown.vue pattern).
+
+**What it does:** Shows the last 8 ISO weeks of activity so the candidate can
+see whether discovery and application volume are trending up or down.
+
+**How it works:**
+- Backend adds `funnel_over_time: [{week, discovered, applied}]` to
+  `GET /api/overview` using `strftime('%Y-W%W', ...)` on `jobs.discovered_at`
+  and `applications.applied_at`. The two queries are merged on the week key.
+- Frontend renders two mini bar rows (indigo = discovered, green = applied)
+  with proportional heights and ISO week labels on the x-axis.
+
+**Key dependencies:** `dashboard/api/routes/overview.py`, `OverviewView.vue`.
+**Caveats:** Weeks with zero activity are not shown unless they fall between two
+non-zero weeks (only union of present weeks is displayed).
+
+### Segmented Metrics (Phase 7b)
+
+Breakdown of discovered jobs by discovery source adapter — surfaces which
+boards are producing the most volume and the best average scores.
+
+**What it does:** The "By Source" panel in the overview shows each source
+(remotive, remoteok, careerjunction, etc.) as a horizontal bar with job count
+and average score.
+
+**How it works:**
+- Backend adds `by_source: [{source, count, avg_score}]` to `GET /api/overview`
+  via `GROUP BY source ORDER BY count DESC` on the `jobs` table.
+- Frontend renders horizontal CSS bars (cyan) alongside the ATS Distribution panel
+  in a 2-column grid.
+
+**Key dependencies:** `dashboard/api/routes/overview.py`, `OverviewView.vue`.
+`jobs.source` is the discovery adapter name set at fetch time — always present.
 
 ### Profile gap analysis (Phase 7f)
 Aggregates structured requirements extracted from processed job descriptions
