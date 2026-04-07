@@ -232,9 +232,7 @@ class Orchestrator:
                 "apply_failed": 0,
             }
 
-        runner = ApplicationRunner(
-            self._db, candidate, self._adapters, self._llm, browser=self._browser
-        )
+        runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm)
 
         retried, retry_failed = self._retry_needs_input(runner)
         applied, needs_input, apply_failed = self._apply_to_candidates(runner)
