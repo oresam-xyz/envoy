@@ -189,7 +189,73 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
         for r in approval_rows
     ]
 
-    return {"blocked": list(apps.values()), "pending_approval": pending_approval}
+    # Unknown ATS — no adapter matched apply_url
+    unknown_ats_rows = conn.execute(
+        """
+        SELECT a.id, a.job_id,
+               j.title AS job_title,
+               COALESCE(c.name, j.company) AS company_name,
+               j.apply_url, j.score
+        FROM applications a
+        LEFT JOIN jobs j ON a.job_id = j.id
+        LEFT JOIN companies c ON j.company_id = c.id
+        WHERE a.state = 'unknown_ats'
+        ORDER BY j.score DESC
+        """
+    ).fetchall()
+
+    unknown_ats = [
+        {
+            "id": r["id"],
+            "job_id": r["job_id"],
+            "job_title": r["job_title"],
+            "company_name": r["company_name"],
+            "apply_url": r["apply_url"],
+            "score": r["score"],
+        }
+        for r in unknown_ats_rows
+    ]
+
+    return {
+        "blocked": list(apps.values()),
+        "pending_approval": pending_approval,
+        "unknown_ats": unknown_ats,
+    }
+
+
+# ------------------------------------------------------------------
+# POST /api/applications/{id}/dismiss  (unknown_ats → rejected)
+# ------------------------------------------------------------------
+
+class DismissBody(BaseModel):
+    notes: str | None = None
+
+
+@router.post("/{app_id}/dismiss")
+async def dismiss_unknown_ats(
+    app_id: int,
+    body: DismissBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Dismiss an unknown_ats application — transitions to rejected."""
+    conn = db._conn
+    row = conn.execute(
+        "SELECT id, state FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if (row["state"] or "pending") != "unknown_ats":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application is in state '{row['state']}', not 'unknown_ats'",
+        )
+    db.update_application_state(app_id, "rejected")
+    if body.notes:
+        conn.execute(
+            "UPDATE applications SET notes = ? WHERE id = ?", (body.notes, app_id)
+        )
+        conn.commit()
+    return {"state": "rejected"}
 
 
 # ------------------------------------------------------------------

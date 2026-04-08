@@ -527,3 +527,68 @@ def apply_contract_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_web_signals_migration(db_path)
+
+
+def apply_web_signals_migration(db_path: Path) -> None:
+    """Add risk_signals JSON column to companies — Phase 2.2a.2.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(companies)")}
+        if "risk_signals" not in existing:
+            conn.execute("ALTER TABLE companies ADD COLUMN risk_signals TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_scoring_v2_migration(db_path)
+
+
+def apply_scoring_v2_migration(db_path: Path) -> None:
+    """Add scored_at and score_candidate_hash to jobs — LLM-primary scoring refactor.
+
+    Idempotent: safe to call on any existing database.
+
+    scored_at              TIMESTAMP — when the LLM last scored this job
+    score_candidate_hash   TEXT      — candidate state hash at scoring time;
+                                       mismatch triggers automatic re-score
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+        for col, ddl in [
+            ("scored_at",            "ALTER TABLE jobs ADD COLUMN scored_at TIMESTAMP"),
+            ("score_candidate_hash", "ALTER TABLE jobs ADD COLUMN score_candidate_hash TEXT"),
+        ]:
+            if col not in existing:
+                conn.execute(ddl)
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_tags_migration(db_path)
+
+
+def apply_tags_migration(db_path: Path) -> None:
+    """Add tags column to jobs — LLM-extracted skill tags at discovery time.
+
+    Idempotent: safe to call on any existing database.
+
+    tags  TEXT  — JSON array of skill/technology strings, e.g. '["Python","React"]'
+                  NULL until the job is scored by the updated analyse_job_llm.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+        if "tags" not in existing:
+            conn.execute("ALTER TABLE jobs ADD COLUMN tags TEXT")
+        conn.commit()
+    finally:
+        conn.close()

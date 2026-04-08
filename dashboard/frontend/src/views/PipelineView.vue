@@ -676,23 +676,45 @@ onMounted(() => {
           <!-- Company -->
           <div v-if="selectedJob.company">
             <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-2">Company</h4>
-            <div class="space-y-1 text-xs text-gray-300 font-mono">
-              <div v-if="selectedJob.company.glassdoor_rating">
-                Glassdoor: {{ selectedJob.company.glassdoor_rating?.toFixed(1) }} ★
-                <span v-if="selectedJob.company.glassdoor_review_count" class="text-gray-500">
-                  ({{ selectedJob.company.glassdoor_review_count }} reviews)
-                </span>
+            <div class="space-y-2 text-xs text-gray-300 font-mono">
+              <!-- Risk signals -->
+              <div v-if="selectedJob.company.risk_signals && selectedJob.company.risk_signals.length">
+                <div class="text-gray-500 mb-1">News signals</div>
+                <div
+                  v-for="s in selectedJob.company.risk_signals.slice(0, 5)"
+                  :key="s.label"
+                  class="flex items-start gap-1.5 mb-0.5"
+                >
+                  <span class="mt-0.5 shrink-0" :class="{
+                    'text-cyber-green': s.valence === 'positive',
+                    'text-cyber-magenta': s.valence === 'negative',
+                    'text-gray-400': s.valence === 'neutral',
+                  }">●</span>
+                  <span class="text-gray-300 leading-snug">
+                    {{ s.label }}
+                    <span class="text-gray-600 ml-1" v-if="s.date">{{ s.date }}</span>
+                    <span class="text-gray-700 ml-1">[{{ s.severity }}]</span>
+                  </span>
+                </div>
               </div>
-              <div>
-                Layoff risk:
-                <span :class="{
-                  'text-cyber-green': selectedJob.company.layoff_risk === 'none',
-                  'text-cyber-amber': selectedJob.company.layoff_risk === 'old',
-                  'text-cyber-magenta': selectedJob.company.layoff_risk === 'recent',
-                }">{{ selectedJob.company.layoff_risk }}</span>
+              <div v-else-if="selectedJob.company.risk_signals !== null" class="text-gray-600">
+                Searched — no signals found
               </div>
-              <div v-if="selectedJob.company.eng_salary_p50">
-                Eng salary p50: ${{ (selectedJob.company.eng_salary_p50 / 1000).toFixed(0) }}k
+              <div v-else class="text-gray-700">
+                Not yet enriched
+              </div>
+              <!-- Headcount + funding -->
+              <div v-if="selectedJob.company.headcount_trend && selectedJob.company.headcount_trend !== 'unknown'" class="text-gray-400">
+                Headcount: <span :class="{
+                  'text-cyber-green': selectedJob.company.headcount_trend === 'growing',
+                  'text-cyber-magenta': selectedJob.company.headcount_trend === 'shrinking',
+                }">{{ selectedJob.company.headcount_trend }}</span>
+              </div>
+              <div v-if="selectedJob.company.funding_stage" class="text-gray-400">
+                Funding: {{ selectedJob.company.funding_stage }}
+              </div>
+              <div v-if="selectedJob.company.layoff_flag" class="text-cyber-magenta">
+                Layoff recorded{{ selectedJob.company.layoff_date ? ` (${selectedJob.company.layoff_date})` : '' }}
               </div>
             </div>
           </div>

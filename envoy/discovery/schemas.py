@@ -130,3 +130,7 @@ class Company(BaseModel):
     last_refreshed: datetime | None = None  # None = enrichment has never run
     data_sources: list[str] = Field(default_factory=list)
     raw_json: dict = Field(default_factory=dict)
+
+    # Web search enrichment — Phase 2.2a.2
+    # None = provider never ran (don't penalise); [] = ran, no signals found (neutral)
+    risk_signals: list[dict] | None = None

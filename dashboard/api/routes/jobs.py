@@ -13,6 +13,18 @@ from ..deps import get_db
 router = APIRouter()
 
 
+def _parse_risk_signals(raw) -> list | None:
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return raw
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else None
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
 _STAGE_STATES: dict[str, tuple[str, ...]] = {
     "discovered": ("pending", "form_fetched", "ready_to_submit"),
     "applied":    ("submitted", "rejected", "ats_blocked"),
@@ -246,9 +258,9 @@ def _company_row_to_dict(row, *, job_count: int | None) -> dict[str, Any]:
         "layoff_flag": bool(row["layoff_flag"]),
         "layoff_date": row["layoff_date"],
         "layoff_size": row["layoff_size"],
-        "layoff_risk": layoff_risk(row["layoff_flag"], row["layoff_date"]),
         "headcount_trend": row["headcount_trend"],
         "funding_stage": row["funding_stage"],
+        "risk_signals": _parse_risk_signals(row["risk_signals"]),
         "total_raised": row["total_raised"],
         "last_funding_date": row["last_funding_date"],
         "eng_salary_p25": row["eng_salary_p25"],

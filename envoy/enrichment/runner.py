@@ -67,26 +67,25 @@ class EnrichmentRunner:
         self._providers: list[BaseEnrichmentProvider] = self._build_providers()
 
     def _build_providers(self) -> list[BaseEnrichmentProvider]:
-        """Instantiate providers based on EnrichmentConfig enable flags."""
+        """Instantiate active enrichment providers.
+
+        Web search (DDG + LLM) is the sole active provider — Phase 2.2a.2.
+        The legacy providers (layoffs_fyi, levels_fyi, glassdoor) are disabled:
+        they return no data for South African companies and add latency with no
+        benefit. Their implementation files are kept dormant for potential future
+        use on global job boards.
+        """
         cfg = self._config.enrichment.providers
         providers: list[BaseEnrichmentProvider] = []
 
-        if cfg.layoffs_fyi:
-            from envoy.enrichment.providers.airtable import LayoffsFyiProvider
-            providers.append(LayoffsFyiProvider(self._creds))
-
-        if cfg.levels_fyi:
-            from envoy.enrichment.providers.levels import LevelsFyiProvider
-            providers.append(LevelsFyiProvider())
-
-        if cfg.glassdoor:
-            from envoy.enrichment.providers.glassdoor import GlassdoorProvider
-            gd = GlassdoorProvider()
-            gd.requires_js = self._config.enrichment.glassdoor.use_playwright
-            providers.append(gd)
-
-        # linkedin_company removed — Phase 2.2b if needed
-        # crunchbase and blind are Phase 2.2b — intentionally omitted here
+        if cfg.web_search:
+            from envoy.enrichment.providers.web_search import WebSearchEnrichmentProvider
+            from envoy.llm.client import LLMClient
+            llm = LLMClient(
+                base_url=self._config.llm.base_url,
+                model=self._config.llm.model,
+            )
+            providers.append(WebSearchEnrichmentProvider(llm))
 
         return providers
 

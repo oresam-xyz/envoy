@@ -32,9 +32,11 @@ VALID_APPLICATION_STATES = {
     "awaiting_approval",
     # Post-submission (Phase 5b — email-driven)
     "rejected", "interview_scheduled", "assessment_sent", "offer_received",
+    # No adapter matched apply_url — surfaced in dashboard for manual follow-up
+    "unknown_ats",
 }
 _STATE_TRANSITIONS: dict[str, set[str]] = {
-    "pending":              {"form_fetched"},
+    "pending":              {"form_fetched", "unknown_ats"},
     "form_fetched":         {"needs_input", "ready_to_submit"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
@@ -42,6 +44,7 @@ _STATE_TRANSITIONS: dict[str, set[str]] = {
     "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
     "assessment_sent":      {"rejected", "interview_scheduled"},
     "interview_scheduled":  {"rejected", "offer_received"},
+    "unknown_ats":          {"rejected"},
 }
 
 _DDL = """
@@ -482,7 +485,7 @@ class DatabaseTracker:
         data = {k: v for k, v in company_data.items() if k != "id"}
 
         # Serialise list/dict fields to JSON strings
-        for key in ("aliases", "investors", "data_sources"):
+        for key in ("aliases", "investors", "data_sources", "risk_signals"):
             val = data.get(key)
             if val is not None and not isinstance(val, str):
                 data[key] = json.dumps(val)
@@ -555,12 +558,33 @@ class DatabaseTracker:
         score_breakdown: dict,
         status: str,
         disqualify_reason: str | None,
+        *,
+        scored_at: bool = False,
+        score_candidate_hash: str | None = None,
     ) -> None:
-        """Write scoring results to the jobs row. Owned by the scorer — never
-        touched by the upsert path."""
+        """Write scoring results to the jobs row.
+
+        If scored_at=True, also writes the current timestamp to scored_at.
+        score_candidate_hash records which candidate state produced this score.
+        """
+        if scored_at:
+            self._conn.execute(
+                "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=?, "
+                "scored_at=datetime('now'), score_candidate_hash=? WHERE id=?",
+                (score, json.dumps(score_breakdown), status, disqualify_reason, score_candidate_hash, job_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=? WHERE id=?",
+                (score, json.dumps(score_breakdown), status, disqualify_reason, job_id),
+            )
+        self._conn.commit()
+
+    def update_job_tags(self, job_id: int, tags: list[str]) -> None:
+        """Persist LLM-extracted skill tags for a job. Overwrites any existing value."""
         self._conn.execute(
-            "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=? WHERE id=?",
-            (score, json.dumps(score_breakdown), status, disqualify_reason, job_id),
+            "UPDATE jobs SET tags = ? WHERE id = ?",
+            (json.dumps(tags), job_id),
         )
         self._conn.commit()
 
@@ -600,6 +624,7 @@ class DatabaseTracker:
                    c.layoff_date, c.layoff_size, c.headcount_trend, c.funding_stage,
                    c.last_funding_date, c.eng_salary_p50, c.blacklisted, c.blacklist_reason,
                    c.previously_applied, c.previous_application_outcome, c.data_sources,
+                   c.risk_signals,
                    c.id AS company_obj_id,
                    c.name AS company_obj_name,
                    c.domain AS company_obj_domain
@@ -607,6 +632,45 @@ class DatabaseTracker:
             WHERE (j.status != 'disqualified' OR j.disqualify_reason = 'location_mismatch')
             ORDER BY j.discovered_at DESC
             """
+        ).fetchall()
+
+    def get_stale_jobs(
+        self,
+        candidate_hash: str,
+        ttl_days: int,
+        force: bool = False,
+    ) -> list[sqlite3.Row]:
+        """Return non-disqualified jobs that need re-scoring.
+
+        A job is stale when any of:
+          - scored_at IS NULL (never scored)
+          - scored_at < now - ttl_days (enrichment data may have changed)
+          - score_candidate_hash != candidate_hash (profile/weights changed)
+
+        If force=True, returns all non-disqualified jobs (same as get_jobs_for_scoring).
+        """
+        if force:
+            return self.get_jobs_for_scoring()
+        return self._conn.execute(
+            """
+            SELECT j.*, c.glassdoor_rating, c.glassdoor_review_count, c.layoff_flag,
+                   c.layoff_date, c.layoff_size, c.headcount_trend, c.funding_stage,
+                   c.last_funding_date, c.eng_salary_p50, c.blacklisted, c.blacklist_reason,
+                   c.previously_applied, c.previous_application_outcome, c.data_sources,
+                   c.risk_signals,
+                   c.id AS company_obj_id,
+                   c.name AS company_obj_name,
+                   c.domain AS company_obj_domain
+            FROM jobs j JOIN companies c ON j.company_id = c.id
+            WHERE j.status != 'disqualified'
+              AND (
+                    j.scored_at IS NULL
+                 OR j.scored_at < datetime('now', ?)
+                 OR j.score_candidate_hash != ?
+              )
+            ORDER BY j.discovered_at DESC
+            """,
+            (f"-{ttl_days} days", candidate_hash),
         ).fetchall()
 
     # ------------------------------------------------------------------

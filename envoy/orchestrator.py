@@ -7,7 +7,7 @@ Two run modes:
 
 Cycle steps:
     1. run_discovery()         — fetch new listings from enabled adapters
-    2. rescore_all()           — score any unscored jobs
+    2. _rescore_stale()        — re-score new/expired/hash-mismatched jobs
     3. retry_needs_input()     — re-attempt applications where blocked questions are now resolved
     4. apply_to_candidates()   — apply to qualifying jobs up to the daily limit
     5. _poll_email()           — poll Gmail inbox for employer responses (Phase 5a)
@@ -46,7 +46,7 @@ from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
 from envoy.llm.client import LLMClient
 from envoy.logging_setup import setup_logging
-from envoy.scoring.run import rescore_all
+from envoy.scoring.rescore import rescore_stale
 
 if TYPE_CHECKING:
     pass
@@ -214,7 +214,7 @@ class Orchestrator:
 
     def _run_cycle(self) -> dict:
         discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
-        scoring_summary = rescore_all(self._config, self._db)
+        scoring_summary = self._rescore_stale()
 
         candidate = load_profile(self._db)
         if candidate is None:
@@ -232,7 +232,7 @@ class Orchestrator:
                 "apply_failed": 0,
             }
 
-        runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm)
+        runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm, self._notifier)
 
         retried, retry_failed = self._retry_needs_input(runner)
         applied, needs_input, apply_failed = self._apply_to_candidates(runner)
@@ -251,6 +251,14 @@ class Orchestrator:
             "emails_processed": len(emails),
             **offerzen,
         }
+
+    # ------------------------------------------------------------------
+    # Rescore
+    # ------------------------------------------------------------------
+
+    def _rescore_stale(self, force: bool = False) -> dict:
+        """Re-score jobs that are new, expired, or whose candidate hash has changed."""
+        return rescore_stale(self._config, self._db, force=force)
 
     # ------------------------------------------------------------------
     # Steps
@@ -340,6 +348,8 @@ class Orchestrator:
                     applied += 1
                 elif result == "needs_input":
                     needs_input += 1
+                elif result == "unknown_ats":
+                    pass  # informational — not a system failure
                 else:
                     failed += 1
             except Exception:

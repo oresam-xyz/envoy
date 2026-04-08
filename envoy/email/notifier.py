@@ -28,6 +28,8 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "offerzen_reapplied": ("🔄", "OfferZen Reapplied", False),
     "offerzen_live":      ("✅", "OfferZen Live",       False),
     "offerzen_cooldown":  ("⏳", "OfferZen Cooldown",   False),
+    # Application runner — no ATS adapter matched apply_url
+    "unknown_ats":        ("🔧", "Unknown ATS",         False),
 }
 
 # Silent categories — never post

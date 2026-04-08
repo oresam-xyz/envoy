@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,19 +13,16 @@ from ..deps import get_db
 router = APIRouter()
 
 
-def _layoff_risk(flag: int, date_str: str | None) -> str:
-    if not flag:
-        return "none"
-    if not date_str:
-        return "old"
+def _parse_risk_signals(raw) -> list | None:
+    if raw is None:
+        return None
+    if isinstance(raw, list):
+        return raw
     try:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=365)
-        dt = datetime.fromisoformat(date_str)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return "recent" if dt >= cutoff else "old"
-    except ValueError:
-        return "old"
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else None
+    except (json.JSONDecodeError, TypeError):
+        return None
 
 
 def _summary(row, job_count: int) -> dict[str, Any]:
@@ -37,8 +34,9 @@ def _summary(row, job_count: int) -> dict[str, Any]:
         "glassdoor_review_count": row["glassdoor_review_count"],
         "layoff_flag": bool(row["layoff_flag"]),
         "layoff_date": row["layoff_date"],
-        "layoff_risk": _layoff_risk(row["layoff_flag"], row["layoff_date"]),
         "headcount_trend": row["headcount_trend"],
+        "funding_stage": row["funding_stage"],
+        "risk_signals": _parse_risk_signals(row["risk_signals"]),
         "eng_salary_p50": row["eng_salary_p50"],
         "company_match_score": row["company_match_score"],
         "job_count": job_count,
@@ -52,7 +50,6 @@ async def list_companies(
     per_page: int = Query(50, ge=1, le=200),
     search: str | None = None,
     min_rating: float | None = None,
-    layoff_risk: str | None = None,
     db: DatabaseTracker = Depends(get_db),
 ):
     conn = db._conn
@@ -65,18 +62,6 @@ async def list_companies(
     if min_rating is not None:
         conditions.append("c.glassdoor_rating >= ?")
         params.append(min_rating)
-    if layoff_risk == "none":
-        conditions.append("c.layoff_flag = 0")
-    elif layoff_risk == "recent":
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=365)).isoformat()
-        conditions.append("c.layoff_flag = 1 AND c.layoff_date >= ?")
-        params.append(cutoff[:10])
-    elif layoff_risk == "old":
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=365)).isoformat()
-        conditions.append(
-            "c.layoff_flag = 1 AND (c.layoff_date IS NULL OR c.layoff_date < ?)"
-        )
-        params.append(cutoff[:10])
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 

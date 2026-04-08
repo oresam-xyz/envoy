@@ -7,7 +7,7 @@ email credentials) belong in the credentials store — see envoy/credentials/sto
 Usage:
     from envoy.config import load_config
     cfg = load_config("config.yaml")
-    print(cfg.candidate.roles)
+    print(cfg.candidate.locations)
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from pydantic import BaseModel, Field
 
 
 class CandidateConfig(BaseModel):
-    roles: list[str] = Field(default_factory=list, description="Target job titles to search for")
     locations: list[str] = Field(default_factory=list, description="Preferred locations")
     remote_ok: bool = True
     skills: list[str] = Field(default_factory=list, description="Candidate skill tags for LLM tailoring context")
@@ -89,6 +88,10 @@ class HireResolveConfig(BaseModel):
     max_jobs: int = Field(default=100, ge=1)
 
 
+class HNWhoIsHiringConfig(BaseModel):
+    months_back: int = Field(default=1, ge=0, le=6)
+
+
 class DiscoverySourcesConfig(BaseModel):
     """Enabled/disabled flags for each discovery source.
 
@@ -133,6 +136,7 @@ class DiscoveryConfig(BaseModel):
     executive_placements: ExecutivePlacementsConfig = Field(default_factory=ExecutivePlacementsConfig)
     emerge: EmergeConfig = Field(default_factory=EmergeConfig)
     hire_resolve: HireResolveConfig = Field(default_factory=HireResolveConfig)
+    hn_who_is_hiring: HNWhoIsHiringConfig = Field(default_factory=HNWhoIsHiringConfig)
 
 
 class GlassdoorEnrichmentConfig(BaseModel):
@@ -142,11 +146,18 @@ class GlassdoorEnrichmentConfig(BaseModel):
 
 
 class EnrichmentProvidersConfig(BaseModel):
-    """Per-provider enable/disable flags."""
+    """Per-provider enable/disable flags.
 
-    layoffs_fyi: bool = True
-    levels_fyi: bool = True
-    glassdoor: bool = True
+    Web search (DDG + LLM) is the sole active provider for SA companies.
+    The legacy providers (layoffs_fyi, levels_fyi, glassdoor) are disabled —
+    they return no data for South African companies. Code is retained dormant
+    for potential future use on global job boards.
+    """
+
+    layoffs_fyi: bool = False
+    levels_fyi: bool = False
+    glassdoor: bool = False
+    web_search: bool = True    # DuckDuckGo news + LLM signal extraction
 
 
 class EnrichmentConfig(BaseModel):
@@ -160,6 +171,7 @@ class ScoringWeightsConfig(BaseModel):
     culture:      float = 0.35
     compensation: float = 0.20
     funding:      float = 0.10
+    web_signals:  float = 0.20    # DDG news signal aggregate — Phase 2.2a.2
     # Job-level signal weights. Re-normalised over contributing signals — need not sum to 1.0.
     salary:       float = 0.40
     recency:      float = 0.35
@@ -176,6 +188,7 @@ class ScoringWeightsConfig(BaseModel):
 class ScoringConfig(BaseModel):
     company_job_blend: float = 0.5  # final = blend*company + (1-blend)*job
     weights: ScoringWeightsConfig = Field(default_factory=ScoringWeightsConfig)
+    score_ttl_days: int = 14  # re-score jobs older than this many days
 
 
 class LLMConfig(BaseModel):

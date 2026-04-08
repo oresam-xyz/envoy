@@ -112,11 +112,11 @@ def _touches_scoring(body: dict) -> bool:
 
 
 def _background_rescore(db_path: Path) -> None:
-    """Rescore all jobs with a fresh DB connection. Runs in a background thread."""
-    from envoy.scoring.run import rescore_all
+    """Re-score stale/hash-mismatched jobs. Runs in a background thread when scoring weights change."""
+    from envoy.scoring.rescore import rescore_stale
     with DatabaseTracker(db_path) as db:
         config = load_config_from_db(db)
-        rescore_all(config, db)
+        rescore_stale(config, db, force=True)
 
 
 # ------------------------------------------------------------------

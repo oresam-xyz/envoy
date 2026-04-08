@@ -1,5 +1,26 @@
+export interface SalaryBand {
+  band: string
+  count: number
+}
+
+export interface SalarySeries {
+  currency: string
+  bands: SalaryBand[]
+}
+
+export interface SalaryDistribution {
+  currency: string | null
+  converted: boolean
+  no_salary_count: number
+  // converted mode: flat bands array
+  bands?: SalaryBand[]
+  // fallback mode: per-currency series
+  series?: SalarySeries[]
+}
+
 export interface Overview {
   discovered: number
+  qualifying: number
   applied: number
   responses: number
   interviews: number
@@ -23,6 +44,9 @@ export interface Overview {
     responses: number
     response_pct: number
   }[]
+  salary_distribution: SalaryDistribution | null
+  by_domain: { domain: string; count: number }[]
+  skills_gap: { skill: string; count: number; in_profile: boolean }[]
 }
 
 export interface JobSummary {
@@ -65,6 +89,14 @@ export interface ScoreBreakdown {
   llm_reasoning: string | null
 }
 
+export interface RiskSignal {
+  label: string
+  valence: 'positive' | 'negative' | 'neutral'
+  severity: 'high' | 'medium' | 'low'
+  date: string
+  confidence: number
+}
+
 export interface Company {
   id: number
   name: string
@@ -77,9 +109,9 @@ export interface Company {
   layoff_flag: boolean
   layoff_date: string | null
   layoff_size: number | null
-  layoff_risk: 'none' | 'recent' | 'old'
   headcount_trend: string
   funding_stage: string | null
+  risk_signals: RiskSignal[] | null
   total_raised: number | null
   last_funding_date: string | null
   eng_salary_p25: number | null

@@ -15,6 +15,7 @@ dependency in core infrastructure.
 | 2.1   | Discovery Infrastructure             | Complete    | —        |
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
 | 2.2a.1| Glassdoor SA enrichment scraper      | Complete    | —        |
+| 2.2a.2| Web Search Enrichment (DDG + LLM)    | Complete    | —        |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Complete    | —        |
@@ -291,6 +292,52 @@ no schema or runner changes required.
 
 **Caveat:** SA `.co.za` pages may have stricter bot detection than `.com`.
 Test both httpx and Playwright paths before shipping.
+
+### Web Search Enrichment — DDG + LLM signal extraction (Phase 2.2a.2)
+
+All three legacy enrichment providers (Glassdoor, Layoffs.fyi, Levels.fyi) return no data
+for South African companies — small recruiters, consultancies, and private firms have no US
+presence and aren't listed on major review platforms. This caused `company_score` to always
+collapse to 0.5 (no contributing signals). The fix replaces all three with a single
+DuckDuckGo News + LLM provider that works for any company by name.
+
+**What it does:** Fires one DDG News query per company (`"{company_name}" South Africa`,
+`region="za-en"`, `timelimit="y"`), falls back to DDG Text if no news results, then runs
+one LLM pass over the top 10 snippets to extract structured signals stored as `risk_signals`
+on the Company record.
+
+**Signal schema** (`company.risk_signals`):
+```python
+[
+    {
+        "label":      "Series B funding round closed",  # concise factual description
+        "valence":    "positive",                       # positive | negative | neutral
+        "severity":   "medium",                         # high | medium | low
+        "date":       "2024-11",                        # YYYY-MM or YYYY-MM-DD
+        "confidence": 0.85                              # 0.0–1.0
+    }
+]
+```
+`None` = provider never ran (don't penalise); `[]` = ran and found nothing (neutral).
+
+**How it integrates into scoring:**
+- `compute_llm_fit` (`envoy/scoring/llm_fit.py`) renders `risk_signals` first in the company
+  context section (confidence ≥ 0.6, capped at 5). This is the primary integration point — the
+  LLM reads news signals before evaluating the job description.
+- `JobScorer._web_signals_signal()` aggregates deltas for the `score_breakdown` dashboard panel
+  (diagnostic only — `run.py` overwrites the final score with the LLM score).
+
+**Architecture decisions:**
+- Web search is the **sole active enrichment provider**. Legacy providers (Glassdoor, Layoffs.fyi,
+  Levels.fyi) disabled (`false`) in config. Code kept dormant for potential future global-board use.
+- Single `DDGS()` instance per provider (not per call) — session reuse is the primary rate-limit mitigation.
+- `_apply_signal_mappings()` maps high-confidence signals (≥0.8) to existing Company fields
+  (`layoff_flag`, `layoff_date`, `headcount_trend`, `funding_stage`) — only sets fields currently
+  unset to prevent noisy web data from overriding clean data.
+- `config.enrichment.providers.web_search: true` is the only enrichment provider enabled.
+
+**Key dependencies:** `duckduckgo-search>=8.0.0`, `envoy/llm/client.py`, `envoy/enrichment/base.py`.
+**Provider:** `envoy/enrichment/providers/web_search.py`, `WebSearchEnrichmentProvider`.
 
 ### Hire Resolve SA discovery + ATS adapter (Phase 2.3e)
 
@@ -641,6 +688,31 @@ experience dates: `start` = start month/year only, `end` = end month/year only (
 If re-extraction is needed (e.g. after changing the model), trigger it via
 `PUT /api/profile` with `extract_resume: true`.
 
+### LLM-generated search terms
+
+`CandidateProfile.roles` is the sole source of search terms for all keyword-search discovery
+adapters (hire_resolve, careerjunction, executive_placements, pnet). It is populated by
+`generate_search_terms()` in `envoy/candidate/search_terms.py`, which takes the candidate's
+`role_description`, resume structure, portfolio, and profile and asks the LLM to produce
+10–25 realistic job-board search titles across six layers: explicit roles, resume titles,
+synonyms, specialist titles, cross-domain roles, and seniority variants.
+
+**Auto-generation on first run:** `run_discovery()` calls `_ensure_search_terms()` as a
+pre-flight before adapters are instantiated. If `profile.roles` is empty and either
+`role_description` or resume structured data is present, the LLM generates terms and saves
+them back to the profile. Subsequent runs are no-ops (terms already exist). If neither source
+is available, a warning is logged and adapters skip gracefully.
+
+**Re-generation:** via the dashboard Profile view — the frontend calls the profile API which
+invokes `generate_search_terms()` and saves the result. Any profile save that includes an
+updated `role_description` or refreshed resume data will trigger fresh term generation.
+
+**`config.candidate.roles` has been removed** — the static config list no longer exists.
+All search term management goes through the profile.
+
+**Key files:** `envoy/candidate/search_terms.py`, `envoy/discovery/run.py` (`_ensure_search_terms`),
+`envoy/candidate/profile.py` (`CandidateProfile.roles`).
+
 ### Settings persistence (Phase 3b)
 On first run, the dashboard-tunable settings are seeded to a `settings` table in
 SQLite from `config.yaml` using `INSERT OR IGNORE` (existing user values are never
@@ -652,9 +724,12 @@ enrichment, polling, and email settings are always read from yaml and never stor
 in the DB. `load_config_from_db` loads yaml as the base and applies DB overrides
 only for the dashboard-tunable keys.
 
-**All adapters derive search terms from `candidate.roles`** — per-board `search_terms`
-config fields have been removed. `candidate.roles` is the single source of truth
-for what titles to search.
+**All adapters derive search terms from `CandidateProfile.roles`** (stored in the DB,
+populated by `generate_search_terms()` in `envoy/candidate/search_terms.py`).
+`candidate.roles` has been removed from `config.yaml` — the profile is the sole source
+of truth. On first discovery run, if `profile.roles` is empty, `run_discovery()` calls
+the LLM to auto-generate terms from `role_description` + resume structure. Per-board
+`search_terms` config fields have also been removed.
 
 Settings exposed in the dashboard UI:
 
@@ -773,10 +848,10 @@ too low means leaving money on the table.
 
 #### 7f.2 — Title Mismatch
 Extract job titles from all discovered listings and cluster by frequency. Diff
-against `candidate.roles` in settings. Surface titles that appear frequently
-in relevant listings but aren't in your search terms — e.g. you search
-"Backend Engineer" but "Platform Engineer" and "Infrastructure Engineer" appear
-in 40% of matching listings. Actionable: add missing titles to `candidate.roles`.
+against `CandidateProfile.roles`. Surface titles that appear frequently
+in relevant listings but aren't in the current search terms — e.g. the profile
+searches "Backend Engineer" but "Platform Engineer" and "Infrastructure Engineer" appear
+in 40% of matching listings. Actionable: regenerate search terms via the profile dashboard.
 
 #### 7f.3 — Location/Remote Mismatch
 Aggregate `remote` / `hybrid` / `onsite` flags across discovered jobs. Cross
@@ -1110,15 +1185,15 @@ in `email_log` and the application marked `follow_up_sent`.
 
 ### Role-fit scoring signal + multi-domain discovery (Phase 2.3b / scorer)
 
-**Problem solved:** The discovery handler previously hard-dropped any job whose title didn't regex-match `candidate.roles`. This blocked cross-domain roles (Business Analyst, PM) and SWE synonyms (Platform Engineer). Filtered jobs were never stored or scored.
+**Problem solved:** The discovery handler previously hard-dropped any job whose title didn't regex-match a static config list. This blocked cross-domain roles (Business Analyst, PM) and SWE synonyms (Platform Engineer). Filtered jobs were never stored or scored.
 
 **What changed:**
 - Title regex filter removed from `DiscoveryHandler._should_filter` — only location/remote hard constraints remain.
 - New `role_fit` signal added to `JobScorer` — deterministic domain keyword classification replaces the title gate.
-- `CandidateProfile` gains `role_domains: list[str]` (e.g. `["swe", "ba"]`) and `skills: list[str]`.
 - `ScoringWeightsConfig` gains `role_fit: float = 0.30`.
+- Search terms moved from static `config.candidate.roles` to `CandidateProfile.roles` (DB-backed, LLM-generated). See Settings persistence note for `generate_search_terms()` details.
 
-**Signal logic:** job title classified into a domain via `_DOMAIN_KEYWORDS` map (`swe`, `ba`, `pm`, `data`, `mgmt`). Domain matches `role_domains` → 1.0. Domain doesn't match → 0.1 (penalised, not disqualified). No domain match (ambiguous title) or `role_domains` unconfigured → `contributed=False` (neutral, no effect on score). The `_weighted_average` helper re-normalises over contributing signals only, so adding `role_fit` never changes existing scores when `role_domains=[]`.
+**Signal logic:** job title classified into a domain via `_DOMAIN_KEYWORDS` map (`swe`, `ba`, `pm`, `data`, `mgmt`). Domain match → 1.0. No domain match → 0.1 (penalised, not disqualified). Ambiguous title or no domain config → `contributed=False` (neutral). The `_weighted_average` helper re-normalises over contributing signals only.
 
 **Application ordering:** `get_applicable_jobs` already had `ORDER BY score DESC` — no change needed. Best-matching jobs (by final_score) are submitted first within the daily limit.
 
@@ -1150,7 +1225,7 @@ credentials (Level 1 bot difficulty, confirmed 2026-04-06).
    full data (title, company, location, `datePosted`, `employmentType`, description)
 
 **How it works:**
-- `search_terms` from `config.discovery.pnet` (falls back to `candidate.roles`)
+- `search_terms` from `CandidateProfile.roles` (loaded from DB via `_get_search_terms()`)
 - Age filter params: `ag=age_1` (≤24h), `ag=age_7` (≤7 days), else no filter
 - Post-filtered by exact `datePosted` from LD+JSON after retrieval
 - Dedup by `external_id = "pnet_{numeric_id}"` across search terms
@@ -1724,7 +1799,6 @@ Key naming: `<service>_<credential_type>`
 
 ```yaml
 candidate:
-  roles: []
   locations: []
   remote_ok: true
   salary_floor: 0

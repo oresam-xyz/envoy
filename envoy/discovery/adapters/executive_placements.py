@@ -26,7 +26,6 @@ Enable via config:
       sources:
         executive_placements: true
       executive_placements:
-        search_terms: derived from candidate.roles
         location: ""          # e.g. "Cape Town" — empty = no filter
         max_pages: 5          # 10 results/page × 5 pages = 50 jobs per term
 """
@@ -43,6 +42,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from envoy.config import AppConfig
+from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
 
@@ -72,26 +72,35 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
 
     name = "executive_placements"
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
         self._config = config
+        self._db = db
 
     def requires_credentials(self) -> bool:
         return False
 
+    def _get_search_terms(self) -> list[str]:
+        if self._db is not None:
+            from envoy.candidate.profile import load_profile
+            profile = load_profile(self._db)
+            if profile and profile.roles:
+                return list(profile.roles)
+        logger.warning(
+            "ExecutivePlacements: no search terms available (profile missing or empty roles) — skipping",
+            extra={"phase": "discovery", "action": "fetch_skip"},
+        )
+        return []
+
     def fetch(self) -> list[Job]:
         ep_cfg = self._config.discovery.executive_placements
-        search_terms = list(self._config.candidate.roles)
+        search_terms = self._get_search_terms()
         if not search_terms:
-            logger.warning(
-                "ExecutivePlacements: no candidate.roles configured — skipping",
-                extra={"phase": "discovery", "action": "fetch_skip"},
-            )
             return []
 
         if ep_cfg.location:
             locations: list[str] = [ep_cfg.location]
-        elif candidate_cfg.locations:
-            locations = list(candidate_cfg.locations)
+        elif self._config.candidate.locations:
+            locations = list(self._config.candidate.locations)
         else:
             locations = [""]  # no location filter
 

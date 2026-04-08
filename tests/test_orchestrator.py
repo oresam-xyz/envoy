@@ -105,7 +105,7 @@ def test_run_once_calls_all_cycle_steps():
 
     with (
         patch("envoy.orchestrator.run_discovery", return_value={"discovered": 0, "new": 0, "duplicates": 0, "companies_created": 0, "companies_updated": 0, "errors": 0}) as mock_disc,
-        patch("envoy.orchestrator.rescore_all", return_value={"rescored": 0, "disqualified": 0}) as mock_score,
+        patch("envoy.orchestrator.rescore_stale", return_value={"rescored": 0, "disqualified": 0}) as mock_score,
         patch("envoy.orchestrator.load_profile", return_value=MagicMock()) as mock_profile,
         patch.object(orch, "_retry_needs_input", return_value=(0, 0)) as mock_retry,
         patch.object(orch, "_apply_to_candidates", return_value=(0, 0, 0)) as mock_apply,

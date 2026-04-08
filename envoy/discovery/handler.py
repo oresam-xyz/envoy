@@ -34,7 +34,8 @@ from envoy.discovery.dedup import (
     _source_rank,
 )
 from envoy.discovery.schemas import Job
-from envoy.scoring.contract_classifier import classify_role_type, extract_contract_fields
+from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
+from envoy.scoring.disqualifiers import check_disqualifiers
 
 logger = logging.getLogger("envoy.discovery.handler")
 
@@ -72,6 +73,9 @@ class DiscoveryHandler:
             companies_updated=0,
         )
 
+        from envoy.llm.client import LLMClient
+        llm = LLMClient(self._config.llm.base_url, self._config.llm.model)
+
         candidate = self._build_candidate_profile()
 
         # Pre-compute salary floor conversions for currency-aware scoring
@@ -85,17 +89,8 @@ class DiscoveryHandler:
                 self._floor_cache = {k: v[0] for k, v in stored.items()}
 
         for job in jobs:
-            # Phase 2.3f: deterministic contract classification — must run before
-            # _should_filter so the role_type filter can see the classified value.
-            job.role_type = classify_role_type(job.title, job.description)
-            if job.role_type in ("contract", "contract_to_hire"):
-                cf = extract_contract_fields(job.description)
-                if cf.get("day_rate"):
-                    job.day_rate = cf["day_rate"]
-                if cf.get("contract_length"):
-                    job.contract_length = cf["contract_length"]
-                if cf.get("inside_ir35") is not None:
-                    job.inside_ir35 = cf["inside_ir35"]
+            # Role type classification + scoring happen together in _score_and_persist
+            # via a single LLM call — no separate pre-classification step needed.
 
             # Detect salary period — needed to annualise salary at scoring time
             if (job.salary_min is not None or job.salary_max is not None) and job.salary_period is None:
@@ -167,7 +162,7 @@ class DiscoveryHandler:
                 salary_period=job.salary_period,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
-            self._score_and_persist(job_id, job, company, candidate)
+            self._score_and_persist(job_id, job, company, candidate, llm)
 
             # Phase 10g: cross-source duplicate detection
             if job.posted_at and company.id is not None:
@@ -218,7 +213,6 @@ class DiscoveryHandler:
         # No profile saved yet — seed filtering preferences from config
         return CandidateProfile(
             first_name="", last_name="", email="",
-            roles=self._config.candidate.roles,
             locations=self._config.candidate.locations,
             remote_ok=self._config.candidate.remote_ok,
             skills=self._config.candidate.skills,
@@ -227,58 +221,62 @@ class DiscoveryHandler:
             salary_currency=self._config.candidate.salary_currency,
         )
 
-    def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:
-        """Score job and persist result. Never raises."""
+    def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile", llm) -> None:
+        """Single combined LLM call: classify role type, score fit, persist. Never raises."""
         try:
-            from envoy.utils.currency import CurrencyConverter
-            converter = CurrencyConverter(self._db)
             floor_cache = getattr(self, "_floor_cache", {})
-            if job.role_type in ("contract", "contract_to_hire"):
-                from envoy.scoring.contract_scorer import ContractScorer
-                result = ContractScorer(self._config.scoring, converter=converter, floor_cache=floor_cache).score(
-                    job, company, candidate
-                )
-            else:
-                from envoy.scoring.scorer import JobScorer
-                result = JobScorer(self._config.scoring, converter=converter, floor_cache=floor_cache).score(
-                    job, company, candidate
-                )
 
-            # LLM fit — cache-first, never blocks scoring.
-            # Score is 0-1 (primary) not an adjustment.
-            if result.status != "disqualified":
-                try:
-                    from envoy.scoring.llm_fit import compute_llm_fit, candidate_fit_hash
-                    weights = self._config.scoring.weights
-                    c_hash = candidate_fit_hash(candidate, weights=weights)
-                    cached = self._db.get_llm_score_cache(job_id, c_hash)
-                    if cached is not None:
-                        llm_score, reasoning = cached
-                    else:
-                        from envoy.llm.client import LLMClient
-                        llm = LLMClient(self._config.llm.base_url, self._config.llm.model)
-                        llm_score, reasoning = compute_llm_fit(job, company, candidate, llm, weights=weights)
-                        self._db.save_llm_score_cache([(job_id, c_hash, llm_score, reasoning)])
-                    result.final_score = llm_score
-                    result.job_score = llm_score
-                    result.company_score = llm_score
-                    result.llm_reasoning = reasoning
-                except Exception:
-                    logger.warning(
-                        "LLM fit skipped for job_id=%d",
-                        job_id,
-                        extra={"phase": "scoring", "action": "llm_fit_skip"},
-                    )
+            # 1. Cheap disqualifier check — skip LLM if definitively unsuitable
+            is_disq, reason = check_disqualifiers(job, company, candidate, floor_cache)
+            if is_disq:
+                breakdown = {
+                    "final_score": 0.0,
+                    "status": "disqualified",
+                    "disqualify_reason": reason,
+                    "llm_reasoning": None,
+                    "signals": [],
+                }
+                self._db.update_job_score(
+                    job_id=job_id, score=0.0, score_breakdown=breakdown,
+                    status="disqualified", disqualify_reason=reason,
+                )
+                return
 
+            # 2. Combined LLM call — role type + contract fields + fit score
+            result = analyse_job_llm(job, company, candidate, llm, weights=self._config.scoring.weights)
+
+            # 3. Persist role type + contract fields + extracted skill tags
+            self._db.update_job_role_type(
+                job_id,
+                result["role_type"],
+                day_rate=result.get("day_rate"),
+                contract_length=result.get("contract_length"),
+                inside_ir35=result.get("inside_ir35"),
+            )
+            if result.get("skills"):
+                self._db.update_job_tags(job_id, result["skills"])
+
+            # 4. Persist score
+            c_hash = candidate_fit_hash(candidate, weights=self._config.scoring.weights)
+            breakdown = {
+                "final_score": result["score"],
+                "status": "active",
+                "disqualify_reason": None,
+                "llm_reasoning": result["reasoning"],
+                "signals": [],
+            }
             self._db.update_job_score(
                 job_id=job_id,
-                score=result.final_score,
-                score_breakdown=result.breakdown_as_dict(),
-                status=result.status,
-                disqualify_reason=result.disqualify_reason,
+                score=result["score"],
+                score_breakdown=breakdown,
+                status="active",
+                disqualify_reason=None,
+                scored_at=True,
+                score_candidate_hash=c_hash,
             )
-            if result.status != "disqualified" and company.id is not None:
-                self._db.update_company_match_score(company.id, result.final_score)
+            if company.id is not None:
+                self._db.update_company_match_score(company.id, result["score"])
+
         except Exception:
             logger.exception(
                 "Scoring failed for job_id=%d — score left as NULL",

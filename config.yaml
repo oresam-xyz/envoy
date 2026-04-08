@@ -1,10 +1,4 @@
 candidate:
-  roles:
-    - "Software Engineer"
-    - "Software Developer"
-    - "Backend Developer"
-    - "Full Stack Developer"
-    - "DevOps Engineer"
   locations:
     - "Remote"
     - "New York, NY"
@@ -79,13 +73,12 @@ discovery:
     max_jobs: 100           # max jobs per candidate role
 enrichment:
   providers:
-    layoffs_fyi: true
-    levels_fyi: true
-    glassdoor: true
-    crunchbase: false         # Phase 2.2b
-    blind: false              # Phase 2.2b
+    layoffs_fyi: false        # disabled — no data for SA companies
+    levels_fyi: false         # disabled — no data for SA companies
+    glassdoor: false          # disabled — no data for SA companies
+    web_search: true          # DuckDuckGo news + LLM signal extraction — Phase 2.2a.2
   glassdoor:
-    use_playwright: false     # set true if plain HTTP fails (pip install playwright)
+    use_playwright: false     # kept for potential future global-board use
     timeout_seconds: 15
     max_retries: 3
 
@@ -94,6 +87,9 @@ offerzen:
   slug: "samuel-oregan"   # candidate slug from offerzen.com/candidate/{slug}/dashboard
   check_interval_hours: 12
   candidate_name: "Samuel"  # name used in TA email sign-off
+
+scoring:
+  score_ttl_days: 14
 
 llm:
   base_url: "http://localhost:11434"

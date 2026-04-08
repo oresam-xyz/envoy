@@ -6,7 +6,6 @@ import SidePanel from '../components/SidePanel.vue'
 
 const search = ref('')
 const minRating = ref<number | null>(null)
-const layoffRisk = ref('')
 const page = ref(1)
 
 const companies = ref<Company[]>([])
@@ -19,18 +18,10 @@ const panelLoading = ref(false)
 
 const PER_PAGE = 50
 
-function riskBadge(risk: 'none' | 'recent' | 'old'): string {
-  const map: Record<string, string> = {
-    none:   'text-cyber-green',
-    old:    'text-cyber-amber',
-    recent: 'text-cyber-magenta',
-  }
-  return map[risk] ?? 'text-gray-400'
-}
-
-function riskLabel(risk: 'none' | 'recent' | 'old'): string {
-  const map: Record<string, string> = { none: 'None', old: 'Old >2yr', recent: 'Recent <12mo' }
-  return map[risk] ?? risk
+function signalDotClass(valence: string): string {
+  if (valence === 'positive') return 'text-cyber-green'
+  if (valence === 'negative') return 'text-cyber-magenta'
+  return 'text-gray-500'
 }
 
 function fmtDate(iso: string | null): string {
@@ -49,8 +40,6 @@ async function loadCompanies() {
   const params = new URLSearchParams({ page: String(page.value), per_page: String(PER_PAGE) })
   if (search.value) params.set('search', search.value)
   if (minRating.value !== null) params.set('min_rating', String(minRating.value))
-  if (layoffRisk.value) params.set('layoff_risk', layoffRisk.value)
-
   try {
     const res = await fetch(`/api/companies?${params}`)
     const data = await res.json()
@@ -78,7 +67,7 @@ watch(search, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => { page.value = 1; loadCompanies() }, 350)
 })
-watch([minRating, layoffRisk], () => { page.value = 1; loadCompanies() })
+watch([minRating], () => { page.value = 1; loadCompanies() })
 watch(page, loadCompanies)
 onMounted(loadCompanies)
 </script>
@@ -112,18 +101,6 @@ onMounted(loadCompanies)
         />
       </div>
 
-      <div class="space-y-1">
-        <label class="text-xs text-gray-500 font-cyber tracking-wide">Layoff risk</label>
-        <select
-          v-model="layoffRisk"
-          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
-        >
-          <option value="">All</option>
-          <option value="none">None</option>
-          <option value="old">Old (&gt;1yr)</option>
-          <option value="recent">Recent (&lt;1yr)</option>
-        </select>
-      </div>
     </aside>
 
     <!-- Table -->
@@ -132,9 +109,9 @@ onMounted(loadCompanies)
         <thead class="sticky top-0 bg-gray-900 border-b border-cyan-900/40 z-10">
           <tr>
             <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Company</th>
-            <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Rating</th>
-            <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Layoff Risk</th>
-            <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Salary p50</th>
+            <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Signals</th>
+            <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Headcount</th>
+            <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Funding</th>
             <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Jobs</th>
             <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Score</th>
             <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Last Enriched</th>
@@ -151,18 +128,32 @@ onMounted(loadCompanies)
               <div class="text-gray-100 font-cyber font-medium truncate max-w-[180px] tracking-wide">{{ c.name }}</div>
               <div v-if="c.domain" class="text-gray-600 text-xs font-mono">{{ c.domain }}</div>
             </td>
-            <td class="px-4 py-3 text-gray-300 font-mono">
-              <span v-if="c.glassdoor_rating">
-                {{ c.glassdoor_rating.toFixed(1) }} ★
-                <span class="text-gray-600 text-xs">({{ c.glassdoor_review_count ?? '?' }})</span>
-              </span>
-              <span v-else class="text-gray-700">—</span>
+            <!-- Signals summary -->
+            <td class="px-4 py-3">
+              <div v-if="c.risk_signals && c.risk_signals.length" class="flex gap-0.5 flex-wrap">
+                <span
+                  v-for="s in c.risk_signals.slice(0, 3)"
+                  :key="s.label"
+                  :title="`${s.valence} [${s.severity}]: ${s.label}`"
+                  :class="signalDotClass(s.valence)"
+                  class="text-xs"
+                >●</span>
+                <span v-if="c.risk_signals.length > 3" class="text-gray-700 text-xs">+{{ c.risk_signals.length - 3 }}</span>
+              </div>
+              <span v-else-if="c.risk_signals !== null" class="text-gray-700 text-xs font-mono">none</span>
+              <span v-else class="text-gray-800 text-xs font-mono">—</span>
             </td>
-            <td class="px-4 py-3 text-xs font-cyber font-medium tracking-wide" :class="riskBadge(c.layoff_risk)">
-              {{ riskLabel(c.layoff_risk) }}
+            <!-- Headcount -->
+            <td class="px-4 py-3 text-xs font-cyber tracking-wide" :class="{
+              'text-cyber-green': c.headcount_trend === 'growing',
+              'text-cyber-magenta': c.headcount_trend === 'shrinking',
+              'text-gray-600': !c.headcount_trend || c.headcount_trend === 'unknown',
+            }">
+              {{ c.headcount_trend && c.headcount_trend !== 'unknown' ? c.headcount_trend : '—' }}
             </td>
-            <td class="px-4 py-3 text-gray-300 text-xs tabular-nums font-mono">
-              {{ c.eng_salary_p50 ? `$${(c.eng_salary_p50 / 1000).toFixed(0)}k` : '—' }}
+            <!-- Funding -->
+            <td class="px-4 py-3 text-gray-400 text-xs font-mono">
+              {{ c.funding_stage ?? '—' }}
             </td>
             <td class="px-4 py-3 text-gray-400 tabular-nums font-mono">{{ c.job_count ?? 0 }}</td>
             <td class="px-4 py-3">
@@ -210,47 +201,50 @@ onMounted(loadCompanies)
           <div v-if="selectedCompany.headquarters" class="text-gray-500 text-xs font-cyber">{{ selectedCompany.headquarters }}</div>
         </div>
 
-        <!-- Glassdoor -->
-        <div v-if="selectedCompany.glassdoor_rating">
-          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Glassdoor</h4>
-          <div class="text-gray-200 font-mono">{{ selectedCompany.glassdoor_rating.toFixed(1) }} ★ — {{ selectedCompany.glassdoor_review_count ?? '?' }} reviews</div>
-          <div v-if="selectedCompany.glassdoor_ceo_approval" class="text-xs text-gray-400 mt-0.5 font-mono">CEO approval: {{ (selectedCompany.glassdoor_ceo_approval * 100).toFixed(0) }}%</div>
-        </div>
-
-        <!-- Layoff -->
+        <!-- News signals -->
         <div>
-          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Layoffs</h4>
-          <div :class="riskBadge(selectedCompany.layoff_risk)" class="font-cyber font-medium tracking-wide">{{ riskLabel(selectedCompany.layoff_risk) }}</div>
-          <div v-if="selectedCompany.layoff_date" class="text-xs text-gray-400 mt-0.5 font-mono">
-            {{ fmtDate(selectedCompany.layoff_date) }}
-            <span v-if="selectedCompany.layoff_size"> · {{ selectedCompany.layoff_size }} employees</span>
+          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-2">News Signals</h4>
+          <div v-if="selectedCompany.risk_signals && selectedCompany.risk_signals.length" class="space-y-2">
+            <div
+              v-for="s in selectedCompany.risk_signals"
+              :key="s.label"
+              class="flex items-start gap-2 text-xs"
+            >
+              <span class="mt-0.5 shrink-0 text-sm" :class="signalDotClass(s.valence)">●</span>
+              <div class="flex-1 min-w-0">
+                <div class="text-gray-200 font-mono leading-snug">{{ s.label }}</div>
+                <div class="text-gray-600 font-mono mt-0.5">
+                  <span>{{ s.severity }}</span>
+                  <span v-if="s.date" class="ml-2">{{ s.date }}</span>
+                  <span class="ml-2">conf {{ (s.confidence * 100).toFixed(0) }}%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div v-else-if="selectedCompany.risk_signals !== null" class="text-xs text-gray-600 font-mono">
+            Searched — no material signals found
+          </div>
+          <div v-else class="text-xs text-gray-700 font-mono">
+            Not yet enriched
           </div>
         </div>
 
-        <!-- Headcount -->
-        <div>
-          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Headcount trend</h4>
-          <span
-            class="text-xs rounded px-2 py-0.5 font-cyber font-medium tracking-wide"
-            :class="{
-              'bg-cyber-green/10 text-cyber-green border border-cyber-green/30': selectedCompany.headcount_trend === 'growing',
-              'bg-gray-800 text-gray-400 border border-gray-700': selectedCompany.headcount_trend === 'stable',
-              'bg-cyber-magenta/10 text-cyber-magenta border border-cyber-magenta/30': selectedCompany.headcount_trend === 'shrinking',
-              'bg-gray-800 text-gray-600 border border-gray-700': selectedCompany.headcount_trend === 'unknown',
-            }"
-          >
-            {{ selectedCompany.headcount_trend }}
-          </span>
-        </div>
-
-        <!-- Salary -->
-        <div v-if="selectedCompany.eng_salary_p50">
-          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Eng Salary (Levels.fyi)</h4>
-          <div class="text-xs text-gray-300 space-y-0.5 font-mono">
-            <div v-if="selectedCompany.eng_salary_p25">p25: ${{ (selectedCompany.eng_salary_p25 / 1000).toFixed(0) }}k</div>
-            <div>p50: ${{ (selectedCompany.eng_salary_p50 / 1000).toFixed(0) }}k</div>
-            <div v-if="selectedCompany.eng_salary_p75">p75: ${{ (selectedCompany.eng_salary_p75 / 1000).toFixed(0) }}k</div>
-            <div v-if="selectedCompany.equity_typical">Equity: {{ selectedCompany.equity_typical }}</div>
+        <!-- Headcount + Layoffs -->
+        <div class="space-y-1">
+          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Workforce</h4>
+          <div class="text-xs font-cyber tracking-wide">
+            <span v-if="selectedCompany.headcount_trend && selectedCompany.headcount_trend !== 'unknown'"
+              :class="{
+                'text-cyber-green': selectedCompany.headcount_trend === 'growing',
+                'text-gray-400': selectedCompany.headcount_trend === 'stable',
+                'text-cyber-magenta': selectedCompany.headcount_trend === 'shrinking',
+              }"
+            >{{ selectedCompany.headcount_trend }}</span>
+            <span v-else class="text-gray-600">headcount unknown</span>
+          </div>
+          <div v-if="selectedCompany.layoff_flag" class="text-xs text-cyber-magenta font-mono">
+            Layoff recorded{{ selectedCompany.layoff_date ? ` · ${fmtDate(selectedCompany.layoff_date)}` : '' }}
+            <span v-if="selectedCompany.layoff_size"> · {{ selectedCompany.layoff_size }} employees</span>
           </div>
         </div>
 
@@ -258,7 +252,8 @@ onMounted(loadCompanies)
         <div v-if="selectedCompany.funding_stage">
           <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Funding</h4>
           <div class="text-xs text-gray-300 font-cyber tracking-wide">{{ selectedCompany.funding_stage }}</div>
-          <div v-if="selectedCompany.total_raised" class="text-xs text-gray-400 font-mono">Total raised: ${{ (selectedCompany.total_raised / 1_000_000).toFixed(0) }}M</div>
+          <div v-if="selectedCompany.total_raised" class="text-xs text-gray-400 font-mono mt-0.5">Total raised: ${{ (selectedCompany.total_raised / 1_000_000).toFixed(0) }}M</div>
+          <div v-if="selectedCompany.last_funding_date" class="text-xs text-gray-600 font-mono mt-0.5">Last raised: {{ fmtDate(selectedCompany.last_funding_date) }}</div>
         </div>
 
         <!-- Jobs -->

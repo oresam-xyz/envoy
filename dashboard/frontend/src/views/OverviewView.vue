@@ -11,6 +11,7 @@ const kpis = computed(() => {
   if (!d) return []
   return [
     { label: 'Discovered', value: d.discovered, sub: null },
+    { label: 'Qualifying', value: d.qualifying, sub: 'meet score threshold' },
     { label: 'Applied', value: d.applied, sub: null },
     { label: 'Responses', value: d.responses, sub: `${(d.response_rate * 100).toFixed(1)}% response rate` },
     { label: 'Interviews', value: d.interviews, sub: null },
@@ -79,6 +80,50 @@ const bandColour: Record<string, string> = {
   '0.7–0.8': 'bg-lime-400',
   '0.8+':   'bg-cyber-green',
 }
+
+// Salary distribution
+const salaryBands = computed(() => {
+  const sd = data.value?.salary_distribution
+  if (!sd) return []
+  if (sd.bands) return sd.bands
+  if (sd.series?.length) return sd.series[0].bands
+  return []
+})
+const salaryMax = computed(() =>
+  Math.max(...salaryBands.value.map(b => b.count), 1)
+)
+const salaryTitle = computed(() => {
+  const sd = data.value?.salary_distribution
+  if (!sd) return 'Salary Distribution'
+  return sd.currency
+    ? `Salary Distribution (${sd.currency} annual)`
+    : 'Salary Distribution'
+})
+
+// Domain distribution
+const domainMax = computed(() => {
+  const d = data.value
+  if (!d?.by_domain?.length) return 1
+  return Math.max(...d.by_domain.map(r => r.count), 1)
+})
+const domainColours: Record<string, string> = {
+  'Software Engineering':   'bg-cyber-cyan/70',
+  'Data & ML':              'bg-cyber-green/70',
+  'Business Analysis':      'bg-cyber-amber/70',
+  'Product Management':     'bg-cyber-magenta/70',
+  'Design':                 'bg-purple-400/70',
+  'Engineering Management': 'bg-blue-400/70',
+  'Quality Assurance':      'bg-teal-400/70',
+  'Other':                  'bg-gray-600/70',
+}
+
+// Skills gap — only show missing skills
+const missingSkills = computed(() =>
+  (data.value?.skills_gap ?? []).filter(s => !s.in_profile)
+)
+const skillsMax = computed(() =>
+  Math.max(...missingSkills.value.map(s => s.count), 1)
+)
 </script>
 
 <template>
@@ -100,7 +145,7 @@ const bandColour: Record<string, string> = {
     </div>
 
     <!-- KPI cards -->
-    <div v-if="data" class="grid grid-cols-2 md:grid-cols-4 gap-4">
+    <div v-if="data" class="grid grid-cols-2 md:grid-cols-5 gap-4">
       <div
         v-for="kpi in kpis"
         :key="kpi.label"
@@ -113,9 +158,9 @@ const bandColour: Record<string, string> = {
     </div>
 
     <!-- Loading state -->
-    <div v-else class="grid grid-cols-4 gap-4">
+    <div v-else class="grid grid-cols-2 md:grid-cols-5 gap-4">
       <div
-        v-for="i in 4"
+        v-for="i in 5"
         :key="i"
         class="bg-gray-900 rounded p-5 border border-cyan-900/40 animate-pulse h-24"
       />
@@ -172,6 +217,91 @@ const bandColour: Record<string, string> = {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- ── Salary Distribution + By Domain ──────────────────────────────── -->
+    <div
+      v-if="data && (data.salary_distribution || data.by_domain?.length)"
+      class="grid grid-cols-1 md:grid-cols-2 gap-4"
+    >
+      <!-- Salary Distribution -->
+      <div
+        v-if="data.salary_distribution && salaryBands.length"
+        class="bg-gray-900 rounded p-5 border border-cyan-900/40"
+      >
+        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-4">
+          {{ salaryTitle }}
+        </h2>
+        <div class="space-y-2">
+          <div v-for="band in salaryBands" :key="band.band" class="flex items-center gap-2">
+            <span class="w-24 text-xs text-gray-400 truncate font-mono">{{ band.band }}</span>
+            <div class="flex-1 h-3 bg-gray-800 rounded-sm overflow-hidden">
+              <div
+                class="h-full bg-cyber-amber/70 rounded-sm transition-all"
+                :style="{ width: `${(band.count / salaryMax) * 100}%` }"
+              />
+            </div>
+            <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ band.count }}</span>
+          </div>
+        </div>
+        <p
+          v-if="data.salary_distribution.no_salary_count > 0"
+          class="mt-3 text-[10px] text-gray-600 font-mono"
+        >
+          {{ data.salary_distribution.no_salary_count }} jobs have no salary data
+        </p>
+        <p
+          v-if="!data.salary_distribution.converted && data.salary_distribution.currency === null"
+          class="mt-1 text-[10px] text-gray-600 font-mono"
+        >
+          Set salary currency in profile to convert all values
+        </p>
+      </div>
+
+      <!-- By Domain -->
+      <div
+        v-if="data.by_domain && data.by_domain.length"
+        class="bg-gray-900 rounded p-5 border border-cyan-900/40"
+      >
+        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-4">By Domain</h2>
+        <div class="space-y-2">
+          <div v-for="row in data.by_domain" :key="row.domain" class="flex items-center gap-2">
+            <span class="w-36 text-xs text-gray-400 truncate font-mono">{{ row.domain }}</span>
+            <div class="flex-1 h-3 bg-gray-800 rounded-sm overflow-hidden">
+              <div
+                class="h-full rounded-sm transition-all"
+                :class="domainColours[row.domain] ?? 'bg-gray-600/70'"
+                :style="{ width: `${(row.count / domainMax) * 100}%` }"
+              />
+            </div>
+            <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ row.count }}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ── Skills Gap ──────────────────────────────────────────────────────── -->
+    <div
+      v-if="data && data.skills_gap !== undefined"
+      class="bg-gray-900 rounded p-5 border border-cyan-900/40"
+    >
+      <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-1">Skills to Develop</h2>
+      <p class="text-[10px] text-gray-600 font-mono mb-4">Skills required in job listings but not in your profile</p>
+      <div v-if="missingSkills.length" class="space-y-2">
+        <div v-for="s in missingSkills" :key="s.skill" class="flex items-center gap-2">
+          <span class="w-36 text-xs text-gray-300 truncate font-mono capitalize">{{ s.skill }}</span>
+          <div class="flex-1 h-3 bg-gray-800 rounded-sm overflow-hidden">
+            <div
+              class="h-full bg-cyber-magenta/60 rounded-sm transition-all"
+              :style="{ width: `${(s.count / skillsMax) * 100}%` }"
+            />
+          </div>
+          <span class="w-16 text-right text-[10px] text-gray-500 font-mono">{{ s.count }} listings</span>
+        </div>
+      </div>
+      <p v-else class="text-xs text-gray-600 font-mono">
+        No data yet — skill tags populate after jobs are re-discovered.
+      </p>
     </div>
 
     <!-- ── 7f.4 + 7b: Discovery Breakdown ────────────────────────────────── -->

@@ -33,7 +33,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │                               │                                   │
 │                               ▼                                   │
 │                    DiscoveryHandler                               │
-│                      1. filter      (role + location)             │
+│                      1. filter      (location / remote)           │
 │                      2. dedup       (SHA-256 hash)                │
 │                      3. classify    (apply URL → ats_type)        │
 │                      4. resolve     (company lookup + enrich)     │
@@ -47,17 +47,17 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
    ┌────────────────────┐   ┌──────────────────────────────────────┐
    │  ENRICHMENT         │   │  SCORING                             │
    │                     │   │                                      │
-   │  Layoffs.fyi        │   │  Company signals                     │
-   │  (Airtable API)     │   │    stability  0.35                   │
-   │                     │   │    culture    0.35                   │
-   │  Glassdoor          │   │    salary     0.20                   │
-   │  (HTTP scraper)     │   │    funding    0.10                   │
-   │                     │   │                                      │
-   │  Levels.fyi         │   │  Job signals                         │
-   │  (internal API)     │   │    salary     0.40                   │
-   │                     │   │    recency    0.35                   │
-   │  → company record   │   │    remote     0.25                   │
-   │    cached 7 days    │   │    role_fit   0.30 (domain match)    │
+   │  Web search         │   │  Company signals                     │
+   │  DDG news + LLM     │   │    stability  0.35                   │
+   │  signal extraction  │   │    culture    0.35                   │
+   │  (SA companies)     │   │    salary     0.20                   │
+   │                     │   │    funding    0.10                   │
+   │  → risk_signals[]   │   │                                      │
+   │    on Company       │   │  Job signals                         │
+   │  → company record   │   │    salary     0.40                   │
+   │    cached 7 days    │   │    recency    0.35                   │
+   │                     │   │    remote     0.25                   │
+   │                     │   │    role_fit   0.30 (LLM fit)         │
    └────────────────────┘   │                                      │
                              │  LLM fit signal  ±0.10 adjustment    │
                              │  (tech stack · seniority · red flags)│
@@ -92,7 +92,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │               emerge · smartrecruiters · email (mailto:)         │
 │  Browser: Chrome persistent profile (port 9222)                  │
 │  CAPTCHA: Turnstile (2captcha) · reCAPTCHA (vision LLM)         │
-│  LLM: Ollama :11434  qwen2.5:32b  (answer gen + CV tailoring)   │
+│  LLM: Ollama :11434  qwen2.5:7b   (answer gen + CV tailoring)   │
 └──────────────────────────┬───────────────────────────────────────┘
                            │
                       submitted

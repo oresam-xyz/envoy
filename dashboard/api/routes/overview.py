@@ -1,11 +1,13 @@
 """GET /api/overview — KPI summary counts + market intelligence panels."""
 
 import json
+import re
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends
 
 from envoy.database.tracker import DatabaseTracker
+from envoy.utils.currency import CurrencyConverter
 from ..deps import get_db
 
 router = APIRouter()
@@ -17,6 +19,109 @@ _SCORE_BANDS = [
     ("0.7–0.8", 0.7, 0.8),
     ("0.8+", 0.8, 1.01),
 ]
+
+# ── Salary distribution helpers ────────────────────────────────────────────
+
+_SALARY_MULTIPLIERS: dict[str, int] = {
+    "hourly": 2080,
+    "daily": 260,
+    "weekly": 52,
+    "monthly": 12,
+    "annual": 1,
+}
+
+# Per-currency salary bands: list of (label, lo_inclusive, hi_exclusive)
+_SALARY_BANDS: dict[str, list[tuple[str, int, int]]] = {
+    "ZAR": [
+        ("< 300K",    0,           300_000),
+        ("300–500K",  300_000,     500_000),
+        ("500–700K",  500_000,     700_000),
+        ("700K–1M",   700_000,   1_000_000),
+        ("1M–1.5M",  1_000_000,  1_500_000),
+        ("1.5M+",    1_500_000,  10_000_000),
+    ],
+    "USD": [
+        ("< $30K",     0,        30_000),
+        ("$30–60K",   30_000,    60_000),
+        ("$60–100K",  60_000,   100_000),
+        ("$100–150K", 100_000,  150_000),
+        ("$150K+",    150_000, 2_000_000),
+    ],
+    "GBP": [
+        ("< £25K",     0,        25_000),
+        ("£25–45K",   25_000,    45_000),
+        ("£45–70K",   45_000,    70_000),
+        ("£70–100K",  70_000,   100_000),
+        ("£100K+",    100_000, 1_000_000),
+    ],
+    "EUR": [
+        ("< €30K",     0,        30_000),
+        ("€30–60K",   30_000,    60_000),
+        ("€60–90K",   60_000,    90_000),
+        ("€90–130K",  90_000,   130_000),
+        ("€130K+",   130_000, 1_000_000),
+    ],
+}
+
+
+def _to_annual(val: int | None, period: str | None) -> int | None:
+    if val is None:
+        return None
+    return val * _SALARY_MULTIPLIERS.get(period or "annual", 1)
+
+
+def _salary_band_label(annual: int, currency: str) -> str:
+    bands = _SALARY_BANDS.get(currency)
+    if not bands:
+        return "other"
+    for label, lo, hi in bands:
+        if lo <= annual < hi:
+            return label
+    return bands[-1][0]
+
+
+# ── Role domain helpers ─────────────────────────────────────────────────────
+
+_DOMAIN_PATTERNS: list[tuple[str, list[str]]] = [
+    ("Software Engineering", [
+        r"software engineer", r"developer", r"backend", r"front.?end", r"full.?stack",
+        r"platform engineer", r"\bdevops\b", r"\bsre\b", r"site reliability",
+        r"infrastructure eng", r"cloud engineer", r"\bmobile\b.*eng", r"eng.*\bmobile\b",
+    ]),
+    ("Data & ML", [
+        r"data scientist", r"data engineer", r"machine learning", r"\bml\b",
+        r"data analyst", r"analytics engineer", r"\bnlp\b", r"llm engineer",
+        r"computer vision", r"deep learning", r"\bai\b.*eng", r"eng.*\bai\b",
+    ]),
+    ("Business Analysis", [
+        r"business analyst", r"business analysis", r"\bba\b", r"systems analyst",
+        r"process analyst", r"functional analyst",
+    ]),
+    ("Product Management", [
+        r"product manager", r"product owner", r"product lead",
+    ]),
+    ("Design", [
+        r"\bux\b", r"\bui\b.*design", r"product designer", r"ux/ui",
+        r"interaction design", r"visual design",
+    ]),
+    ("Engineering Management", [
+        r"engineering manager", r"head of eng", r"director of eng",
+        r"\bvp\b.*eng", r"\bcto\b", r"tech lead", r"technical lead", r"team lead",
+    ]),
+    ("Quality Assurance", [
+        r"\bqa\b", r"quality assurance", r"test engineer", r"software tester",
+        r"quality engineer",
+    ]),
+]
+
+
+def _classify_domain(title: str) -> str | None:
+    t = title.lower()
+    for domain, patterns in _DOMAIN_PATTERNS:
+        for pat in patterns:
+            if re.search(pat, t):
+                return domain
+    return None
 
 
 def _band_label(score: float) -> str:
@@ -31,6 +136,20 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
 
     discovered = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+
+    # Jobs scored above the application threshold
+    try:
+        min_score_row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'limits.min_match_score'"
+        ).fetchone()
+        min_score = float(min_score_row["value"]) if min_score_row else 0.6
+    except Exception:
+        min_score = 0.6
+    qualifying = conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE score >= ? AND status = 'active'",
+        (min_score,),
+    ).fetchone()[0]
+
     applied = conn.execute(
         "SELECT COUNT(*) FROM applications WHERE state NOT IN ('pending', 'form_fetched', 'needs_input', 'ready_to_submit')"
     ).fetchone()[0]
@@ -232,8 +351,137 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     except Exception:
         pass
 
+    # ── Salary distribution (in candidate's currency) ────────────────────────
+    salary_distribution: dict | None = None
+    try:
+        # Fetch candidate's preferred currency
+        cand_currency: str | None = None
+        profile_row = conn.execute(
+            "SELECT data_json FROM candidate_profile LIMIT 1"
+        ).fetchone()
+        if profile_row:
+            cand_currency = (json.loads(profile_row["data_json"] or "{}").get("salary_currency") or "").upper() or None
+
+        salary_rows = conn.execute("""
+            SELECT salary_min, salary_max, salary_period,
+                   UPPER(COALESCE(salary_currency, '')) AS currency
+            FROM jobs
+            WHERE (salary_min IS NOT NULL OR salary_max IS NOT NULL)
+              AND status != 'disqualified'
+        """).fetchall()
+
+        total_with_salary = len(salary_rows)
+        no_salary_count = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE salary_min IS NULL AND salary_max IS NULL AND status != 'disqualified'"
+        ).fetchone()[0]
+
+        if total_with_salary > 0 and cand_currency and cand_currency in _SALARY_BANDS:
+            # Convert all salaries to candidate's currency and bucket
+            converter = CurrencyConverter(db)
+            buckets: dict[str, int] = defaultdict(int)
+            for r in salary_rows:
+                annual_min = _to_annual(r["salary_min"], r["salary_period"])
+                annual_max = _to_annual(r["salary_max"], r["salary_period"])
+                vals = [v for v in (annual_min, annual_max) if v is not None]
+                if not vals:
+                    continue
+                midpoint = sum(vals) / len(vals)
+                job_currency = r["currency"] or cand_currency
+                if job_currency and job_currency != cand_currency:
+                    try:
+                        midpoint = converter.convert(midpoint, job_currency, cand_currency)
+                    except Exception:
+                        pass  # keep unconverted if rate unavailable
+                band = _salary_band_label(int(midpoint), cand_currency)
+                buckets[band] += 1
+            bands_order = [label for label, _, _ in _SALARY_BANDS[cand_currency]]
+            salary_distribution = {
+                "currency": cand_currency,
+                "converted": True,
+                "no_salary_count": no_salary_count,
+                "bands": [{"band": b, "count": buckets.get(b, 0)} for b in bands_order],
+            }
+        elif total_with_salary > 0:
+            # Fallback: group by source currency (no conversion), top 3 currencies
+            by_cur: dict[str, list[int]] = defaultdict(list)
+            for r in salary_rows:
+                annual_min = _to_annual(r["salary_min"], r["salary_period"])
+                annual_max = _to_annual(r["salary_max"], r["salary_period"])
+                vals = [v for v in (annual_min, annual_max) if v is not None]
+                if not vals:
+                    continue
+                cur = r["currency"] or "UNKNOWN"
+                by_cur[cur].append(int(sum(vals) / len(vals)))
+            top_currencies = sorted(by_cur, key=lambda c: -len(by_cur[c]))[:3]
+            series = []
+            for cur in top_currencies:
+                bands_def = _SALARY_BANDS.get(cur)
+                if not bands_def:
+                    continue
+                buckets_cur: dict[str, int] = defaultdict(int)
+                for v in by_cur[cur]:
+                    buckets_cur[_salary_band_label(v, cur)] += 1
+                series.append({
+                    "currency": cur,
+                    "bands": [{"band": b, "count": buckets_cur.get(b, 0)} for b, _, _ in bands_def],
+                })
+            if series:
+                salary_distribution = {
+                    "currency": None,
+                    "converted": False,
+                    "no_salary_count": no_salary_count,
+                    "series": series,
+                }
+    except Exception:
+        pass
+
+    # ── By domain ─────────────────────────────────────────────────────────────
+    by_domain: list[dict] = []
+    try:
+        title_rows = conn.execute(
+            "SELECT title FROM jobs WHERE title IS NOT NULL AND status != 'disqualified'"
+        ).fetchall()
+        domain_counts: dict[str, int] = defaultdict(int)
+        for r in title_rows:
+            domain = _classify_domain(r["title"])
+            domain_counts[domain or "Other"] += 1
+        by_domain = [
+            {"domain": d, "count": c}
+            for d, c in sorted(domain_counts.items(), key=lambda x: -x[1])
+        ]
+    except Exception:
+        pass
+
+    # ── Skills gap ────────────────────────────────────────────────────────────
+    skills_gap: list[dict] = []
+    try:
+        tag_rows = conn.execute(
+            "SELECT tags FROM jobs WHERE tags IS NOT NULL AND tags != '[]' AND status != 'disqualified'"
+        ).fetchall()
+        tag_counts: dict[str, int] = defaultdict(int)
+        for r in tag_rows:
+            try:
+                for skill in json.loads(r["tags"]):
+                    if isinstance(skill, str) and skill.strip() and len(skill) <= 40:
+                        tag_counts[skill.strip().lower()] += 1
+            except Exception:
+                pass
+        candidate_skills: set[str] = set()
+        if profile_row:
+            for s in (json.loads(profile_row["data_json"] or "{}").get("skills") or []):
+                if isinstance(s, str):
+                    candidate_skills.add(s.strip().lower())
+        skills_gap = [
+            {"skill": skill, "count": count, "in_profile": skill in candidate_skills}
+            for skill, count in sorted(tag_counts.items(), key=lambda x: -x[1])
+            if count >= 2
+        ][:30]
+    except Exception:
+        pass
+
     return {
         "discovered": discovered,
+        "qualifying": qualifying,
         "applied": applied,
         "responses": responses,
         "interviews": interviews,
@@ -251,4 +499,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "score_distribution": score_distribution,
         "disqualifier_hit_rates": disqualifier_hit_rates,
         "score_band_stats": score_band_stats,
+        "salary_distribution": salary_distribution,
+        "by_domain": by_domain,
+        "skills_gap": skills_gap,
     }

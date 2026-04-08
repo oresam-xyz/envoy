@@ -35,6 +35,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from envoy.config import AppConfig
+from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
 
@@ -66,20 +67,29 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
 
     name = "careerjunction"
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
         self._config = config
+        self._db = db
 
     def requires_credentials(self) -> bool:
         return False
 
+    def _get_search_terms(self) -> list[str]:
+        if self._db is not None:
+            from envoy.candidate.profile import load_profile
+            profile = load_profile(self._db)
+            if profile and profile.roles:
+                return list(profile.roles)
+        logger.warning(
+            "CareerJunction: no search terms available (profile missing or empty roles) — skipping",
+            extra={"phase": "discovery", "action": "fetch_skip"},
+        )
+        return []
+
     def fetch(self) -> list[Job]:
         cj_cfg = self._config.discovery.careerjunction
-        search_terms = list(self._config.candidate.roles)
+        search_terms = self._get_search_terms()
         if not search_terms:
-            logger.warning(
-                "CareerJunction: no candidate.roles configured — skipping",
-                extra={"phase": "discovery", "action": "fetch_skip"},
-            )
             return []
 
         results_wanted = cj_cfg.results_wanted

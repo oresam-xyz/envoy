@@ -45,11 +45,13 @@ class ApplicationRunner:
         candidate: "CandidateProfile",
         adapters: list["ATSAdapter"],
         llm_client=None,
+        notifier=None,
     ) -> None:
         self._db = db
         self._candidate = candidate
         self._adapters = adapters
         self._llm = llm_client
+        self._notifier = notifier
 
     def run(self, job_id: int) -> str:
         """Drive a job from 'pending' to 'submitted' or 'needs_input'.
@@ -82,7 +84,20 @@ class ApplicationRunner:
         apply_url = job.get("apply_url") or ""
         adapter = self._find_adapter(apply_url)
         if adapter is None:
-            raise ValueError(f"No ATS adapter matched apply_url={apply_url!r}")
+            self._db.update_application_state(app_id, "unknown_ats")
+            if self._notifier is not None:
+                self._notifier.notify(
+                    "unknown_ats",
+                    apply_url,
+                    job.get("title") or "",
+                    job.get("company") or "",
+                )
+            logger.info(
+                "No ATS adapter for apply_url=%r — marked unknown_ats",
+                apply_url,
+                extra={"phase": "runner", "job_id": job_id},
+            )
+            return "unknown_ats"
 
         # 4. Fetch form → form_fetched
         logger.info("Fetching form for job_id=%s via %s", job_id, type(adapter).__name__)
