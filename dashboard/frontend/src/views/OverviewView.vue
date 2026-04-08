@@ -100,6 +100,15 @@ const salaryTitle = computed(() => {
     : 'Salary Distribution'
 })
 
+// Score → colour for salary bands (calibrated to SA recruiter score range)
+function scoreColour(score: number | null | undefined): string {
+  if (score == null) return 'rgba(75,85,99,0.5)'
+  if (score >= 0.65) return '#00e5ff'   // cyan  — strong fit
+  if (score >= 0.5)  return '#39ff14'   // green — good fit
+  if (score >= 0.4)  return '#ffab00'   // amber — marginal
+  return 'rgba(75,85,99,0.5)'           // gray  — poor fit
+}
+
 // Domain distribution
 const domainMax = computed(() => {
   const d = data.value
@@ -229,19 +238,26 @@ const skillsMax = computed(() =>
         v-if="data.salary_distribution && salaryBands.length"
         class="bg-gray-900 rounded p-5 border border-cyan-900/40"
       >
-        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-4">
+        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-1">
           {{ salaryTitle }}
         </h2>
+        <p class="text-[10px] text-gray-600 font-mono mb-4">bar colour = avg match score — brighter = better fit</p>
         <div class="space-y-2">
           <div v-for="band in salaryBands" :key="band.band" class="flex items-center gap-2">
             <span class="w-24 text-xs text-gray-400 truncate font-mono">{{ band.band }}</span>
             <div class="flex-1 h-3 bg-gray-800 rounded-sm overflow-hidden">
               <div
-                class="h-full bg-cyber-amber/70 rounded-sm transition-all"
-                :style="{ width: `${(band.count / salaryMax) * 100}%` }"
+                class="h-full rounded-sm transition-all"
+                :style="{
+                  width: `${(band.count / salaryMax) * 100}%`,
+                  backgroundColor: scoreColour(band.avg_score),
+                }"
               />
             </div>
             <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ band.count }}</span>
+            <span class="w-10 text-right text-[10px] font-mono" :style="{ color: scoreColour(band.avg_score) }">
+              {{ band.avg_score != null ? band.avg_score.toFixed(2) : '—' }}
+            </span>
           </div>
         </div>
         <p
@@ -334,20 +350,26 @@ const skillsMax = computed(() =>
         v-if="data.by_source && data.by_source.length > 0"
         class="bg-gray-900 rounded p-5 border border-cyan-900/40"
       >
-        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-4">By Source</h2>
+        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-1">By Source</h2>
+        <p class="text-[10px] text-gray-600 font-mono mb-4">bar colour = avg match score</p>
         <div class="space-y-2">
           <div v-for="row in data.by_source" :key="row.source" class="flex items-center gap-2">
             <span class="w-28 text-xs text-gray-400 truncate font-mono">{{ row.source }}</span>
             <div class="flex-1 h-3 bg-gray-800 rounded-sm overflow-hidden">
               <div
-                class="h-full bg-cyber-magenta/60 rounded-sm transition-all"
-                :style="{ width: `${(row.count / sourceMax) * 100}%` }"
+                class="h-full rounded-sm transition-all"
+                :style="{
+                  width: `${(row.count / sourceMax) * 100}%`,
+                  backgroundColor: scoreColour(row.avg_score),
+                }"
               />
             </div>
             <span class="w-10 text-right text-xs text-gray-500 font-mono">{{ row.count }}</span>
-            <span v-if="row.avg_score != null" class="w-10 text-right text-xs text-gray-600 font-mono">
-              {{ row.avg_score.toFixed(2) }}
-            </span>
+            <span
+              v-if="row.avg_score != null"
+              class="w-10 text-right text-xs font-mono"
+              :style="{ color: scoreColour(row.avg_score) }"
+            >{{ row.avg_score.toFixed(2) }}</span>
           </div>
         </div>
       </div>

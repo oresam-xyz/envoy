@@ -64,10 +64,23 @@ _SALARY_BANDS: dict[str, list[tuple[str, int, int]]] = {
 }
 
 
-def _to_annual(val: int | None, period: str | None) -> int | None:
+_ANNUAL_SANITY_CAP: dict[str, int] = {
+    "ZAR": 30_000_000,
+    "USD": 3_000_000,
+    "GBP": 2_000_000,
+    "EUR": 2_500_000,
+}
+
+def _to_annual(val: int | None, period: str | None, currency: str | None = None) -> int | None:
     if val is None:
         return None
-    return val * _SALARY_MULTIPLIERS.get(period or "annual", 1)
+    mult = _SALARY_MULTIPLIERS.get(period or "annual", 1)
+    annualised = val * mult
+    # If the result is implausibly large the period tag is wrong — treat raw value as annual
+    cap = _ANNUAL_SANITY_CAP.get(currency or "", 10_000_000)
+    if annualised > cap:
+        return val
+    return annualised
 
 
 def _salary_band_label(annual: int, currency: str) -> str:
@@ -364,7 +377,8 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
 
         salary_rows = conn.execute("""
             SELECT salary_min, salary_max, salary_period,
-                   UPPER(COALESCE(salary_currency, '')) AS currency
+                   UPPER(COALESCE(salary_currency, '')) AS currency,
+                   score
             FROM jobs
             WHERE (salary_min IS NOT NULL OR salary_max IS NOT NULL)
               AND status != 'disqualified'
@@ -379,14 +393,16 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
             # Convert all salaries to candidate's currency and bucket
             converter = CurrencyConverter(db)
             buckets: dict[str, int] = defaultdict(int)
+            score_sums: dict[str, float] = defaultdict(float)
+            score_counts: dict[str, int] = defaultdict(int)
             for r in salary_rows:
-                annual_min = _to_annual(r["salary_min"], r["salary_period"])
-                annual_max = _to_annual(r["salary_max"], r["salary_period"])
+                job_currency = r["currency"] or cand_currency
+                annual_min = _to_annual(r["salary_min"], r["salary_period"], job_currency)
+                annual_max = _to_annual(r["salary_max"], r["salary_period"], job_currency)
                 vals = [v for v in (annual_min, annual_max) if v is not None]
                 if not vals:
                     continue
                 midpoint = sum(vals) / len(vals)
-                job_currency = r["currency"] or cand_currency
                 if job_currency and job_currency != cand_currency:
                     try:
                         midpoint = converter.convert(midpoint, job_currency, cand_currency)
@@ -394,24 +410,34 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
                         pass  # keep unconverted if rate unavailable
                 band = _salary_band_label(int(midpoint), cand_currency)
                 buckets[band] += 1
+                if r["score"] is not None:
+                    score_sums[band] += r["score"]
+                    score_counts[band] += 1
             bands_order = [label for label, _, _ in _SALARY_BANDS[cand_currency]]
             salary_distribution = {
                 "currency": cand_currency,
                 "converted": True,
                 "no_salary_count": no_salary_count,
-                "bands": [{"band": b, "count": buckets.get(b, 0)} for b in bands_order],
+                "bands": [
+                    {
+                        "band": b,
+                        "count": buckets.get(b, 0),
+                        "avg_score": round(score_sums[b] / score_counts[b], 3) if score_counts.get(b) else None,
+                    }
+                    for b in bands_order
+                ],
             }
         elif total_with_salary > 0:
             # Fallback: group by source currency (no conversion), top 3 currencies
-            by_cur: dict[str, list[int]] = defaultdict(list)
+            by_cur: dict[str, list[tuple[int, float | None]]] = defaultdict(list)
             for r in salary_rows:
-                annual_min = _to_annual(r["salary_min"], r["salary_period"])
-                annual_max = _to_annual(r["salary_max"], r["salary_period"])
+                cur = r["currency"] or "UNKNOWN"
+                annual_min = _to_annual(r["salary_min"], r["salary_period"], cur)
+                annual_max = _to_annual(r["salary_max"], r["salary_period"], cur)
                 vals = [v for v in (annual_min, annual_max) if v is not None]
                 if not vals:
                     continue
-                cur = r["currency"] or "UNKNOWN"
-                by_cur[cur].append(int(sum(vals) / len(vals)))
+                by_cur[cur].append((int(sum(vals) / len(vals)), r["score"]))
             top_currencies = sorted(by_cur, key=lambda c: -len(by_cur[c]))[:3]
             series = []
             for cur in top_currencies:
@@ -419,11 +445,24 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
                 if not bands_def:
                     continue
                 buckets_cur: dict[str, int] = defaultdict(int)
-                for v in by_cur[cur]:
-                    buckets_cur[_salary_band_label(v, cur)] += 1
+                score_sums_cur: dict[str, float] = defaultdict(float)
+                score_counts_cur: dict[str, int] = defaultdict(int)
+                for v, score in by_cur[cur]:
+                    bl = _salary_band_label(v, cur)
+                    buckets_cur[bl] += 1
+                    if score is not None:
+                        score_sums_cur[bl] += score
+                        score_counts_cur[bl] += 1
                 series.append({
                     "currency": cur,
-                    "bands": [{"band": b, "count": buckets_cur.get(b, 0)} for b, _, _ in bands_def],
+                    "bands": [
+                        {
+                            "band": b,
+                            "count": buckets_cur.get(b, 0),
+                            "avg_score": round(score_sums_cur[b] / score_counts_cur[b], 3) if score_counts_cur.get(b) else None,
+                        }
+                        for b, _, _ in bands_def
+                    ],
                 })
             if series:
                 salary_distribution = {
