@@ -10,7 +10,10 @@ Cycle steps:
     2. _rescore_stale()        — re-score new/expired/hash-mismatched jobs
     3. retry_needs_input()     — re-attempt applications where blocked questions are now resolved
     4. apply_to_candidates()   — apply to qualifying jobs up to the daily limit
-    5. _poll_email()           — poll Gmail inbox for employer responses (Phase 5a)
+
+Email monitoring runs as a separate process (envoy-email-monitor.service, every 5 min)
+so that interview invites and offers are notified promptly without waiting for the
+heavyweight discovery/apply cycle. See envoy/email/run.py.
 """
 
 from __future__ import annotations
@@ -215,9 +218,6 @@ class Orchestrator:
         webhook = self._credentials_store.get("discord_webhook_url")
         self._notifier = DiscordNotifier(webhook)
 
-        # Email monitor — optional; skipped if credentials/profile unavailable
-        self._monitor = self._init_email_monitor()
-
         # Orchestrator run tracker — writes stage transitions to orchestrator_runs table
         self._tracker = _OrchestratorTracker(db.path)
 
@@ -247,40 +247,6 @@ class Orchestrator:
                 "GmailClient init failed: %s",
                 exc,
                 extra={"phase": "orchestrator", "action": "gmail_init"},
-            )
-            return None
-
-    def _init_email_monitor(self):
-        """Try to build an EmailMonitor. Returns None if credentials/address unavailable."""
-        from envoy.email.monitor import EmailMonitor
-
-        try:
-            profile = load_profile(self._db)
-            if not profile or not profile.email:
-                logger.info(
-                    "Email monitor skipped: no candidate email in profile",
-                    extra={"phase": "orchestrator", "action": "email_monitor_init"},
-                )
-                return None
-            from envoy.discovery.handler import DiscoveryHandler
-            _alert_handler = DiscoveryHandler(self._config, self._db)
-            monitor = EmailMonitor(
-                self._db,
-                self._credentials_store,
-                profile.email,
-                llm_client=self._llm,
-                discovery_handler=_alert_handler,
-            )
-            logger.info(
-                "Email monitor initialised",
-                extra={"phase": "orchestrator", "action": "email_monitor_init", "email": profile.email},
-            )
-            return monitor
-        except Exception as exc:
-            logger.warning(
-                "Email monitor unavailable: %s",
-                exc,
-                extra={"phase": "orchestrator", "action": "email_monitor_init"},
             )
             return None
 
@@ -374,9 +340,6 @@ class Orchestrator:
             if apply_failed:
                 self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
 
-            self._tracker.start_stage("email")
-            emails = self._poll_email()
-
             self._tracker.start_stage("offerzen")
             offerzen = self._monitor_offerzen()
 
@@ -388,7 +351,6 @@ class Orchestrator:
                 "applied": applied,
                 "needs_input": needs_input,
                 "apply_failed": apply_failed,
-                "emails_processed": len(emails),
                 **offerzen,
             }
             self._tracker.complete_run(summary)
@@ -552,20 +514,6 @@ class Orchestrator:
                 extra={"phase": "offerzen", "action": "monitor_error"},
             )
             return {}
-
-    def _poll_email(self) -> list[dict]:
-        """Poll the Gmail inbox. Returns processed email dicts (empty if monitor unavailable)."""
-        if self._monitor is None:
-            return []
-        try:
-            return self._monitor.poll()
-        except Exception:
-            logger.exception(
-                "Email poll failed",
-                extra={"phase": "orchestrator", "action": "email_poll"},
-            )
-            return []
-
 
 # ------------------------------------------------------------------
 # Entry point
