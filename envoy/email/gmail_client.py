@@ -114,7 +114,7 @@ class GmailClient:
         return message_ids, new_history_id
 
     def search_messages(self, query: str, max_results: int = 10) -> list[dict]:
-        """Search messages using Gmail search syntax (e.g. 'from:indeed.com subject:code').
+        """Search messages using Gmail search syntax (e.g. 'from:noreply@example.com subject:interview').
 
         Returns a list of full message dicts, most recent first.
         """

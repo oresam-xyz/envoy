@@ -232,7 +232,8 @@ class ApplicationRunner:
 
             # 10a. Pause here in manual approve mode
             settings = self._db.get_settings()
-            if settings.get("application.mode", "auto") == "manual":
+            if settings.get("application.mode", "manual") == "manual":
+                self._db.save_application_audit(app_id, filled, _tailored_cv)
                 self._db.update_application_state(app_id, "awaiting_approval")
                 logger.info("Application %s awaiting approval (manual mode)", app_id)
                 return "awaiting_approval"

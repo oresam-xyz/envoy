@@ -167,35 +167,68 @@ class LevelsFyiProvider(HttpScraperProvider):
         """
         Call the Levels.fyi internal benchmarks API.
 
-        Returns the parsed JSON response dict, or None if the company is not found
-        or the API returns no usable data.
+        Tries without a country param first (may return global/default data for
+        non-US companies), then falls back to country=US. Returns the parsed JSON
+        response dict, or None if neither strategy yields usable salary data.
         """
-        params = {
+        base_params = {
             "company": company_name,
             "jobTitle": "Software Engineer",
-            "country": "US",
         }
         raw["api_url"] = _PRIMARY_API_URL
-        raw["api_params"] = params
 
-        try:
-            response = self._get(_PRIMARY_API_URL, params=params)
-            data = self._extract_json(response)
-            if data is None:
-                return None
-            raw["api_response_keys"] = list(data.keys()) if isinstance(data, dict) else type(data).__name__
-            return data
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 404:
-                # Endpoint changed — log clearly for future debugging
-                logger.warning(
-                    "Levels.fyi API returned 404 — endpoint may have changed. "
-                    "Re-discover via browser devtools on levels.fyi/company/<name>/. "
-                    "Update _PRIMARY_API_URL in levels.py.",
-                    extra={"phase": "enrichment", "action": "endpoint_changed"},
-                )
-                return None
-            raise
+        strategies: list[tuple[str, dict]] = [
+            ("no_country", {}),
+            ("country_US", {"country": "US"}),
+        ]
+
+        for strategy, extra_params in strategies:
+            params = {**base_params, **extra_params}
+            raw["api_params"] = params
+            raw["api_strategy"] = strategy
+
+            try:
+                response = self._get(_PRIMARY_API_URL, params=params)
+                data = self._extract_json(response)
+                if data is not None and self._has_salary_data(data):
+                    raw["api_response_keys"] = (
+                        list(data.keys()) if isinstance(data, dict)
+                        else type(data).__name__
+                    )
+                    raw["api_strategy_matched"] = strategy
+                    return data
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    logger.warning(
+                        "Levels.fyi API returned 404 — endpoint may have changed. "
+                        "Re-discover via browser devtools on levels.fyi/company/<name>/. "
+                        "Update _PRIMARY_API_URL in levels.py.",
+                        extra={"phase": "enrichment", "action": "endpoint_changed"},
+                    )
+                    return None
+                # Other HTTP errors — try next strategy
+                continue
+
+        return None
+
+    @staticmethod
+    def _has_salary_data(data: Any) -> bool:
+        """Return True if *data* contains recognisable salary keys with values."""
+        if not isinstance(data, dict):
+            return False
+        # Format 1: flat percentile keys
+        if any(data.get(k) is not None for k in ("p50", "p25", "p75", "median")):
+            return True
+        # Format 2: array of percentile objects
+        if isinstance(data.get("salaries"), list) and data["salaries"]:
+            return True
+        # Format 3: nested data object
+        nested = data.get("data")
+        if isinstance(nested, dict) and any(
+            nested.get(k) is not None for k in ("p50", "p25", "p75", "median")
+        ):
+            return True
+        return False
 
     def _scrape_fallback(self, company_name: str, raw: dict) -> dict | None:
         """

@@ -23,28 +23,24 @@ def all_disabled_config() -> AppConfig:
         candidate=CandidateConfig(roles=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
-                remoteok=False,
                 remotive=False,
                 hn_who_is_hiring=False,
                 greenhouse=False,
                 lever=False,
-                jobspy=False,
             )
         ),
     )
 
 
-def only_jobspy_config() -> AppConfig:
+def only_remotive_config() -> AppConfig:
     return AppConfig(
         candidate=CandidateConfig(roles=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
-                remoteok=False,
-                remotive=False,
+                remotive=True,
                 hn_who_is_hiring=False,
                 greenhouse=False,
                 lever=False,
-                jobspy=True,
             )
         ),
     )
@@ -53,7 +49,7 @@ def only_jobspy_config() -> AppConfig:
 def make_job(n: int = 0) -> Job:
     return Job(
         external_id=f"ext-{n}",
-        source="jobspy_indeed",
+        source="remotive",
         title="Software Engineer",
         company_name=f"Company {n}",
         description="desc",
@@ -62,7 +58,7 @@ def make_job(n: int = 0) -> Job:
     )
 
 
-def zero_handler_result(source: str = "jobspy") -> HandlerResult:
+def zero_handler_result(source: str = "remotive") -> HandlerResult:
     return HandlerResult(
         source=source,
         total=0,
@@ -99,12 +95,12 @@ def test_run_no_adapters_returns_zero_summary(migrated_db):
 
 
 def test_run_one_adapter_passes_jobs_to_handler(migrated_db):
-    config = only_jobspy_config()
+    config = only_remotive_config()
     jobs = [make_job(i) for i in range(3)]
 
     mock_handler = MagicMock(spec=DiscoveryHandler)
     mock_handler.process.return_value = HandlerResult(
-        source="jobspy",
+        source="remotive",
         total=3,
         new=3,
         duplicates=0,
@@ -113,13 +109,13 @@ def test_run_one_adapter_passes_jobs_to_handler(migrated_db):
         companies_updated=0,
     )
 
-    from envoy.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
 
-    with patch.object(JobSpyAdapter, "fetch", return_value=jobs):
+    with patch.object(RemotiveAdapter, "fetch", return_value=jobs):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
         summary = orchestrator.run()
 
-    mock_handler.process.assert_called_once_with(jobs, source="jobspy", skip_enrichment=False)
+    mock_handler.process.assert_called_once_with(jobs, source="remotive", skip_enrichment=False)
     assert summary.discovered == 3
     assert summary.new == 3
     assert summary.companies_created == 3
@@ -132,17 +128,17 @@ def test_run_one_adapter_passes_jobs_to_handler(migrated_db):
 
 
 def test_run_adapter_exception_is_recorded(migrated_db):
-    config = only_jobspy_config()
+    config = only_remotive_config()
     mock_handler = MagicMock(spec=DiscoveryHandler)
 
-    from envoy.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
 
-    with patch.object(JobSpyAdapter, "fetch", side_effect=RuntimeError("network error")):
+    with patch.object(RemotiveAdapter, "fetch", side_effect=RuntimeError("network error")):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
         summary = orchestrator.run()
 
-    assert "jobspy" in summary.adapter_errors
-    assert "network error" in summary.adapter_errors["jobspy"]
+    assert "remotive" in summary.adapter_errors
+    assert "network error" in summary.adapter_errors["remotive"]
     assert summary.discovered == 0
     mock_handler.process.assert_not_called()
 
@@ -153,31 +149,30 @@ def test_run_adapter_exception_does_not_stop_others(migrated_db):
         candidate=CandidateConfig(roles=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
-                remoteok=True,
-                remotive=False,
+                remotive=True,
+                careerjunction=True,
                 hn_who_is_hiring=False,
                 greenhouse=False,
                 lever=False,
-                jobspy=True,
             )
         ),
     )
     mock_handler = MagicMock(spec=DiscoveryHandler)
     mock_handler.process.return_value = zero_handler_result()
 
-    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
-    from envoy.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
+    from envoy.discovery.adapters.careerjunction import CareerJunctionAdapter
 
     with (
-        patch.object(RemoteOKAdapter, "fetch", side_effect=RuntimeError("fail")),
-        patch.object(JobSpyAdapter, "fetch", return_value=[]),
+        patch.object(RemotiveAdapter, "fetch", side_effect=RuntimeError("fail")),
+        patch.object(CareerJunctionAdapter, "fetch", return_value=[]),
     ):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
         summary = orchestrator.run()
 
     assert len(summary.adapter_errors) == 1
-    assert "remoteok" in summary.adapter_errors
-    # JobSpy still ran (handler was called with empty list)
+    assert "remotive" in summary.adapter_errors
+    # CareerJunction still ran (handler was called with empty list)
     mock_handler.process.assert_called_once()
 
 
@@ -191,30 +186,29 @@ def test_run_aggregates_handler_results(migrated_db):
         candidate=CandidateConfig(roles=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
-                remoteok=True,
-                remotive=False,
+                remotive=True,
+                careerjunction=True,
                 hn_who_is_hiring=False,
                 greenhouse=False,
                 lever=False,
-                jobspy=True,
             )
         ),
     )
 
-    result_a = HandlerResult("remoteok", total=5, new=3, duplicates=2, filtered=0,
+    result_a = HandlerResult("remotive", total=5, new=3, duplicates=2, filtered=0,
                              companies_created=2, companies_updated=1)
-    result_b = HandlerResult("jobspy", total=4, new=2, duplicates=1, filtered=1,
+    result_b = HandlerResult("careerjunction", total=4, new=2, duplicates=1, filtered=1,
                              companies_created=1, companies_updated=1)
 
     mock_handler = MagicMock(spec=DiscoveryHandler)
     mock_handler.process.side_effect = [result_a, result_b]
 
-    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
-    from envoy.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
+    from envoy.discovery.adapters.careerjunction import CareerJunctionAdapter
 
     with (
-        patch.object(RemoteOKAdapter, "fetch", return_value=[make_job(i) for i in range(5)]),
-        patch.object(JobSpyAdapter, "fetch", return_value=[make_job(i + 10) for i in range(4)]),
+        patch.object(RemotiveAdapter, "fetch", return_value=[make_job(i) for i in range(5)]),
+        patch.object(CareerJunctionAdapter, "fetch", return_value=[make_job(i + 10) for i in range(4)]),
     ):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
         summary = orchestrator.run()
@@ -238,13 +232,12 @@ def test_parallel_fetch_isolates_per_adapter_errors(migrated_db):
         candidate=CandidateConfig(roles=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
-                remoteok=True,
-                remotive=False,
+                remotive=True,
                 hn_who_is_hiring=False,
                 greenhouse=False,
                 lever=False,
-                jobspy=True,
                 careerjunction=True,
+                pnet=True,
             )
         ),
     )
@@ -252,19 +245,19 @@ def test_parallel_fetch_isolates_per_adapter_errors(migrated_db):
     mock_handler = MagicMock(spec=DiscoveryHandler)
     mock_handler.process.return_value = zero_handler_result()
 
-    from envoy.discovery.adapters.remoteok import RemoteOKAdapter
-    from envoy.discovery.adapters.jobspy import JobSpyAdapter
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
     from envoy.discovery.adapters.careerjunction import CareerJunctionAdapter
+    from envoy.discovery.adapters.pnet import PNetAdapter
 
     with (
-        patch.object(RemoteOKAdapter, "fetch", side_effect=RuntimeError("remoteok down")),
-        patch.object(JobSpyAdapter, "fetch", side_effect=RuntimeError("jobspy down")),
+        patch.object(RemotiveAdapter, "fetch", side_effect=RuntimeError("remotive down")),
+        patch.object(PNetAdapter, "fetch", side_effect=RuntimeError("pnet down")),
         patch.object(CareerJunctionAdapter, "fetch", return_value=[make_job(0)]),
     ):
         orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
         summary = orchestrator.run()
 
     assert len(summary.adapter_errors) == 2
-    assert "remoteok" in summary.adapter_errors
-    assert "jobspy" in summary.adapter_errors
+    assert "remotive" in summary.adapter_errors
+    assert "pnet" in summary.adapter_errors
     mock_handler.process.assert_called_once()

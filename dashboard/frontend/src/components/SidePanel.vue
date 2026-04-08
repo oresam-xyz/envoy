@@ -18,10 +18,10 @@ const emit = defineEmits<{ close: [] }>()
     <Transition name="panel">
       <div
         v-if="open"
-        class="fixed right-0 top-0 bottom-0 z-40 w-[480px] bg-gray-900 border-l border-gray-700 flex flex-col shadow-2xl"
+        class="fixed right-0 top-0 bottom-0 z-40 w-[480px] bg-gray-900 border-l border-cyan-900/50 glow-cyan-sm flex flex-col shadow-2xl"
       >
-        <div class="flex items-center justify-between px-5 py-4 border-b border-gray-700 shrink-0">
-          <h2 class="font-semibold text-gray-100 truncate text-sm">{{ title }}</h2>
+        <div class="flex items-center justify-between px-5 py-4 border-b border-cyan-900/40 shrink-0">
+          <h2 class="font-cyber font-semibold text-gray-100 truncate tracking-wide">{{ title }}</h2>
           <button
             class="text-gray-500 hover:text-gray-100 transition-colors text-lg"
             @click="emit('close')"

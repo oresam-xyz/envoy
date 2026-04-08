@@ -1,5 +1,5 @@
 """
-CAPTCHA solver — Phase Indeed.
+CAPTCHA solver.
 
 Solves reCAPTCHA v2 image challenges via the 2captcha GridTask API.
 
@@ -39,7 +39,7 @@ class CaptchaSolver:
     """Solves reCAPTCHA v2 image challenges via 2captcha.
 
     Requires `twocaptcha_api_key` in CredentialsStore. Raises CaptchaSolverError
-    if the key is missing or the solve fails — the Indeed adapter treats this as
+    if the key is missing or the solve fails — ATS adapters treat this as
     a signal to cancel the application rather than submit incorrectly.
     """
 

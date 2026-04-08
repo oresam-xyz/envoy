@@ -14,7 +14,7 @@ router = APIRouter()
 
 
 @router.get("")
-def list_emails(
+async def list_emails(
     application_id: int | None = Query(None),
     category: str | None = Query(None),
     actioned: bool | None = Query(None),
@@ -55,7 +55,7 @@ def list_emails(
 
 
 @router.post("/{email_id}/action")
-def action_email(email_id: int, db: DatabaseTracker = Depends(get_db)):
+async def action_email(email_id: int, db: DatabaseTracker = Depends(get_db)):
     row = db._conn.execute(
         "SELECT id FROM email_log WHERE id = ?", (email_id,)
     ).fetchone()

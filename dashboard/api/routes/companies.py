@@ -47,7 +47,7 @@ def _summary(row, job_count: int) -> dict[str, Any]:
 
 
 @router.get("")
-def list_companies(
+async def list_companies(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
     search: str | None = None,
@@ -105,7 +105,7 @@ def list_companies(
 
 
 @router.get("/{company_id}")
-def get_company(company_id: int, db: DatabaseTracker = Depends(get_db)):
+async def get_company(company_id: int, db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
     row = conn.execute(
         "SELECT * FROM companies WHERE id = ?", (company_id,)

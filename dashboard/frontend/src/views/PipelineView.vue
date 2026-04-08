@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
-import type { JobSummary, JobDetail, ApplicationDetail, BlockedApplication, PendingApprovalApp } from '../types'
+import type { JobSummary, JobDetail, ApplicationDetail, BlockedApplication, PendingApprovalApp, EmailLog } from '../types'
 import SidePanel from '../components/SidePanel.vue'
 import ScoreBreakdown from '../components/ScoreBreakdown.vue'
 import BlockedCard from '../components/BlockedCard.vue'
@@ -32,6 +32,10 @@ const loading = ref(false)
 const blocked = ref<BlockedApplication[]>([])
 const pendingApproval = ref<PendingApprovalApp[]>([])
 
+// Unlinked emails needing attention
+const attentionEmails = ref<EmailLog[]>([])
+const expandedEmails = ref<Set<number>>(new Set())
+
 // Side panel
 const selectedJob = ref<JobDetail | null>(null)
 const selectedApp = ref<ApplicationDetail | null>(null)
@@ -44,7 +48,6 @@ const PER_PAGE = 50
 
 const blockedTotal = computed(() => blocked.value.length + pendingApproval.value.length)
 const hasBlocked = computed(() => blockedTotal.value > 0)
-
 const showDiscoveryColumns = computed(() => activeTab.value === 'all' || activeTab.value === 'discovered')
 const showAppliedColumns = computed(() => activeTab.value === 'applied' || activeTab.value === 'active')
 
@@ -160,6 +163,25 @@ async function loadBlocked() {
   pendingApproval.value = Array.isArray(data) ? [] : (data.pending_approval ?? [])
 }
 
+async function loadAttentionEmails() {
+  try {
+    const res = await fetch('/api/emails?actioned=false&per_page=50')
+    const data = await res.json()
+    attentionEmails.value = (data.items ?? []).filter(
+      (e: EmailLog) => e.category === 'follow_up_needed' || e.category === 'unknown'
+    )
+  } catch {
+    attentionEmails.value = []
+  }
+}
+
+async function dismissEmail(email: EmailLog) {
+  await fetch(`/api/emails/${email.id}/action`, { method: 'POST' })
+  email.actioned = true
+  attentionEmails.value = attentionEmails.value.filter(e => e.id !== email.id)
+  store.fetch()
+}
+
 async function openRow(job: JobSummary) {
   return openByJobId(job.id)
 }
@@ -225,7 +247,10 @@ watch(search, () => {
 watch(activeTab, (newTab) => {
   page.value = 1
   if (newTab !== 'blocked') loadJobs()
-  if (newTab === 'blocked' || hasBlocked.value) loadBlocked()
+  if (newTab === 'blocked' || hasBlocked.value) {
+    loadBlocked()
+    loadAttentionEmails()
+  }
 })
 
 watch([source, atsType, roleType, emailStatusFilter, minScore], () => {
@@ -240,6 +265,7 @@ watch(page, () => {
 onMounted(() => {
   loadJobs()
   loadBlocked()
+  loadAttentionEmails()
 })
 </script>
 
@@ -342,9 +368,9 @@ onMounted(() => {
         >
           {{ tab === 'active' ? 'Interview / Offer' : tab.charAt(0).toUpperCase() + tab.slice(1) }}
           <span
-            v-if="tab === 'blocked' && hasBlocked"
+            v-if="tab === 'blocked' && (hasBlocked || attentionEmails.length > 0)"
             class="ml-1.5 text-xs bg-cyber-amber/20 text-cyber-amber border border-cyber-amber/40 rounded-full px-1.5 py-0.5 font-mono"
-          >{{ blockedTotal }}</span>
+          >{{ blockedTotal + attentionEmails.length }}</span>
         </button>
       </div>
 
@@ -391,7 +417,48 @@ onMounted(() => {
           </div>
         </div>
 
-        <p v-if="!hasBlocked" class="text-gray-600 text-sm font-mono">No blocked applications.</p>
+        <!-- Emails needing attention -->
+        <div v-if="attentionEmails.length">
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-cyber-magenta mb-3">Emails Needing Attention</h3>
+          <div class="space-y-2">
+            <div
+              v-for="email in attentionEmails"
+              :key="email.id"
+              class="bg-gray-900 border border-cyber-magenta/30 rounded px-4 py-3"
+            >
+              <div
+                class="flex items-start justify-between gap-3 cursor-pointer"
+                @click="expandedEmails.has(email.id) ? expandedEmails.delete(email.id) : expandedEmails.add(email.id)"
+              >
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-cyber font-medium text-gray-100 truncate tracking-wide">{{ email.subject || '(no subject)' }}</p>
+                  <p class="text-xs text-gray-500 mt-0.5 truncate font-mono">{{ email.sender }}</p>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span
+                    class="inline-block rounded px-1.5 py-0.5 text-[10px] font-mono"
+                    :class="email.category === 'follow_up_needed' ? 'bg-cyber-amber/20 text-cyber-amber border border-cyber-amber/40' : 'bg-gray-700 text-gray-400 border border-gray-600'"
+                  >{{ email.category }}</span>
+                  <button
+                    class="px-2.5 py-1 text-xs rounded bg-gray-800 hover:bg-gray-700 border border-gray-600 text-gray-300 font-cyber tracking-wide transition-colors"
+                    @click.stop="dismissEmail(email)"
+                  >Dismiss</button>
+                </div>
+              </div>
+              <div v-if="email.body_snippet" class="mt-2">
+                <p
+                  class="text-xs text-gray-400 leading-relaxed whitespace-pre-line"
+                  :class="expandedEmails.has(email.id) ? '' : 'line-clamp-2'"
+                >{{ email.body_snippet }}</p>
+                <span class="text-[10px] text-gray-600 cursor-pointer hover:text-gray-400 transition-colors" @click="expandedEmails.has(email.id) ? expandedEmails.delete(email.id) : expandedEmails.add(email.id)">
+                  {{ expandedEmails.has(email.id) ? 'Show less' : 'Show more' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p v-if="!hasBlocked && !attentionEmails.length" class="text-gray-600 text-sm font-mono">Nothing needs attention.</p>
       </div>
 
       <!-- Table tabs (all / discovered / applied / active) -->

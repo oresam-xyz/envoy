@@ -74,11 +74,11 @@ function clearAnswer(id: number) {
 </script>
 
 <template>
-  <div class="bg-gray-800 rounded-lg border border-gray-700 overflow-hidden">
-    <div class="px-4 py-3 bg-gray-750 border-b border-gray-700">
-      <span class="font-semibold text-gray-100">{{ app.company_name }}</span>
-      <span class="text-gray-400 mx-2">—</span>
-      <span class="text-gray-300 text-sm">{{ app.job_title }}</span>
+  <div class="bg-gray-900 rounded border border-cyan-900/40 overflow-hidden">
+    <div class="px-4 py-3 bg-gray-950/60 border-b border-cyan-900/40">
+      <span class="font-cyber font-semibold text-gray-100 tracking-wide">{{ app.company_name }}</span>
+      <span class="text-gray-600 mx-2">—</span>
+      <span class="text-gray-300 text-sm font-mono">{{ app.job_title }}</span>
     </div>
 
     <div class="p-4 space-y-5">
@@ -88,11 +88,11 @@ function clearAnswer(id: number) {
         class="space-y-2"
       >
         <div class="flex items-center gap-2">
-          <span class="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-          <span class="text-sm text-gray-200 font-medium">{{ q.question_label }}</span>
+          <span class="w-2 h-2 rounded-full bg-cyber-amber shrink-0" />
+          <span class="text-sm text-gray-200 font-cyber font-medium tracking-wide">{{ q.question_label }}</span>
           <span
             v-if="q.required"
-            class="text-[10px] uppercase tracking-wide text-red-400 border border-red-800 rounded px-1"
+            class="text-[10px] uppercase tracking-wide text-cyber-magenta border border-cyber-magenta/40 rounded px-1 font-mono"
           >required</span>
         </div>
 
@@ -100,7 +100,7 @@ function clearAnswer(id: number) {
         <select
           v-if="q.options.length"
           v-model="answers[q.id]"
-          class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-indigo-500"
+          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
         >
           <option value="" disabled>— choose —</option>
           <option v-for="opt in q.options" :key="opt.value" :value="opt.value">
@@ -113,7 +113,7 @@ function clearAnswer(id: number) {
           <textarea
             v-model="answers[q.id]"
             rows="4"
-            class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm text-gray-100 resize-y focus:outline-none focus:border-indigo-500"
+            class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-2 text-sm text-gray-100 resize-y focus:outline-none focus:border-cyber-cyan font-mono"
             :placeholder="q.suggested_answer ?? ''"
           />
         </div>
@@ -123,14 +123,14 @@ function clearAnswer(id: number) {
           <input
             v-model="answers[q.id]"
             type="text"
-            class="w-full bg-gray-900 border border-gray-600 rounded px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-indigo-500"
+            class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-2 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
             :placeholder="q.suggested_answer ?? ''"
           />
         </div>
 
         <div class="flex gap-2">
           <button
-            class="text-xs px-2 py-1 rounded bg-indigo-700 hover:bg-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-colors flex items-center gap-1"
+            class="text-xs px-2 py-1 rounded bg-cyan-900/30 hover:bg-cyan-900/50 border border-cyber-cyan/40 disabled:opacity-40 disabled:cursor-not-allowed text-cyber-cyan font-cyber tracking-wide transition-colors flex items-center gap-1"
             :disabled="generating[q.id]"
             @click="generateSuggestion(q.id)"
           >
@@ -141,7 +141,7 @@ function clearAnswer(id: number) {
             {{ generating[q.id] ? 'Generating…' : 'Use suggestion' }}
           </button>
           <button
-            class="text-xs px-2 py-1 rounded bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors"
+            class="text-xs px-2 py-1 rounded bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-400 font-cyber tracking-wide transition-colors"
             @click="clearAnswer(q.id)"
           >
             Clear
@@ -150,10 +150,10 @@ function clearAnswer(id: number) {
       </div>
     </div>
 
-    <div class="px-4 py-3 border-t border-gray-700 flex justify-end gap-3">
+    <div class="px-4 py-3 border-t border-cyan-900/40 flex justify-end gap-3">
       <button
         :disabled="submitting"
-        class="px-4 py-2 text-sm rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium transition-colors"
+        class="px-4 py-2 text-sm rounded bg-cyan-900/30 hover:bg-cyan-900/50 border border-cyber-cyan/60 disabled:opacity-40 disabled:cursor-not-allowed text-cyber-cyan font-cyber font-semibold tracking-wide transition-all glow-cyan-sm"
         @click="submitAnswers"
       >
         {{ submitting ? 'Submitting…' : 'Submit Answers' }}

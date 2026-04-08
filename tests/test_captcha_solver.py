@@ -1,5 +1,5 @@
 """
-Unit tests for CaptchaSolver (2captcha-based, Phase Indeed).
+Unit tests for CaptchaSolver (2captcha-based).
 
 All tests are pure-unit — no real browser, no network calls.
 """
@@ -253,7 +253,7 @@ def _mock_turnstile(token: str = "cf-token-abc", error: str | None = None):
 class TestSolveCloudflareTurnstile:
     def _make_page(self, sitekey: str | None, inject_ok: bool = True):
         page = MagicMock()
-        page.url = "https://za.indeed.com/jobs"
+        page.url = "https://example.com/apply"
         page.evaluate = AsyncMock(side_effect=[sitekey, inject_ok])
         return page
 

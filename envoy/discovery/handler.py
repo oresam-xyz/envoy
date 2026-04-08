@@ -74,6 +74,16 @@ class DiscoveryHandler:
 
         candidate = self._build_candidate_profile()
 
+        # Pre-compute salary floor conversions for currency-aware scoring
+        self._floor_cache: dict[str, float] = {}
+        if candidate.salary_floor and candidate.salary_currency:
+            from envoy.candidate.salary import compute_and_store_floor_conversions, refresh_due
+            if refresh_due(self._db):
+                compute_and_store_floor_conversions(candidate, self._db)
+            stored = self._db.get_salary_floor_conversions()
+            if stored:
+                self._floor_cache = {k: v[0] for k, v in stored.items()}
+
         for job in jobs:
             # Phase 2.3f: deterministic contract classification — must run before
             # _should_filter so the role_type filter can see the classified value.
@@ -88,7 +98,7 @@ class DiscoveryHandler:
                     job.inside_ir35 = cf["inside_ir35"]
 
             # Detect salary period — needed to annualise salary at scoring time
-            if job.salary_min is not None or job.salary_max is not None:
+            if (job.salary_min is not None or job.salary_max is not None) and job.salary_period is None:
                 from envoy.scoring.salary_period import detect_salary_period
                 job.salary_period = detect_salary_period(
                     f"{job.title} {job.description or ''}"
@@ -213,6 +223,8 @@ class DiscoveryHandler:
             remote_ok=self._config.candidate.remote_ok,
             skills=self._config.candidate.skills,
             role_types=self._config.candidate.role_types,
+            salary_floor=self._config.candidate.salary_floor,
+            salary_currency=self._config.candidate.salary_currency,
         )
 
     def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:
@@ -220,37 +232,37 @@ class DiscoveryHandler:
         try:
             from envoy.utils.currency import CurrencyConverter
             converter = CurrencyConverter(self._db)
+            floor_cache = getattr(self, "_floor_cache", {})
             if job.role_type in ("contract", "contract_to_hire"):
                 from envoy.scoring.contract_scorer import ContractScorer
-                result = ContractScorer(self._config.scoring, converter=converter).score(
+                result = ContractScorer(self._config.scoring, converter=converter, floor_cache=floor_cache).score(
                     job, company, candidate
                 )
             else:
                 from envoy.scoring.scorer import JobScorer
-                result = JobScorer(self._config.scoring, converter=converter).score(
+                result = JobScorer(self._config.scoring, converter=converter, floor_cache=floor_cache).score(
                     job, company, candidate
                 )
 
-            # LLM fit adjustment — cache-first, never blocks scoring
+            # LLM fit — cache-first, never blocks scoring.
+            # Score is 0-1 (primary) not an adjustment.
             if result.status != "disqualified":
                 try:
                     from envoy.scoring.llm_fit import compute_llm_fit, candidate_fit_hash
-                    from envoy.scoring.schemas import SignalResult
-                    c_hash = candidate_fit_hash(candidate)
+                    weights = self._config.scoring.weights
+                    c_hash = candidate_fit_hash(candidate, weights=weights)
                     cached = self._db.get_llm_score_cache(job_id, c_hash)
                     if cached is not None:
-                        adj, reason = cached
+                        llm_score, reasoning = cached
                     else:
                         from envoy.llm.client import LLMClient
                         llm = LLMClient(self._config.llm.base_url, self._config.llm.model)
-                        adj, reason = compute_llm_fit(job, company, candidate, llm)
-                        self._db.save_llm_score_cache([(job_id, c_hash, adj, reason)])
-                    if adj != 0.0:
-                        result.signals.append(SignalResult(
-                            name="llm_fit", value=adj, weight=0.0,
-                            contributed=True, note=reason,
-                        ))
-                        result.final_score = max(0.0, min(1.0, result.final_score + adj))
+                        llm_score, reasoning = compute_llm_fit(job, company, candidate, llm, weights=weights)
+                        self._db.save_llm_score_cache([(job_id, c_hash, llm_score, reasoning)])
+                    result.final_score = llm_score
+                    result.job_score = llm_score
+                    result.company_score = llm_score
+                    result.llm_reasoning = reasoning
                 except Exception:
                     logger.warning(
                         "LLM fit skipped for job_id=%d",
@@ -303,12 +315,5 @@ class DiscoveryHandler:
                 loc_lower = job.location.lower()
                 if not any(loc.lower() in loc_lower for loc in candidate.locations):
                     return True
-
-        # Role type filter — only applies when candidate has expressed a preference
-        # and classification was successful (unknown is never filtered here — LLM in
-        # rescore_all() will attempt to resolve it).
-        if candidate.role_types and job.role_type != "unknown":
-            if job.role_type not in candidate.role_types:
-                return True
 
         return False

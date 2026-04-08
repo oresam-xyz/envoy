@@ -7,8 +7,8 @@ authentication required.
 
 API: https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true
 
-Board tokens accumulate automatically: when any primary adapter (remoteok, jobspy,
-indeed, etc.) surfaces a job whose apply_url is on boards.greenhouse.io, the
+Board tokens accumulate automatically: when any primary adapter (remoteok,
+remotive, etc.) surfaces a job whose apply_url is on boards.greenhouse.io, the
 discovery handler calls update_company_board_token() to store the slug. On the
 next discovery cycle, this adapter picks it up and fetches the full board.
 

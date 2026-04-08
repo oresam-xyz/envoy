@@ -26,7 +26,7 @@ Enable via config:
       sources:
         executive_placements: true
       executive_placements:
-        search_terms: []      # defaults to candidate.roles
+        search_terms: derived from candidate.roles
         location: ""          # e.g. "Cape Town" — empty = no filter
         max_pages: 5          # 10 results/page × 5 pages = 50 jobs per term
 """
@@ -80,13 +80,10 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         ep_cfg = self._config.discovery.executive_placements
-        candidate_cfg = self._config.candidate
-
-        search_terms = ep_cfg.search_terms or list(candidate_cfg.roles)
+        search_terms = list(self._config.candidate.roles)
         if not search_terms:
             logger.warning(
-                "ExecutivePlacements: no search terms configured and no candidate.roles "
-                "— skipping",
+                "ExecutivePlacements: no candidate.roles configured — skipping",
                 extra={"phase": "discovery", "action": "fetch_skip"},
             )
             return []

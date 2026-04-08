@@ -56,7 +56,7 @@ _APP_SUBQUERY = """
 
 
 @router.get("")
-def list_jobs(
+async def list_jobs(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
     source: str | None = None,
@@ -137,7 +137,7 @@ def list_jobs(
 
 
 @router.get("/{job_id}")
-def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
+async def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
 
     row = conn.execute(

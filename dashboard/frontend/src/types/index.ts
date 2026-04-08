@@ -62,6 +62,7 @@ export interface ScoreBreakdown {
   status: string
   disqualify_reason: string | null
   signals: SignalResult[]
+  llm_reasoning: string | null
 }
 
 export interface Company {
@@ -229,6 +230,8 @@ export interface CandidateProfile {
   preferred_day_rate?: number | null
   day_rate_currency?: string | null
   ir35_preference?: string | null
+  // Free-text role description — source of truth for job preferences
+  role_description?: string | null
 }
 
 export interface PortfolioItem {
@@ -252,6 +255,11 @@ export interface ScoringWeights {
   salary: number
   recency: number
   remote: number
+  rate_vs_market: number
+  contract_length_score: number
+  extension_likelihood: number
+  ir35_penalty: number
+  client_type: number
 }
 
 export interface PendingApprovalApp {
@@ -259,6 +267,19 @@ export interface PendingApprovalApp {
   job_id: number
   job_title: string
   company_name: string
+}
+
+export interface DiscoverySources {
+  remotive: boolean
+  hn_who_is_hiring: boolean
+  greenhouse: boolean
+  lever: boolean
+  smartrecruiters: boolean
+  careerjunction: boolean
+  pnet: boolean
+  executive_placements: boolean
+  emerge: boolean
+  hire_resolve: boolean
 }
 
 export interface Settings {
@@ -273,5 +294,8 @@ export interface Settings {
   application: {
     referral_source: string
     mode: 'auto' | 'manual'
+  }
+  discovery?: {
+    sources: DiscoverySources
   }
 }

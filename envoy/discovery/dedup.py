@@ -59,8 +59,6 @@ def is_duplicate(db: DatabaseTracker, dedup_hash: str) -> bool:
 _SOURCE_RANK: dict[str, int] = {
     "lever": 1,
     "greenhouse": 1,
-    "jobspy": 2,
-    "indeed": 2,
     "remoteok": 3,
     "remotive": 3,
     "hn_who_is_hiring": 4,

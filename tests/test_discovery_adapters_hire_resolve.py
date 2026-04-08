@@ -161,7 +161,13 @@ class TestRestApiPath:
         assert len(jobs) == 1
 
     def test_pagination_stops_when_page_exhausted(self):
-        config = make_config(search_terms=["engineer"])
+        config = AppConfig(
+            candidate=CandidateConfig(roles=["Engineer"]),
+            discovery=DiscoveryConfig(
+                sources=DiscoverySourcesConfig(hire_resolve=True),
+                hire_resolve=HireResolveConfig(max_jobs=100),
+            ),
+        )
         adapter = HireResolveAdapter(config)
 
         page1 = _mock_response([REST_ITEM_1], total_pages=2)
@@ -361,26 +367,42 @@ class TestHelpers:
         assert _is_remote("Based in Cape Town office") is False
 
     def test_parse_salary_r300_000(self):
-        mn, mx, cur = _parse_salary("R300 000")
+        mn, mx, cur, period = _parse_salary("R300 000")
         assert mn == 300000
         assert mx == 300000
         assert cur == "ZAR"
+        assert period == "annual"
 
     def test_parse_salary_r1_500_000(self):
-        mn, mx, cur = _parse_salary("R1 500 000")
+        mn, mx, cur, period = _parse_salary("R1 500 000")
         assert mn == 1500000
         assert mx == 1500000
         assert cur == "ZAR"
+        assert period == "annual"
 
     def test_parse_salary_empty(self):
-        mn, mx, cur = _parse_salary("")
+        mn, mx, cur, period = _parse_salary("")
         assert mn is None
         assert mx is None
         assert cur is None
+        assert period is None
 
     def test_parse_salary_no_r_prefix(self):
-        mn, mx, cur = _parse_salary("negotiable")
+        mn, mx, cur, period = _parse_salary("negotiable")
         assert mn is None
+
+    def test_parse_salary_monthly(self):
+        mn, mx, cur, period = _parse_salary("R50 000 per month")
+        assert mn == 50000
+        assert mx == 50000
+        assert cur == "ZAR"
+        assert period == "monthly"
+
+    def test_parse_salary_pm_shorthand(self):
+        mn, mx, cur, period = _parse_salary("R45 000 pm")
+        assert mn == 45000
+        assert mx == 45000
+        assert period == "monthly"
 
     def test_extract_location_cape_town(self):
         assert _extract_location("Role based in Cape Town.") == "Cape Town"

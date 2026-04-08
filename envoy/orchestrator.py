@@ -29,9 +29,9 @@ from envoy.ats.careerjunction import CareerJunctionATSAdapter
 from envoy.ats.email import EmailATSAdapter
 from envoy.ats.emerge import EmergeATSAdapter
 from envoy.ats.executive_placements import ExecutivePlacementsATSAdapter
+from envoy.ats.pnet import PNetATSAdapter
 from envoy.ats.hire_resolve import HireResolveATSAdapter
 from envoy.ats.greenhouse import GreenhouseAdapter
-from envoy.ats.indeed import IndeedATSAdapter
 from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
 from envoy.ats.smartrecruiters import SmartRecruitersATSAdapter
@@ -82,9 +82,9 @@ class Orchestrator:
                 extra={"phase": "orchestrator", "action": "llm_init"},
             )
 
-        # Browser + CAPTCHA infrastructure for Indeed
+        # Browser + CAPTCHA infrastructure
         self._browser = BrowserManager(config)
-        _captcha = CaptchaSolver(config.llm.base_url, config.indeed.captcha_model)
+        _captcha = CaptchaSolver()
         _gmail = self._init_gmail_client()
 
         # ATS adapters — explicit list, not auto-discovered
@@ -94,8 +94,8 @@ class Orchestrator:
             LeverATSAdapter(),
             SmartRecruitersATSAdapter(self._browser),
             CareerJunctionATSAdapter(self._browser),
-            IndeedATSAdapter(self._browser, _captcha, _gmail, self._llm),
             ExecutivePlacementsATSAdapter(self._browser, self._credentials_store),
+            PNetATSAdapter(self._browser),
             EmergeATSAdapter(self._browser),
             HireResolveATSAdapter(),
             EmailATSAdapter(_gmail),

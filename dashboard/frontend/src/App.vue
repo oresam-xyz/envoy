@@ -4,7 +4,7 @@ import Toast from './components/Toast.vue'
 </script>
 
 <template>
-  <div class="flex flex-col h-full bg-gray-950">
+  <div class="flex h-full bg-gray-950">
     <NavBar />
     <main class="flex-1 overflow-hidden">
       <RouterView />

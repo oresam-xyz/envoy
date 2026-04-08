@@ -45,6 +45,15 @@ class BaseJobAlertAdapter(ABC):
         message silently.
         """
 
+    def parse_all(self, headers: dict[str, str], body: str) -> "list[Job]":
+        """Parse a matched email into zero or more Job objects.
+
+        Default implementation wraps parse() — adapters that receive multi-job
+        digest emails (e.g. Executive Placements) should override this directly.
+        """
+        job = self.parse(headers, body)
+        return [job] if job is not None else []
+
 
 def register_alert(cls: type[BaseJobAlertAdapter]) -> type[BaseJobAlertAdapter]:
     """Decorator that registers an alert adapter in the global registry.

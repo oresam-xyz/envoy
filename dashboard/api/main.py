@@ -5,9 +5,12 @@ Run with:
 """
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from envoy.config import load_config, load_config_from_db
 from envoy.database.migration import apply_migration
@@ -50,3 +53,12 @@ app.include_router(profile.router,           prefix="/api/profile")
 app.include_router(portfolio_router,         prefix="/api/portfolio")
 app.include_router(settings_router.router,   prefix="/api/settings")
 app.include_router(emails.router,            prefix="/api/emails")
+
+# Serve built Vue SPA — must come after all API routes
+_DIST = Path(__file__).parent.parent / "frontend" / "dist"
+if _DIST.exists():
+    app.mount("/assets", StaticFiles(directory=_DIST / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def spa_fallback(full_path: str):
+        return FileResponse(_DIST / "index.html")

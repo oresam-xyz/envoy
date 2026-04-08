@@ -13,11 +13,11 @@ const { toasts, dismiss } = useToast()
       appear
     >
       <div
-        class="flex items-center gap-3 rounded-lg px-4 py-3 shadow-xl text-sm font-medium cursor-pointer"
+        class="flex items-center gap-3 rounded px-4 py-3 text-sm font-cyber font-medium tracking-wide cursor-pointer bg-gray-900 border"
         :class="{
-          'bg-green-700 text-green-50': toast.type === 'success',
-          'bg-red-700 text-red-50': toast.type === 'error',
-          'bg-indigo-700 text-indigo-50': toast.type === 'info',
+          'border-cyber-green text-cyber-green glow-green': toast.type === 'success',
+          'border-cyber-magenta text-cyber-magenta glow-magenta': toast.type === 'error',
+          'border-cyber-cyan text-cyber-cyan glow-cyan': toast.type === 'info',
         }"
         @click="dismiss(toast.id)"
       >

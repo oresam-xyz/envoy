@@ -96,6 +96,12 @@ class CandidateProfile(BaseModel):
     veteran_status: str | None = None
     disability_status: str | None = None
 
+    # Free-text role description — source of truth for job preferences.
+    # Derived fields (roles, locations, remote_ok, salary_floor, role_types,
+    # ir35_preference, preferred_day_rate) are populated from this by LLM extraction
+    # and are no longer user-entered directly.
+    role_description: str | None = None
+
 
 def _resolve_resume_path(resume_path: str) -> Path | None:
     """Return an absolute Path for resume_path, searching common locations."""
@@ -238,6 +244,12 @@ def load_profile(db: "DatabaseTracker") -> CandidateProfile | None:
     structured = db.load_resume_structured()
     if structured:
         profile.resume_text = _format_structured_resume(structured)
+        # Populate education fields from structured resume if not already set
+        education_list = structured.get("education") or []
+        if education_list and not profile.degree:
+            top_edu = education_list[0]
+            profile.degree = top_edu.get("degree")
+            profile.school = top_edu.get("institution")
     else:
         profile.resume_text = extract_resume_text(profile.resume_path)
 

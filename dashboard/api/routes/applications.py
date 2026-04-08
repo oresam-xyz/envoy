@@ -36,7 +36,7 @@ def _fingerprint(label: str) -> str:
 # ------------------------------------------------------------------
 
 @router.get("")
-def list_applications(
+async def list_applications(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
     state: str | None = None,
@@ -105,7 +105,7 @@ def list_applications(
 # ------------------------------------------------------------------
 
 @router.get("/blocked")
-def get_blocked(db: DatabaseTracker = Depends(get_db)):
+async def get_blocked(db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
 
     rows = conn.execute(
@@ -207,7 +207,7 @@ class ResolveBody(BaseModel):
 
 
 @router.post("/{app_id}/resolve")
-def resolve_application(
+async def resolve_application(
     app_id: int,
     body: ResolveBody,
     db: DatabaseTracker = Depends(get_db),
@@ -228,6 +228,11 @@ def resolve_application(
 
     now = _now()
     propagated = 0
+
+    # Pre-read LLM settings for _normalize calls
+    cfg = db.get_settings()
+    llm_base_url = cfg.get("llm.base_url", "http://localhost:11434")
+    llm_model = cfg.get("llm.model", "qwen2.5:7b")
 
     for item in body.answers:
         bq = conn.execute(
@@ -252,7 +257,7 @@ def resolve_application(
             )
         else:
             # accept or edit — normalize via LLM if available, else use raw
-            normalized = _normalize(item.answer, bq["field_type"], db)
+            normalized = _normalize(item.answer, bq["field_type"], llm_base_url, llm_model)
             conn.execute(
                 """
                 UPDATE blocked_questions
@@ -320,7 +325,7 @@ class RejectBody(BaseModel):
 
 
 @router.post("/{app_id}/approve")
-def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
+async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
     """Approve a manual-mode application — resets to pending for the next orchestrator run."""
     conn = db._conn
     row = conn.execute(
@@ -338,7 +343,7 @@ def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
 
 
 @router.post("/{app_id}/reject")
-def reject_application(
+async def reject_application(
     app_id: int,
     body: RejectBody,
     db: DatabaseTracker = Depends(get_db),
@@ -429,7 +434,7 @@ def _propagate_answer(
 # ------------------------------------------------------------------
 
 @router.get("/{app_id}/cv.pdf")
-def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db)):
+async def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db)):
     row = db._conn.execute(
         "SELECT tailored_cv_json FROM applications WHERE id = ?", (app_id,)
     ).fetchone()
@@ -457,7 +462,7 @@ def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @router.get("/{app_id}")
-def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
+async def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
     row = conn.execute(
         """
@@ -519,12 +524,14 @@ class SuggestBody(BaseModel):
 
 
 @router.post("/{app_id}/suggest")
-def suggest_answer(
+async def suggest_answer(
     app_id: int,
     body: SuggestBody,
     db: DatabaseTracker = Depends(get_db),
 ):
     """Generate an LLM suggestion for a blocked question on demand."""
+    import asyncio
+
     conn = db._conn
 
     bq = conn.execute(
@@ -542,8 +549,6 @@ def suggest_answer(
         raise HTTPException(status_code=404, detail="Job not found for application")
 
     from envoy.candidate.profile import load_profile
-    from envoy.llm.client import LLMClient
-    from envoy.llm.answer import generate_answer
     from envoy.ats.schemas import FormQuestion, QuestionOption
 
     profile = load_profile(db)
@@ -575,16 +580,24 @@ def suggest_answer(
         options=options,
     )
 
-    try:
-        cfg = db.get_settings()
-        base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5:7b")
+    # Read DB state on main thread before dispatching LLM to executor
+    cfg = db.get_settings()
+    base_url = cfg.get("llm.base_url", "http://localhost:11434")
+    model = cfg.get("llm.model", "qwen2.5:7b")
+    job_dict = dict(job_row)
+
+    def _run():
+        from envoy.llm.client import LLMClient
+        from envoy.llm.answer import generate_answer
         with LLMClient(base_url, model) as llm:
-            suggestion = generate_answer(question, dict(job_row), profile, llm)
+            return generate_answer(question, job_dict, profile, llm)
+
+    try:
+        suggestion = await asyncio.get_event_loop().run_in_executor(None, _run)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM generation failed: {exc}")
 
-    # Persist the suggestion back to the DB for next time
+    # Persist the suggestion back to the DB on main thread
     conn.execute(
         "UPDATE blocked_questions SET suggested_answer = ? WHERE id = ?",
         (suggestion, body.blocked_question_id),
@@ -594,7 +607,12 @@ def suggest_answer(
     return {"suggested_answer": suggestion}
 
 
-def _normalize(raw: str, field_type: str, db: DatabaseTracker | None = None) -> str:
+def _normalize(
+    raw: str,
+    field_type: str,
+    base_url: str = "http://localhost:11434",
+    model: str = "qwen2.5:7b",
+) -> str:
     """Attempt LLM normalization; fall back to raw on any failure."""
     try:
         from envoy.llm.client import LLMClient
@@ -607,9 +625,6 @@ def _normalize(raw: str, field_type: str, db: DatabaseTracker | None = None) -> 
             field_type=field_type,
             required=True,
         )
-        cfg = db.get_settings() if db else {}
-        base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5:7b")
         with LLMClient(base_url, model) as llm:
             return normalize_answer(raw, fq, llm)
     except Exception:

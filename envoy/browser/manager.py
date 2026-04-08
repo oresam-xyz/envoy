@@ -1,5 +1,5 @@
 """
-Browser session manager — Phase Indeed.
+Browser session manager.
 
 Manages the Playwright/CDP connection to a persistent Chrome instance.
 Chrome should be running with --remote-debugging-port=<port> and

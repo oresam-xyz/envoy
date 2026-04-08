@@ -20,7 +20,6 @@ from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.schemas import Company, HeadcountTrend, Job
 from envoy.candidate.profile import CandidateProfile, load_profile
 from envoy.scoring.scorer import JobScorer
-from envoy.scoring.schemas import SignalResult
 from envoy.scoring.location import candidate_locations_hash, resolve_location_compat
 from envoy.scoring.llm_fit import compute_llm_fit, candidate_fit_hash
 
@@ -212,39 +211,37 @@ def rescore_all(config: AppConfig, db: DatabaseTracker, limit: int | None = None
     stored = db.get_salary_floor_conversions()
     floor_cache = {k: v[0] for k, v in stored.items()}
 
-    scorer = JobScorer(config.scoring, floor_cache=floor_cache)
     rows = db.get_jobs_for_scoring()
     if limit is not None:
         rows = rows[:limit]
 
     # --- LLM location pre-resolution ---
-    # Collect unique on-site job locations that fail the substring check, then ask the
-    # LLM (once, batched) whether they are within commuting distance of the candidate's
-    # locations. Results are cached in SQLite; the LLM is only called for new strings.
+    # Collect ALL unique non-trivial on-site job locations and resolve via LLM.
+    # Results are cached in SQLite; the LLM is only called for new strings.
+    # The resulting compat map is passed to scorers for disqualification + scoring.
     scoring_profile = profile
+    location_compat: dict[str, bool] = {}
     if profile.locations:
         c_hash = candidate_locations_hash(profile.locations)
         _UNKNOWN_LOCS = {"undisclosed", "n/a", "na", "unknown", "tbc", "tbd", "various"}
         _SALARY_LOC_RE = re.compile(
             r"r\s*[\d,.]|per\s+(?:hour|month|annum|day)\b", re.IGNORECASE
         )
-        unmatched = {
+        all_job_locs = {
             row["location"]
             for row in rows
             if row["location"]
             and row["location"].lower().strip() not in _UNKNOWN_LOCS
             and not _SALARY_LOC_RE.search(row["location"])
-            and not any(loc.lower() in row["location"].lower() for loc in profile.locations)
         }
-        if unmatched:
-            cached_compat: dict[str, bool] = {}
+        if all_job_locs:
             to_resolve: list[str] = []
-            for loc in unmatched:
+            for loc in all_job_locs:
                 result = db.get_location_compat(loc, c_hash)
                 if result is None:
                     to_resolve.append(loc)
                 else:
-                    cached_compat[loc] = result
+                    location_compat[loc] = result
 
             if to_resolve:
                 try:
@@ -252,30 +249,28 @@ def rescore_all(config: AppConfig, db: DatabaseTracker, limit: int | None = None
                     llm = LLMClient(config.llm.base_url, config.llm.model)
                     resolved = resolve_location_compat(to_resolve, profile.locations, llm)
                     db.save_location_compat([(loc, c_hash, v) for loc, v in resolved.items()])
-                    cached_compat.update(resolved)
+                    location_compat.update(resolved)
                 except Exception:
                     logger.warning(
                         "Location LLM resolution failed — treating %d unresolved location(s) as compatible",
                         len(to_resolve),
                     )
                     for loc in to_resolve:
-                        cached_compat[loc] = True
+                        location_compat[loc] = True
 
-            extra_locs = [loc for loc, ok in cached_compat.items() if ok]
-            if extra_locs:
-                scoring_profile = profile.model_copy(
-                    update={"locations": profile.locations + extra_locs}
-                )
-                logger.info(
-                    "Location compat: %d extra location(s) accepted via LLM/cache",
-                    len(extra_locs),
-                )
+            compat_count = sum(1 for v in location_compat.values() if v)
+            logger.info(
+                "Location compat: %d compatible, %d incompatible out of %d total",
+                compat_count, len(location_compat) - compat_count, len(location_compat),
+            )
+
+    scorer = JobScorer(config.scoring, floor_cache=floor_cache, location_compat=location_compat)
 
     # --- LLM fit pre-computation ---
-    # Build a map of job_id → (adjustment, reasoning) for all rows, drawing from the
-    # SQLite cache where possible and calling the LLM only for cache misses.
+    # Build a map of job_id → (llm_score 0-1, reasoning) for all rows, drawing
+    # from the SQLite cache where possible and calling the LLM only for misses.
     llm_fit_map: dict[int, tuple[float, str]] = {}
-    c_fit_hash = candidate_fit_hash(scoring_profile)
+    c_fit_hash = candidate_fit_hash(scoring_profile, weights=config.scoring.weights)
 
     for row in rows:
         cached_fit = db.get_llm_score_cache(row["id"], c_fit_hash)
@@ -287,30 +282,31 @@ def rescore_all(config: AppConfig, db: DatabaseTracker, limit: int | None = None
         try:
             from envoy.llm.client import LLMClient
             llm_client = LLMClient(config.llm.base_url, config.llm.model)
-            to_persist: list[tuple[int, str, float, str]] = []
+            computed = 0
             for row in uncached_rows:
                 try:
                     job_obj = _row_to_job(row)
                     company_obj = _row_to_company(row)
-                    adj, reason = compute_llm_fit(job_obj, company_obj, scoring_profile, llm_client)
-                    llm_fit_map[row["id"]] = (adj, reason)
-                    to_persist.append((row["id"], c_fit_hash, adj, reason))
+                    llm_score, reason = compute_llm_fit(
+                        job_obj, company_obj, scoring_profile, llm_client,
+                        weights=config.scoring.weights,
+                    )
+                    llm_fit_map[row["id"]] = (llm_score, reason)
+                    db.save_llm_score_cache([(row["id"], c_fit_hash, llm_score, reason)])
+                    computed += 1
                 except Exception:
                     logger.warning("LLM fit skipped for job id=%d", row["id"])
-            if to_persist:
-                db.save_llm_score_cache(to_persist)
             logger.info(
                 "LLM fit: %d computed, %d from cache",
-                len(to_persist),
+                computed,
                 len(rows) - len(uncached_rows),
             )
         except Exception:
-            logger.warning("LLM fit pre-computation failed — scoring without LLM adjustment")
+            logger.warning("LLM fit pre-computation failed — scores will remain at 0.5 placeholder")
 
     # --- LLM role type classification ---
     # For jobs still marked 'unknown' after deterministic handler-time classification,
-    # ask the LLM to resolve them before scoring so ContractScorer can be routed correctly.
-    # Results are written back to the DB and patched in-memory via role_type_overrides.
+    # ask the LLM to resolve them so ContractScorer can be routed correctly.
     role_type_overrides: dict[int, str] = {}
     unknown_rows = [r for r in rows if (r["role_type"] or "unknown") == "unknown"]
     if unknown_rows:
@@ -354,21 +350,17 @@ def rescore_all(config: AppConfig, db: DatabaseTracker, limit: int | None = None
 
             if job.role_type in ("contract", "contract_to_hire"):
                 from envoy.scoring.contract_scorer import ContractScorer
-                result = ContractScorer(config.scoring).score(job, company, scoring_profile)
+                result = ContractScorer(config.scoring, location_compat=location_compat).score(job, company, scoring_profile)
             else:
                 result = scorer.score(job, company, scoring_profile)
 
-            # Apply LLM fit adjustment (bounded ±0.10, additive on top of deterministic score)
-            adj, reason = llm_fit_map.get(row["id"], (0.0, "not computed"))
-            if adj != 0.0 and result.status != "disqualified":
-                result.signals.append(SignalResult(
-                    name="llm_fit",
-                    value=adj,
-                    weight=0.0,     # applied directly, not via weighted_average
-                    contributed=True,
-                    note=reason,
-                ))
-                result.final_score = max(0.0, min(1.0, result.final_score + adj))
+            # Apply LLM score as primary final score (replaces 0.5 placeholder)
+            if result.status != "disqualified":
+                llm_score, reasoning = llm_fit_map.get(row["id"], (0.5, "not computed"))
+                result.final_score = llm_score
+                result.job_score = llm_score
+                result.company_score = llm_score
+                result.llm_reasoning = reasoning
 
             db.update_job_score(
                 row["id"],

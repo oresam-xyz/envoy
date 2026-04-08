@@ -74,12 +74,10 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         cj_cfg = self._config.discovery.careerjunction
-        candidate_cfg = self._config.candidate
-
-        search_terms = cj_cfg.search_terms or candidate_cfg.roles
+        search_terms = list(self._config.candidate.roles)
         if not search_terms:
             logger.warning(
-                "CareerJunction: no search terms configured — skipping",
+                "CareerJunction: no candidate.roles configured — skipping",
                 extra={"phase": "discovery", "action": "fetch_skip"},
             )
             return []
@@ -280,7 +278,7 @@ def _parse_detail_page(
     # ── Location / salary / remote from overview items ───────────────────────
     overview = metadata.get("overview", [])
     location = _extract_location(overview)
-    salary_min, salary_max, currency = _extract_salary(overview)
+    salary_min, salary_max, currency, salary_period = _extract_salary(overview)
     remote = _is_remote(overview, location)
 
     if not title:
@@ -297,6 +295,7 @@ def _parse_detail_page(
         salary_min=salary_min,
         salary_max=salary_max,
         currency=currency or ("ZAR" if salary_min or salary_max else None),
+        salary_period=salary_period,
         description=description,
         apply_url=apply_url,
         url=url,
@@ -360,19 +359,20 @@ def _extract_location(overview: list[str]) -> str | None:
     return None
 
 
-def _extract_salary(overview: list[str]) -> tuple[int | None, int | None, str | None]:
+def _extract_salary(overview: list[str]) -> tuple[int | None, int | None, str | None, str | None]:
     """Parse salary range from overview items like 'R 45 000 - R 60 000 pm'.
 
-    Salaries marked 'pm', 'per month', or 'monthly' are multiplied by 12 so
-    they are stored as annual figures, consistent with salary_floor.
+    Returns raw numeric values (NOT annualised) alongside the detected period
+    so the scorer's ``to_annual()`` is the single annualisation point.
     """
     for item in overview:
         if not item.startswith("R"):
             continue
         if "Undisclosed" in item:
-            return None, None, "ZAR"
+            return None, None, "ZAR", None
         item_lower = item.lower()
         is_monthly = any(m in item_lower for m in (" pm", "per month", "monthly", "/month"))
+        period = "monthly" if is_monthly else "annual"
         # Try to extract numeric ranges
         numbers = re.findall(r"[\d\s]+", item.replace(",", ""))
         parsed = []
@@ -380,12 +380,11 @@ def _extract_salary(overview: list[str]) -> tuple[int | None, int | None, str | 
             cleaned = n.replace(" ", "")
             if cleaned.isdigit() and len(cleaned) >= 4:
                 parsed.append(int(cleaned))
-        multiplier = 12 if is_monthly else 1
         if len(parsed) >= 2:
-            return parsed[0] * multiplier, parsed[1] * multiplier, "ZAR"
+            return parsed[0], parsed[1], "ZAR", period
         if len(parsed) == 1:
-            return parsed[0] * multiplier, None, "ZAR"
-    return None, None, None
+            return parsed[0], None, "ZAR", period
+    return None, None, None, None
 
 
 def _is_remote(overview: list[str], location: str | None) -> bool:

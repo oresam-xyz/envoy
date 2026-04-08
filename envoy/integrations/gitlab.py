@@ -14,6 +14,7 @@ GitLab API docs (no auth required for public projects):
 from __future__ import annotations
 
 import re
+import time
 import urllib.parse
 from typing import Any
 
@@ -97,6 +98,24 @@ class GitLabClient:
         except Exception:
             return {}
 
+    def _fetch_readme(self, encoded_path: str, ref: str = "main") -> str:
+        """Fetch raw README content for a project. Returns '' on any error."""
+        for filename in ("README.md", "README.rst", "README", "readme.md"):
+            encoded_file = urllib.parse.quote(filename, safe="")
+            try:
+                resp = self._get(
+                    f"{GITLAB_API_BASE}/projects/{encoded_path}/repository/files/{encoded_file}/raw",
+                    params={"ref": ref},
+                )
+                return resp.text[:3000]
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    continue
+                return ""
+            except Exception:
+                return ""
+        return ""
+
     def _project_to_portfolio(self, project: dict, langs: dict[str, float] | None = None) -> dict:
         """Convert a GitLab project API object to a PortfolioItem dict."""
         topics: list[str] = project.get("topics") or []
@@ -147,7 +166,14 @@ class GitLabClient:
                     langs = self._fetch_languages(encoded)
                     for lang, pct in langs.items():
                         lang_totals[lang] = lang_totals.get(lang, 0.0) + pct
-                    result.append(self._project_to_portfolio(p, langs))
+                    readme = self._fetch_readme(
+                        encoded, ref=p.get("default_branch", "main")
+                    )
+                    portfolio = self._project_to_portfolio(p, langs)
+                    if readme:
+                        portfolio["description"] = readme
+                    result.append(portfolio)
+                    time.sleep(1)  # respect GitLab unauthenticated rate limit
                 unique_langs = [
                     lang for lang, _ in sorted(lang_totals.items(), key=lambda kv: kv[1], reverse=True)
                 ]
@@ -174,7 +200,9 @@ class GitLabClient:
 
         project = self._get(f"{GITLAB_API_BASE}/projects/{encoded}").json()
         langs = self._fetch_languages(encoded)
-        readme = self._fetch_readme(encoded)
+        readme = self._fetch_readme(
+            encoded, ref=project.get("default_branch", "main")
+        )
 
         result = self._project_to_portfolio(project, langs)
         if readme:

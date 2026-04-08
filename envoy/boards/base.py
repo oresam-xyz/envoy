@@ -12,7 +12,6 @@ Example adapters to implement in Phase 2:
     envoy/boards/lever.py         — Lever Jobs API
     envoy/boards/hn.py            — HN Who's Hiring (Algolia)
     envoy/boards/dice.py          — Dice MCP adapter
-    envoy/boards/jobspy.py        — JobSpy MCP adapter (LinkedIn, Indeed, etc.)
 
 Implementing a new adapter:
     1. Create envoy/boards/<name>.py

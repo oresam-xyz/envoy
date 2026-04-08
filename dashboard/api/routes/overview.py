@@ -27,7 +27,7 @@ def _band_label(score: float) -> str:
 
 
 @router.get("")
-def get_overview(db: DatabaseTracker = Depends(get_db)):
+async def get_overview(db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
 
     discovered = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]

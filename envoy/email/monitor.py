@@ -253,21 +253,18 @@ class EmailMonitor:
         # Run before classification — alert emails are not recruiter outreach.
         for adapter in self._alert_adapters:
             if adapter.detect(parsed["sender"], parsed["subject"], parsed["body"]):
-                job = adapter.parse(
-                    headers={
-                        "subject": parsed["subject"],
-                        "received_at": parsed["received_at"],
-                    },
-                    body=parsed["body"],
-                )
-                if job is not None:
+                _headers = {
+                    "subject": parsed["subject"],
+                    "received_at": parsed["received_at"],
+                }
+                jobs = adapter.parse_all(headers=_headers, body=parsed["body"])
+                if jobs:
                     if self._discovery_handler is not None:
-                        self._discovery_handler.process([job], source=adapter.name)
+                        self._discovery_handler.process(jobs, source=adapter.name)
                     self._db.update_email_log_category(message_id, "job_alert")
                     logger.info(
-                        "Job alert email processed: %s @ %s (adapter=%s)",
-                        job.title,
-                        job.company_name,
+                        "Job alert email processed: %d job(s) (adapter=%s)",
+                        len(jobs),
                         adapter.name,
                         extra={
                             "phase": "email_monitor",
@@ -277,9 +274,9 @@ class EmailMonitor:
                         },
                     )
                     return {**parsed, "application_id": None}
-                # parse() returned None — log and fall through to classifier
+                # parse_all() returned [] — log and fall through to classifier
                 logger.warning(
-                    "Alert adapter %r matched but parse() returned None — falling through to classifier",
+                    "Alert adapter %r matched but parse_all() returned no jobs — falling through to classifier",
                     adapter.name,
                     extra={
                         "phase": "email_monitor",

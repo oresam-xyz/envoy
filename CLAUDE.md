@@ -19,13 +19,13 @@ dependency in core infrastructure.
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Complete    | —        |
 | 2.2c  | Company Enrichment History           | Pending     | Normal   |
-| 2.3   | Discovery Adapters (JobSpy)          | Complete    | —        |
+| 2.3   | Discovery Adapters                   | Complete    | —        |
 | 2.3f  | Contract Role Classification at Discovery | Complete | —      |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
 | 2.3e  | Remaining job board adapters         | Complete    | —        |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Complete    | —        |
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
-| 2.3d  | Glassdoor SA support in JobSpy       | Pending     | Low      |
+| 2.3d  | Glassdoor SA support in JobSpy       | Removed     | —        |
 | 2.4   | RAG Search — Vector Embeddings       | Pending     | Normal   |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
@@ -37,7 +37,7 @@ dependency in core infrastructure.
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
 | 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
-| 4g    | Manual Approve Mode                  | Pending     | Normal   |
+| 4g    | Manual Approve Mode                  | Complete    | —        |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
@@ -49,7 +49,7 @@ dependency in core infrastructure.
 | 5d    | Interview Scheduling — Calendar Conflict Check | Pending | Low   |
 | 5e    | Email Monitor — Job Alert Adapter Pattern | Complete | —     |
 | 6     | Orchestration                        | Complete    | —        |
-| 6a    | Dashboard — cyberpunk dark theme     | Pending     | Low      |
+| 6a    | Dashboard — cyberpunk dark theme     | Complete    | —        |
 | 7a    | Monitoring — Funnel Metrics + Time Axis | Complete | —        |
 | 7b    | Monitoring — Segmented Metrics       | Complete    | —        |
 | 7c    | Monitoring — Answer Quality Analysis | Pending     | Normal   |
@@ -112,14 +112,12 @@ envoy/
     company.py           ← resolve_company
     run.py               ← run_discovery(config, db) — CLI entry point
     adapters/
-      jobspy.py          ← JobSpy (Indeed SA) — disabled by default during dev
       mock_board.py      ← MockBoardAdapter — local test board (enabled by default)
       remoteok.py        ← RemoteOK public JSON API
       remotive.py        ← Remotive API (6-hour local cache)
       greenhouse.py      ← Greenhouse Board API — secondary (DB-driven board tokens)
       lever.py           ← Lever Posting API — secondary (DB-driven board tokens)
       smartrecruiters.py ← SmartRecruiters — secondary (DB-driven company ids)
-      indeed.py          ← Indeed SmartApply via Chrome CDP (semi-automated)
       pnet.py            ← PNet SA — HTML scrape + LD+JSON (Level 1)
       careerjunction.py  ← Career Junction SA — HTML scrape + JSON-LD (Level 1)
       executive_placements.py ← Executive Placements SA — httpx POST (Level 1)
@@ -146,7 +144,6 @@ envoy/
     mock_board.py        ← MockBoardATSAdapter (localhost:8889)
     greenhouse.py        ← GreenhouseAdapter
     lever.py             ← LeverAdapter (scrape + multipart POST)
-    indeed.py            ← IndeedAdapter (SmartApply via Playwright CDP)
     careerjunction.py    ← CareerJunctionAdapter (Playwright CDP, one-click apply)
     executive_placements.py ← ExecutivePlacementsAdapter (httpx, one-click apply)
     hire_resolve.py      ← HireResolveAdapter (pure httpx, Simplify HR)
@@ -444,7 +441,7 @@ OfferZen is a reverse-recruitment platform where candidates are visible to compa
 
 ### Workday ATS Adapter (Phase 3e)
 Workday is the dominant ATS at enterprise companies — banks, telecoms, large
-corps — and the most common `ats_type` discovered via PNet and JobSpy listings.
+corps — and the most common `ats_type` discovered via PNet listings.
 Bot difficulty: **Level 3** (Cloudflare + Angular SPA + shadow DOM).
 
 **What it does:** Automates `get_form()` and `submit()` against Workday career
@@ -645,9 +642,19 @@ If re-extraction is needed (e.g. after changing the model), trigger it via
 `PUT /api/profile` with `extract_resume: true`.
 
 ### Settings persistence (Phase 3b)
-`config.yaml` is loaded as defaults on first run and seeded into a `settings` table
-in SQLite. After that the DB is the live source of truth — `config.yaml` is not
-written back to. The FastAPI settings endpoints read/write the `settings` table only.
+On first run, the dashboard-tunable settings are seeded to a `settings` table in
+SQLite from `config.yaml` using `INSERT OR IGNORE` (existing user values are never
+overwritten). After that, the DB holds the live values for those keys only.
+
+**`config.yaml` remains the authoritative source for all other config** — board
+operational params (location, results_wanted, hours_old, etc.), LLM, browser,
+enrichment, polling, and email settings are always read from yaml and never stored
+in the DB. `load_config_from_db` loads yaml as the base and applies DB overrides
+only for the dashboard-tunable keys.
+
+**All adapters derive search terms from `candidate.roles`** — per-board `search_terms`
+config fields have been removed. `candidate.roles` is the single source of truth
+for what titles to search.
 
 Settings exposed in the dashboard UI:
 
@@ -657,15 +664,41 @@ Settings exposed in the dashboard UI:
 | Company/job score blend | Slider |
 | `min_match_score` application threshold | Slider |
 | `max_applications_per_day` | Number input |
-| `salary_floor` + currency | Number input |
-| `remote_ok` | Toggle |
-| `candidate.roles` / `locations` | Tag inputs |
 | `application_mode` (`auto` / `manual`) | Toggle |
+| Discovery source enable/disable (12 boards) | Toggles |
 
 ### IP rotation
 Mullvad VPN rotation script available for rate-limited sources. Interface:
 `IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
 to any specific adapter.
+
+### Cyberpunk Dark Theme (Phase 6a)
+
+Full visual redesign of the Vue 3 dashboard. No backend changes, no new runtime
+dependencies — pure CSS/Tailwind/Vue template changes.
+
+**Design system:**
+- Color palette: `cyber-cyan #00e5ff` (primary), `cyber-magenta #e040fb` (error/secondary),
+  `cyber-green #39ff14` (success), `cyber-amber #ffab00` (warning). Defined in
+  `tailwind.config.js` under `theme.extend.colors.cyber`.
+- Fonts: Rajdhani (`font-cyber`) for headings/nav/labels, Share Tech Mono
+  (`font-mono`) for scores/IDs/dates/numeric data. Loaded via Google Fonts in
+  `index.html`.
+- Glow utilities (`.glow-cyan`, `.glow-cyan-sm`, `.text-glow-cyan`, etc.) added
+  via Tailwind plugin in `tailwind.config.js`.
+- Scanline overlay (`.scanlines`) in `src/style.css` using `::before` with
+  `repeating-linear-gradient`.
+
+**Layout:** Top horizontal navbar replaced with vertical left sidebar (`w-52`).
+`App.vue` changed from `flex-col` to `flex-row`. `NavBar.vue` fully rewritten.
+
+**Key caveat — `@apply` in Vue `<style scoped>` blocks:** Tailwind's PostCSS
+plugin cannot resolve custom color utility classes (e.g. `text-cyber-cyan`,
+`border-cyber-cyan/60`, `font-cyber`) when used inside `@apply` in scoped CSS.
+This affects `ProfileView.vue` and `SettingsView.vue` which use `.input` /
+`.btn-primary` scoped classes. **Solution:** write these as plain CSS with
+literal hex/rgba values — do not use `@apply` with any `cyber-*` or custom
+font utilities in scoped style blocks.
 
 ### Funnel Metrics + Time Axis (Phase 7a)
 
@@ -875,11 +908,38 @@ job is handed to `DiscoveryHandler.process()` and the email is logged with
 **Key dependencies:** `envoy/email/monitor.py`, `envoy/discovery/handler.py` (injected),
 `envoy/email/adapters/base.py`, `envoy/email/adapters/careerjunction.py`.
 
+**Multi-job digest emails (`parse_all()`):**
+Some boards (e.g. Executive Placements) send one email with 20–30 jobs. For these,
+override `parse_all()` directly instead of `parse()`. `parse_all()` returns
+`list[Job]` (empty list on failure). `BaseJobAlertAdapter.parse_all()` has a default
+implementation that wraps `parse()`, so single-job adapters need not change. The monitor
+calls `parse_all()` exclusively.
+
+**`ExecutivePlacementsAlertAdapter`** (`name = "executiveplacements_alert"`):
+- `detect()`: sender must contain `@executiveplacements.com` AND subject/body[:300] matches `"job alert"` (case-insensitive).
+- `parse_all()`: extracts all job blocks from HTML body via `_JOB_BLOCK_RE`
+  (groups: job_id, title, location, salary_text, desc_snippet_html, relative_date).
+  `company_name` hardcoded `"EP Recruiter"` — client not in email HTML.
+  Apply URL: `https://www.executiveplacements.com/cvs.asp?jobID={job_id}`.
+  `external_id = f"ep_{job_id}"` — matches the discovery adapter's prefix so
+  `is_duplicate()` hash check catches cross-source duplicates regardless of which
+  source ran first.
+  Relative dates ("Today", "N days ago", "N months ago") resolved against `received_at` header.
+  Salary parsing handles: empty/"Market related" → null; "up to R X million"; "R MIN – R MAX"; "R X".
+
 **Adding a new board alert adapter:**
 1. Create `envoy/email/adapters/<board>.py`, subclass `BaseJobAlertAdapter`, apply `@register_alert`
 2. Implement `detect()` (sender domain primary, subject/body secondary)
-3. Implement `parse()` → `Job` with `source="<board>_alert"`, `external_id="<board>_{id}"`
-4. Import in `envoy/email/adapters/__init__.py`
+3. For single-job alerts: implement `parse()` → `Job` with `source="<board>_alert"`, `external_id="<board>_{id}"`
+4. For multi-job digests: override `parse_all()` → `list[Job]`; `parse()` can delegate to it
+5. Import in `envoy/email/adapters/__init__.py`
+
+**`external_id` must match the discovery adapter's prefix** — both the alert adapter and
+the discovery adapter for the same board must produce identical `external_id` values
+(e.g. `careerjunction_{id}`, `ep_{id}`). `upsert_job` keys on `(source, external_id)`,
+so a mismatched prefix creates two DB rows for the same job even though the dedup hash
+already exists. The hash check only fires *before* the first insert — it won't deduplicate
+a second insert that arrives under a different `external_id`.
 
 ### Phase 11 — Inbound Outreach Handling
 
@@ -1019,7 +1079,7 @@ avoid triggering bot detection. Both limits configurable in settings.
 
 #### 10g — Cross-Source Duplicate Role Detection
 The same role is often posted simultaneously on the company's own site,
-Greenhouse/Lever board, Indeed, and LinkedIn. Existing dedup operates within a
+Greenhouse/Lever board and LinkedIn. Existing dedup operates within a
 single source. Cross-source dedup matches on (company_id + normalised_title +
 posted_at within a 7-day window). Only the canonical listing (prefer direct
 company board over aggregator) is submitted to. Prevents a recruiter receiving
@@ -1098,11 +1158,16 @@ credentials (Level 1 bot difficulty, confirmed 2026-04-06).
 
 **Key dependencies:** `httpx`, `beautifulsoup4` (both already dependencies).
 
-**ATS classification:** `"pnet.co.za" in host → "pnet"`. Native PNet apply
-("I'm interested") requires a logged-in PNet account with a saved CV — not
-automatable without credentials. `apply_url` is the job detail page URL;
-`ats_type="pnet"` marks listings as currently unapplicable via automation.
-A dedicated PNet ATS adapter is deferred until there is demand for it.
+**ATS classification:** `"pnet.co.za" in host → "pnet"`.
+
+**ATS adapter** (`envoy/ats/pnet.py`): `PNetATSAdapter` handles Easy Apply
+("ApplyExpress") jobs — `detect()` matches URLs containing `dynamic-apply`.
+Bot level 2 — requires persistent Chrome profile with a logged-in PNet session
+and completed profile (name + phone). No credentials in `CredentialsStore`;
+session maintained by Chrome profile. `get_form()` returns empty `FormSpec`
+(no screener questions); `submit()` uploads the tailored CV and clicks
+"Send application". Non-Easy-Apply listings keep their job detail page URL
+and are not automatable.
 
 **Caveat:** Many PNet listings link out to external ATS (Greenhouse, Lever,
 SmartRecruiters, Workday). The ATS classifier will correctly reclassify
@@ -1112,8 +1177,8 @@ those `apply_url` values when PNet is enabled and real apply URLs are resolved.
 Job listings don't reliably label themselves as contract vs. permanent.
 Classification happens in two passes:
 
-1. **Adapter level** — use source-native filters where available (JobSpy
-   `job_type=contract`, RemoteOK contract tag). Not all sources expose this.
+1. **Adapter level** — use source-native filters where available (e.g.
+   contract tag in source data). Not all sources expose this.
 2. **Handler level** — LLM extracts `role_type` from listing title + description
    for listings where the adapter doesn't provide it. Signals: "contract",
    "freelance", "consultant", "day rate", "B2B", "outside IR35", "X month
@@ -1292,7 +1357,7 @@ save time using `phonenumbers.parse()` — reject invalid values early rather
 than failing silently at form-fill time.
 
 ### Manual Approve Mode (Phase 4g)
-A global setting (`application_mode`: `auto` | `manual`, default `auto`) that
+A global setting (`application_mode`: `auto` | `manual`, default `manual`) that
 controls whether `ApplicationRunner` submits automatically or holds for user
 approval.
 
@@ -1671,7 +1736,6 @@ limits:
 discovery:
   sources:
     mock_board: true     # safe local testing — disable when using real boards
-    jobspy: false        # disabled during development — real job boards
     remoteok: false      # stub — Phase 2.3e
     remotive: false      # stub — Phase 2.3e
     hn_who_is_hiring: false  # stub — Phase 2.3e
@@ -1680,11 +1744,6 @@ discovery:
   mock_board:
     base_url: "http://localhost:8889"
     board_token: "mock"
-  jobspy:
-    search_terms: ["software engineer"]
-    location: "South Africa"
-    results_wanted: 50
-    hours_old: 72
   ip_rotation:
     enabled: false
     command: ""
@@ -1706,8 +1765,7 @@ enrichment:
 
 ## General Playbook — New ATS Adapter from Scratch
 
-Use this playbook for any new job board. It is board-agnostic. The Indeed-specific
-section below this one is a worked example; refer back to it for concrete patterns.
+Use this playbook for any new job board. It is board-agnostic.
 
 ---
 
@@ -1726,7 +1784,7 @@ your entire implementation strategy.
 | URL contains `smartrecruiters.com` | SmartRecruiters |
 | URL contains `icims.com` | iCIMS |
 | URL contains `taleo.net` | Taleo |
-| `smartapply.indeed.com` in Network tab | Indeed SmartApply |
+| Custom job application form embedded via iframe | Proprietary apply flow |
 | Custom domain, custom form | Proprietary ATS |
 
 **Why it matters:** if the board is a thin wrapper over Greenhouse or Lever, you
@@ -1818,9 +1876,9 @@ Full browser automation against the user's persistent Chrome session.
 - `get_form()` and `submit()` both use `page.goto()` + Playwright interactions
 - CAPTCHA handled by `CaptchaSolver` (Turnstile → 2captcha, reCAPTCHA → vision model)
 
-This is the default for most boards. See `envoy/ats/indeed.py` for the full pattern.
+This is the default for most boards. See existing adapters for the full pattern.
 
-#### Approach C — Semi-automated (level 4 boards, e.g. Indeed viewjob)
+#### Approach C — Semi-automated (level 4 boards)
 User manually navigates to the job page and clicks Apply. Script detects the
 resulting form page and takes over from there.
 - Discovery: RSS feed or hardcoded URLs (never navigate search pages via script)
@@ -1828,9 +1886,7 @@ resulting form page and takes over from there.
   then proceed with full Playwright automation
 - Print a prompt telling the user which URL to open and wait for them to do it
 
-Use this only when programmatic navigation is genuinely blocked. It is less
-convenient but produces correct results — the SmartApply portion of Indeed is
-fully automated using this approach.
+Use this only when programmatic navigation is genuinely blocked.
 
 ---
 
@@ -2050,8 +2106,7 @@ and let `ApplicationRunner` handle the state transition to `ats_blocked`.
 
 ## Adding a New Job Board Adapter
 
-This section documents the end-to-end process used to build the Indeed adapter.
-Follow the same sequence for every new board (PNet, Executive Placements, etc.).
+Follow this sequence for every new board.
 
 ### Phase 1 — Research (browser automation)
 
@@ -2061,7 +2116,7 @@ and API call before designing anything.
 
 **What to document during exploration:**
 - Apply URL structure (direct link vs. redirect to a hosted ATS)
-- Does it use an embedded iframe ATS (e.g. smartapply.indeed.com)?
+- Does it use an embedded iframe ATS?
 - Step-by-step URL path for each form screen
 - DOM structure of question pages (label selectors, input types, name attributes)
 - Any CAPTCHA, 2FA, or bot-detection present
@@ -2072,38 +2127,18 @@ and API call before designing anything.
 **Output:** A written summary of every step, URL, and selector — saved in this
 CLAUDE.md section as notes before any code is written.
 
-**Indeed findings (reference):**
-- Direct job URL → redirects to `smartapply.indeed.com/beta/indeedapply/form/<job_id>`
-- Steps in order: `profile-location` → `contact-info-module` → `resume-selection-module`
-  → `questions-module/questions/{n}` → `questions-module/intervention` (optional, disqualifiers)
-  → `questions-module/supporting-info` (reason for applying) → `resume-module/relevant-experience`
-  → `review-module` → `post-apply`
-- GraphQL API at `apis.indeed.com/graphql` exists but shares auth with browser session —
-  pure Playwright is simpler and avoids auth-sharing complexity
-- reCAPTCHA v2 appears on `review-module`; image challenge solvable via local LLM vision
-- 2FA OTP: code emailed from `login@indeed.com`, subject line contains 6-digit code
-- Session persists indefinitely via `--user-data-dir` Chrome profile
-- **`za.indeed.com` viewjob and search pages block all programmatic navigation** —
-  see "Indeed Adapter — Hard-Won Lessons" section for full details and workarounds
-- **SmartApply (`smartapply.indeed.com`) is fully automatable** — only the viewjob
-  page navigation requires human interaction
-
 ### Phase 2 — Architecture decisions
 
 For each board, answer:
 
-| Question | Indeed answer | Your board |
-|---|---|---|
-| Auth mechanism | Persistent Chrome profile (`--user-data-dir`) | |
-| Apply approach | Pure Playwright (not API) | |
-| CAPTCHA | gemma3:4b vision via Ollama | |
-| 2FA / OTP | Gmail monitor (`GmailClient.search_messages`) | |
-| Discovery | RSS feed (`za.indeed.com/rss`) | |
-| Session sharing | `BrowserManager` (shared singleton) | |
-
-**Key decision for Indeed:** Pure Playwright was chosen over hybrid API+Playwright
-because the GraphQL API shares the browser's auth cookies — maintaining two parallel
-auth sessions (httpx + Playwright) adds complexity with no benefit.
+| Question | Your board |
+|---|---|
+| Auth mechanism | |
+| Apply approach (httpx / Playwright / hybrid) | |
+| CAPTCHA type (if any) | |
+| 2FA / OTP (if any) | |
+| Discovery method (API / scrape / RSS) | |
+| Session sharing needed? | |
 
 ### Phase 3 — Files to create/modify
 
@@ -2143,12 +2178,12 @@ google-chrome --remote-debugging-port=9222 \
 # 2. Log into the board manually in that Chrome window
 
 # 3. Run the e2e test script against a real job URL
-python3 tools/test_indeed_e2e.py "https://za.indeed.com/job?jk=<id>"
+python3 tools/test_<board>_e2e.py "<job_url>"
 ```
 
-The test script (`tools/test_indeed_e2e.py`) covers:
+The test script should cover:
 - CDP connection via `BrowserManager`
-- reCAPTCHA detection and solving via `CaptchaSolver` + gemma3:4b
+- CAPTCHA detection and solving via `CaptchaSolver` (if applicable)
 - `get_form()` — scraping all question pages and printing the `FormSpec`
 
 **Verify before shipping:**
@@ -2176,172 +2211,6 @@ Check the dashboard Applications view to confirm the application was submitted
 and `submitted_form_json` is populated.
 
 ---
-
-## Indeed Adapter — Hard-Won Lessons
-
-Everything below was learned through live end-to-end testing. Do not skip this
-section when modifying the Indeed adapter or debugging apply failures.
-
-### Bot detection — the two-domain split
-
-`za.indeed.com` and `smartapply.indeed.com` have completely different bot postures:
-
-| Domain | Bot posture | What you can do |
-|---|---|---|
-| `za.indeed.com/viewjob` | **Aggressive** — returns "Blocked - Indeed.com" at HTTP level for any programmatic navigation | Human must navigate manually |
-| `za.indeed.com/jobs` (search) | **Aggressive** — same block, triggered faster | Avoid entirely in automation |
-| `smartapply.indeed.com` | **Light** — Playwright form scraping and filling works fine | Full automation works |
-
-**The critical insight:** the viewjob page and search pages return "Blocked - Indeed.com"
-as an HTTP-level response (server-side decision). This is NOT Cloudflare — it happens
-before any JavaScript runs. `playwright-stealth`, CF clearance cookies, and all JS
-fingerprint patching are irrelevant. The block is based on IP reputation + request
-patterns detected at the CDN/edge layer.
-
-**SmartApply is fully automatable.** Once the user has clicked "Apply now" manually
-and SmartApply is open in a tab, the script can scrape questions, fill all fields,
-and submit without any human involvement.
-
-### IP-level blocking — how to trigger it and how to recover
-
-**What triggers it:**
-1. Navigating to `za.indeed.com/jobs?q=...` (search) via `page.goto()` — triggers immediately
-2. Navigating to `za.indeed.com/viewjob?jk=...` via `page.goto()` — triggers immediately
-3. Multiple automation attempts in quick succession escalate from session-level to IP-level
-
-**How it manifests:**
-```
-page.title() → "Blocked - Indeed.com"
-page.url    → https://za.indeed.com/viewjob?jk=...
-```
-Only the nav shell renders (one `<button aria-label="Primary navigation">` button).
-No job content, no Apply button.
-
-**Recovery:**
-- Session-level blocks: clear all site data for `indeed.com` in Chrome
-  (`chrome://settings/content/all` → search "indeed" → Clear all)
-- IP-level blocks: use a different IP (mobile hotspot, residential proxy) or wait
-  1–24h. Mullvad/datacenter VPN IPs get blocked faster and harder.
-- **Never run discovery (search page navigation) through the same Chrome session
-  that will be used for SmartApply.** Search navigation triggers the block and
-  poisons the session for subsequent viewjob navigation.
-
-**Fresh Chrome profile does NOT help if the IP is blocked.** The block is at the
-network edge, not per-session or per-cookie.
-
-### The correct apply flow — semi-automated
-
-The recommended approach given Indeed's restrictions:
-
-1. **Discovery** — use RSS feed (`za.indeed.com/rss`) or hardcoded job URLs.
-   Never navigate search pages (`/jobs?q=...`) through the Playwright browser.
-
-2. **User opens the viewjob URL manually** in Chrome (types in address bar or
-   clicks a link from the RSS reader). This is not automatable.
-
-3. **User clicks "Apply now"** — SmartApply opens in a **new popup tab**.
-
-4. **Script detects the SmartApply tab** — poll `context.pages` for a page on
-   `smartapply.indeed.com` that is not on `applybyapplyablejobid` (loading state).
-
-5. **Script fills and submits** — full automation from here.
-
-For the polling in step 4, use `context.pages` directly — do not rely on
-`context.expect_page()` if the popup opened before the listener was registered:
-```python
-for _ in range(60):
-    for p in page.context.pages:
-        if _SMARTAPPLY_HOST in p.url and "applybyapplyablejobid" not in p.url:
-            smartapply_page = p
-            break
-    else:
-        await asyncio.sleep(1)
-        continue
-    break
-```
-
-### SmartApply SPA routing — navigation pitfalls
-
-SmartApply is a React SPA. Standard Playwright navigation helpers do not work:
-
-| Pattern | Problem | Fix |
-|---|---|---|
-| `page.wait_for_load_state("domcontentloaded")` after clicking Next | Resolves immediately — React routing doesn't trigger a real load | Poll `page.url` until it changes |
-| `page.wait_for_navigation()` | Same — no real navigation fires | Poll URL |
-| CSS selector `#text-question-input-:ro:` | React generates IDs with colons which break CSS | Always use `input[name="q_..."]` |
-| `page.click("button:has-text('Continue')")` | Button found but click doesn't advance | Use JS fallback: `await button.evaluate("b => b.click()")` |
-
-**`_click_next` must poll for URL change:**
-```python
-url_before = page.url
-# ... click the button ...
-for _ in range(20):  # up to 10s
-    await asyncio.sleep(0.5)
-    if page.url != url_before:
-        return True
-return True  # caller checks URL in next iteration
-```
-
-### SmartApply form filling — field selector rules
-
-1. **Always use `input[name^="q_"]`** to find question inputs. Never use IDs.
-2. **Radio buttons:** click the `<label>` element, not the `<input>`. The input
-   is hidden; clicking it does nothing. Find the label by text then click it.
-3. **Select dropdowns:** use `page.select_option(f"select[name='{name}']", value)`.
-4. **Wait for React render** before scraping: `page.wait_for_selector('input[name^="q_"]', timeout=8000)`.
-5. **OTP field detection:** use exact name matches only (`input[name="otp"]`,
-   `input[name="verificationCode"]`). Never use `input[name*="code"]` — it matches
-   `postal_code` and other false positives.
-
-### Apply button popup handling
-
-Indeed's Apply button opens SmartApply in a **new tab**, not in-place. Two strategies:
-
-**Strategy A — `context.expect_page()`** (preferred when timing is known):
-```python
-async with context.expect_page(timeout=8000) as popup_info:
-    await page.click("button[aria-label='Apply now']")
-popup_page = await popup_info.value
-# Navigate main page to popup URL, close popup
-popup_url = popup_page.url
-await popup_page.close()
-await page.goto(popup_url, ...)
-```
-
-**Strategy B — poll existing tabs** (fallback when popup may already be open):
-```python
-for _ in range(30):
-    for p in context.pages:
-        if _SMARTAPPLY_HOST in p.url:
-            return p
-    await asyncio.sleep(1)
-```
-
-If `context.expect_page()` times out with no popup, it means:
-- The button wasn't found / wasn't clickable (check for "Applied" state)
-- The page is in a blocked state (check title for "Blocked - Indeed.com")
-- SmartApply opened but was captured by the browser's popup blocker
-
-### Cloudflare handling
-
-Indeed's viewjob pages use Cloudflare. CF fires `domcontentloaded` early while its
-JS challenge runs in the background. After `page.goto()` returns, check the title:
-
-```python
-cf_titles = {"just a moment", "checking your browser", "attention required"}
-for _ in range(20):
-    title = (await page.title()).lower()
-    if not any(t in title for t in cf_titles):
-        break
-    await asyncio.sleep(1)
-```
-
-**CF clearance is IP-bound.** A `cf_clearance` cookie issued on a Mullvad datacenter
-IP will not work on a home IP and vice versa. After changing IPs, the user must
-navigate to `za.indeed.com` in Chrome and pass any CF challenge before the script runs.
-
-**Datacenter IPs (Mullvad, Hetzner, etc.):** CF clearance lasts ~5–30 minutes.
-**Residential IPs:** CF clearance lasts hours to days.
 
 ### Database gotchas
 
@@ -2385,40 +2254,7 @@ await stealth_async(page)
 ```
 
 **Limitation:** stealth only fixes JavaScript-level detection. It does NOT fix
-HTTP-level blocks ("Blocked - Indeed.com"). If the IP or session is hard-blocked,
-stealth is irrelevant.
-
-### What works vs. what doesn't
-
-| Action | Works? | Notes |
-|---|---|---|
-| `page.goto("za.indeed.com/viewjob?...")` | ❌ | "Blocked - Indeed.com" |
-| `page.goto("za.indeed.com/jobs?...")` | ❌ | Blocked, also poisons session |
-| `window.location.assign(url)` via evaluate | ❌ | Same block |
-| Human types URL in Chrome address bar | ✅ | Must be done manually |
-| SmartApply form scraping | ✅ | 10 questions reliably extracted |
-| SmartApply field filling | ✅ | Use `input[name="q_..."]` selectors |
-| SmartApply Next/Submit clicking | ✅ | Poll for URL change after click |
-| OTP interception via Gmail | ✅ | Exact name selectors only |
-| playwright-stealth | ✅ partial | Fixes JS fingerprinting, not HTTP blocks |
-
----
-
-## Working Pattern — Implementation Prompts
-
-Non-trivial implementation tasks (new phases, significant features) are handed off
-via detailed prompt files written to `~/Downloads/`. This window handles design and
-conceptualisation; separate windows pick up the prompt files and execute them.
-
-Prompt files follow the naming convention `<phase_id>_<description>_prompt.md`:
-
-| File | Phase |
-|------|-------|
-| `~/Downloads/phase6_orchestrator_prompt.md` | Phase 6 — Orchestrator |
-| `~/Downloads/phase5a_email_monitor_prompt.md` | Phase 5a — Gmail Infrastructure |
-
-When a user says "let's do X next", discuss the design here then write the prompt
-to `~/Downloads/`. Do not start editing project files directly.
+HTTP-level blocks. If the IP or session is hard-blocked, stealth is irrelevant.
 
 ---
 
@@ -2432,25 +2268,6 @@ Requires `gmail_client_id`, `gmail_client_secret`, `gmail_refresh_token` in
 - `search_messages(query, max_results)` — Gmail search syntax, returns full message dicts
 - `list_message_ids_since(history_id)` — history-based polling (used by monitor)
 - `get_message(message_id)` — fetch single message by ID
-
-**To search for Indeed OTP emails once credentials are set:**
-```python
-from envoy.credentials.store import CredentialsStore
-from envoy.email.gmail_client import GmailClient
-
-store = CredentialsStore()
-client = GmailClient(store.get('gmail_client_id'), store.get('gmail_client_secret'), store.get('gmail_refresh_token'))
-messages = client.search_messages('from:indeed.com', max_results=5)
-```
-
-**OTP interception for Indeed 2FA (Indeed adapter):**
-The Indeed account email should be set to the Gmail job inbox. Indeed sends OTP
-emails from `login@indeed.com` with the subject:
-`"Confirm your new email address on Indeed with code: XXXXXX."`
-The 6-digit code is in the subject line — no body parsing needed.
-
-Poll loop: `search_messages('from:login@indeed.com subject:code newer_than:2m', max_results=1)`
-every 5s with 60s timeout. Extract code: `re.search(r'\b(\d{6})\b', subject).group(1)`
 
 ---
 
@@ -2467,14 +2284,26 @@ python -m envoy.discovery.run
 ```
 
 ### Run the dashboard
-```bash
-# Backend (terminal 1)
-uvicorn dashboard.api.main:app --reload --port 8000
+The API backend runs as a persistent systemd user service — it starts automatically
+on login and restarts on failure.
 
-# Frontend (terminal 2)
+```bash
+# Check status / restart
+systemctl --user status envoy-dashboard
+systemctl --user restart envoy-dashboard
+
+# Logs
+journalctl --user -u envoy-dashboard -f
+
+# Frontend dev server (terminal)
 cd dashboard/frontend && npm run dev
 # Opens at http://localhost:5173
 ```
+
+The service file is at `~/.config/systemd/user/envoy-dashboard.service`.
+It runs `uvicorn dashboard.api.main:app --port 8000` from the project root.
+Use `--reload` only for development: `systemctl --user edit envoy-dashboard`
+and override `ExecStart`.
 
 ### Run enrichment on a single company
 ```python
@@ -2510,13 +2339,4 @@ request will fail. To harden:
 1. Poll for connectivity after the command (e.g. `mullvad status` or ping a
    known host) with a timeout instead of sleeping blindly
 2. Run a live end-to-end test: enable rotation with a real Mullvad command,
-   run two JobSpy search terms, confirm the outgoing IP changed between them
-
-### Add Glassdoor support to JobSpy for South Africa (future subtask)
-JobSpy's `model.py` has a hard-coded country enum — `SOUTHAFRICA` is missing
-from the Glassdoor domain mapping, so it raises before making any network
-request. Glassdoor does operate in SA (`glassdoor.co.za`). To fix:
-1. Fork python-jobspy or patch `jobspy/model.py` — add `SOUTHAFRICA` to the
-   `glassdoor_domain_value` property mapping it to `"www.glassdoor.co.za"`
-2. Re-add `"glassdoor"` to `site_name` in `envoy/discovery/adapters/jobspy.py`
-3. Open a PR upstream to python-jobspy
+   run two search terms, confirm the outgoing IP changed between them

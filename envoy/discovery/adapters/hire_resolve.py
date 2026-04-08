@@ -27,7 +27,7 @@ Enable via config:
       sources:
         hire_resolve: true
       hire_resolve:
-        search_terms: []      # defaults to candidate.roles
+        search_terms: derived from candidate.roles
         max_jobs: 100         # max jobs per search term
 """
 
@@ -87,12 +87,10 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         hr_cfg = self._config.discovery.hire_resolve
-        candidate_cfg = self._config.candidate
-
-        search_terms = hr_cfg.search_terms or list(candidate_cfg.roles)
+        search_terms = list(self._config.candidate.roles)
         if not search_terms:
             logger.warning(
-                "HireResolve: no search terms configured and no candidate.roles — skipping",
+                "HireResolve: no candidate.roles configured — skipping",
                 extra={"phase": "discovery", "action": "fetch_skip"},
             )
             return []
@@ -213,7 +211,7 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
             location = (meta.get("_job_location") or "").strip() or _extract_location(description)
 
             # Salary: single value like "R300 000" or "R1 500 000"
-            salary_min, salary_max, currency = _parse_salary(meta.get("_job_salary") or "")
+            salary_min, salary_max, currency, salary_period = _parse_salary(meta.get("_job_salary") or "")
 
             return Job(
                 external_id=f"hire_resolve_{item['id']}",
@@ -226,6 +224,7 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
                 salary_min=salary_min,
                 salary_max=salary_max,
                 currency=currency or "ZAR",
+                salary_period=salary_period,
                 description=description,
                 apply_url=apply_url,
                 url=item.get("link", apply_url),
@@ -267,22 +266,27 @@ def _extract_location(description: str) -> str | None:
     return None
 
 
-def _parse_salary(text: str) -> tuple[int | None, int | None, str | None]:
+def _parse_salary(text: str) -> tuple[int | None, int | None, str | None, str | None]:
     """Parse Hire Resolve salary strings like "R300 000" or "R1 500 000".
 
-    Returns (salary_min, salary_max, currency).  For single values, min == max.
+    Returns (salary_min, salary_max, currency, period).  For single values,
+    min == max.  Period markers (pm, per month, etc.) are detected from the
+    text so the scorer can annualise correctly.
     """
     if not text:
-        return None, None, None
+        return None, None, None, None
+    text_lower = text.lower()
+    is_monthly = any(m in text_lower for m in (" pm", "per month", "monthly", "/month"))
+    period = "monthly" if is_monthly else "annual"
     m = re.match(r"R\s*([\d\s]+)", text.strip(), re.IGNORECASE)
     if m:
         num_str = re.sub(r"\s+", "", m.group(1))
         try:
             val = int(num_str)
-            return val, val, "ZAR"
+            return val, val, "ZAR", period
         except ValueError:
             pass
-    return None, None, None
+    return None, None, None, None
 
 
 def _parse_wp_date(value: str | None) -> datetime | None:

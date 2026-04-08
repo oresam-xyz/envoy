@@ -34,7 +34,7 @@ def make_config(
 def make_job(**kwargs) -> Job:
     defaults = dict(
         external_id="ext-1",
-        source="jobspy_indeed",
+        source="remotive",
         title="Software Engineer",
         company_name="Acme Corp",
         description="A great job",

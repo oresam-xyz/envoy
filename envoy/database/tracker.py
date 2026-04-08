@@ -288,6 +288,11 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    def clear_location_compat_cache(self) -> None:
+        """Delete all cached LLM location compatibility results."""
+        self._conn.execute("DELETE FROM location_compat_cache")
+        self._conn.commit()
+
     # ------------------------------------------------------------------
     # LLM score cache
     # ------------------------------------------------------------------
@@ -309,6 +314,11 @@ class DatabaseTracker:
             "(job_id, candidate_hash, adjustment, reasoning, cached_at) VALUES (?, ?, ?, ?, ?)",
             [(job_id, h, adj, reason, now) for job_id, h, adj, reason in entries],
         )
+        self._conn.commit()
+
+    def clear_llm_score_cache(self) -> None:
+        """Delete all cached LLM fit score results."""
+        self._conn.execute("DELETE FROM llm_score_cache")
         self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -831,7 +841,12 @@ class DatabaseTracker:
         self._conn.commit()
 
     def seed_settings_from_config(self, config: "AppConfig") -> None:
-        """Seed ALL config settings to DB using INSERT OR IGNORE.
+        """Seed dashboard-tunable settings to DB using INSERT OR IGNORE.
+
+        Only seeds the keys that the dashboard Settings UI can read and write:
+        scoring weights, limits, and source toggles. Everything else (board
+        operational params, LLM, browser, enrichment, etc.) lives in config.yaml
+        and is never stored in the DB.
 
         Existing user-changed values are never overwritten.
         """
@@ -842,7 +857,7 @@ class DatabaseTracker:
             seeds.append((key, json.dumps(value)))
 
         # Scoring
-        _add("scoring.company_job_blend", config.scoring.company_job_blend)
+        _add("scoring.company_job_blend",    config.scoring.company_job_blend)
         _add("scoring.weights.stability",    config.scoring.weights.stability)
         _add("scoring.weights.culture",      config.scoring.weights.culture)
         _add("scoring.weights.compensation", config.scoring.weights.compensation)
@@ -850,51 +865,29 @@ class DatabaseTracker:
         _add("scoring.weights.salary",       config.scoring.weights.salary)
         _add("scoring.weights.recency",      config.scoring.weights.recency)
         _add("scoring.weights.remote",       config.scoring.weights.remote)
-        _add("scoring.weights.role_fit",     config.scoring.weights.role_fit)
+        _add("scoring.weights.role_fit",             config.scoring.weights.role_fit)
+        _add("scoring.weights.rate_vs_market",       config.scoring.weights.rate_vs_market)
+        _add("scoring.weights.contract_length_score", config.scoring.weights.contract_length_score)
+        _add("scoring.weights.extension_likelihood",  config.scoring.weights.extension_likelihood)
+        _add("scoring.weights.ir35_penalty",          config.scoring.weights.ir35_penalty)
+        _add("scoring.weights.client_type",           config.scoring.weights.client_type)
 
         # Limits
         _add("limits.max_applications_per_day", config.limits.max_applications_per_day)
         _add("limits.min_match_score",          config.limits.min_match_score)
 
-        # Polling
-        _add("polling.discovery_interval_seconds",  config.polling.discovery_interval_seconds)
-        _add("polling.email_poll_interval_seconds",  config.polling.email_poll_interval_seconds)
-
-        # Email
-        _add("email.dedicated_inbox", config.email.dedicated_inbox)
-        _add("email.forward_to",      config.email.forward_to)
-
-        # Discovery
-        _add("discovery.company_cache_ttl_days", config.discovery.company_cache_ttl_days)
-        _add("discovery.remotive_cache_hours",   config.discovery.remotive_cache_hours)
-        _add("discovery.max_workers",            config.discovery.max_workers)
-        _add("discovery.sources.remotive",        config.discovery.sources.remotive)
-        _add("discovery.sources.hn_who_is_hiring", config.discovery.sources.hn_who_is_hiring)
-        _add("discovery.sources.greenhouse",       config.discovery.sources.greenhouse)
-        _add("discovery.sources.lever",            config.discovery.sources.lever)
-        _add("discovery.sources.jobspy",           config.discovery.sources.jobspy)
-        _add("discovery.sources.mock_board",       config.discovery.sources.mock_board)
-        _add("discovery.jobspy.search_terms",   config.discovery.jobspy.search_terms)
-        _add("discovery.jobspy.location",       config.discovery.jobspy.location)
-        _add("discovery.jobspy.results_wanted", config.discovery.jobspy.results_wanted)
-        _add("discovery.jobspy.hours_old",      config.discovery.jobspy.hours_old)
-        _add("discovery.ip_rotation.enabled",      config.discovery.ip_rotation.enabled)
-        _add("discovery.ip_rotation.command",      config.discovery.ip_rotation.command)
-        _add("discovery.ip_rotation.wait_seconds", config.discovery.ip_rotation.wait_seconds)
-        _add("discovery.mock_board.base_url",    config.discovery.mock_board.base_url)
-        _add("discovery.mock_board.board_token", config.discovery.mock_board.board_token)
-
-        # Enrichment
-        _add("enrichment.providers.layoffs_fyi", config.enrichment.providers.layoffs_fyi)
-        _add("enrichment.providers.levels_fyi",  config.enrichment.providers.levels_fyi)
-        _add("enrichment.providers.glassdoor",   config.enrichment.providers.glassdoor)
-        _add("enrichment.glassdoor.use_playwright",  config.enrichment.glassdoor.use_playwright)
-        _add("enrichment.glassdoor.timeout_seconds", config.enrichment.glassdoor.timeout_seconds)
-        _add("enrichment.glassdoor.max_retries",     config.enrichment.glassdoor.max_retries)
-
-        # LLM
-        _add("llm.base_url", config.llm.base_url)
-        _add("llm.model",    config.llm.model)
+        # Source toggles
+        _add("discovery.sources.remotive",            config.discovery.sources.remotive)
+        _add("discovery.sources.hn_who_is_hiring",    config.discovery.sources.hn_who_is_hiring)
+        _add("discovery.sources.greenhouse",          config.discovery.sources.greenhouse)
+        _add("discovery.sources.lever",               config.discovery.sources.lever)
+        _add("discovery.sources.mock_board",          config.discovery.sources.mock_board)
+        _add("discovery.sources.smartrecruiters",     config.discovery.sources.smartrecruiters)
+        _add("discovery.sources.careerjunction",      config.discovery.sources.careerjunction)
+        _add("discovery.sources.pnet",                config.discovery.sources.pnet)
+        _add("discovery.sources.executive_placements", config.discovery.sources.executive_placements)
+        _add("discovery.sources.emerge",              config.discovery.sources.emerge)
+        _add("discovery.sources.hire_resolve",        config.discovery.sources.hire_resolve)
 
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",

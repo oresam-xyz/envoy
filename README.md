@@ -18,13 +18,10 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │                                                                   │
 │  Primary adapters          Secondary adapters                     │
 │  ┌──────────────────┐      ┌──────────────────────────────────┐  │
-│  │ jobspy (Indeed)  │      │ greenhouse (board tokens from DB) │  │
-│  │ remoteok         │─┐    │ lever      (board tokens from DB) │  │
-│  │ remotive         │ │    │ smartrecruiters  (co. ids from DB)│  │
-│  │ indeed (CDP)     │ │    └──────────────────────────────────┘  │
-│  │ pnet (SA)        │ │              │                            │
-│  │ careerjunction   │ │              │                            │
-│  │ exec_placements  │ │              │                            │
+│  │ remotive         │      │ greenhouse (board tokens from DB) │  │
+│  │ pnet (SA)        │─┐    │ lever      (board tokens from DB) │  │
+│  │ careerjunction   │ │    │ smartrecruiters  (co. ids from DB)│  │
+│  │ exec_placements  │ │    └──────────────────────────────────┘  │
 │  │ hire_resolve     │ │              │                            │
 │  │ emerge (SA)      │ │              │                            │
 │  │ mock_board (dev) │ │              │                            │
@@ -90,7 +87,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │    submitted                                                      │
 │      │  stored: submitted_form_json + tailored_cv_json           │
 │                                                                   │
-│  ATS adapters: mock_board · greenhouse · lever · indeed (CDP)    │
+│  ATS adapters: mock_board · greenhouse · lever · pnet            │
 │               careerjunction · exec_placements · hire_resolve    │
 │               emerge · smartrecruiters · email (mailto:)         │
 │  Browser: Chrome persistent profile (port 9222)                  │

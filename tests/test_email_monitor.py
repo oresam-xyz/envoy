@@ -241,6 +241,8 @@ def _make_fake_alert_adapter(*, detect_result=True, parse_result=None):
     adapter.name = "fake_alert"
     adapter.detect.return_value = detect_result
     adapter.parse.return_value = parse_result
+    # parse_all() is what the monitor calls — return a list or empty list
+    adapter.parse_all.return_value = [parse_result] if parse_result is not None else []
     return adapter
 
 

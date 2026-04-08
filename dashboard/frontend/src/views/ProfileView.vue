@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import Toast from '../components/Toast.vue'
 import { useToast } from '../composables/useToast'
 import type { CandidateProfile, PortfolioItem } from '../types'
 
-const API = 'http://localhost:8000'
+const API = ''
 
 // ------------------------------------------------------------------
 // Tab state
@@ -17,7 +17,7 @@ const activeTab = ref<'about' | 'portfolio' | 'resume'>('about')
 const { show: showToast } = useToast()
 
 // ------------------------------------------------------------------
-// About tab — profile form
+// Profile form — holds all fields; only a subset is exposed in each tab
 // ------------------------------------------------------------------
 const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> & {
   roles: string[]
@@ -60,51 +60,119 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
 })
 
 const profileErrors = ref<Record<string, string>>({})
-const eeoOpen = ref(false)
 const unemployed = ref(false)
 
-function removeTag(list: string[], index: number) {
-  list.splice(index, 1)
+
+// ------------------------------------------------------------------
+// Role description + LLM review
+// ------------------------------------------------------------------
+interface ReviewResult {
+  extracted: {
+    search_terms: string[]
+    employment_types: string[]
+    remote_preference: string | null
+    locations: string[]
+    salary_floor: number | null
+    day_rate_min: number | null
+    ir35_preference: string | null
+    seniority: string | null
+    skills: string[]
+  }
+  missing: { field: string; question: string; why_needed: string }[]
+  ambiguous: { field: string; inferred: string; question: string }[]
 }
 
-const workAuthInput = ref('')
-const rolesInput = ref('')
-const prefLocInput = ref('')
-const skillsInput = ref('')
-const languagesInput = ref('')
-const ethnicityInput = ref('')
+const roleDescription = ref('')
+const reviewState = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
+const reviewError = ref('')
+const reviewResult = ref<ReviewResult | null>(null)
+const hasMissing = computed(() => (reviewResult.value?.missing?.length ?? 0) > 0)
 
-function addWorkAuthTag() {
-  const val = workAuthInput.value.trim()
-  if (val && !profileForm.work_authorizations.includes(val)) profileForm.work_authorizations.push(val)
-  workAuthInput.value = ''
+// Search term generation
+const searchTermState = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
+const searchTermError = ref('')
+const newSearchTerm = ref('')
+const canGenerateSearchTerms = computed(() =>
+  reviewState.value === 'done' && !hasMissing.value && searchTermState.value !== 'loading'
+)
+
+const saveBlocked = computed(() => {
+  if (!roleDescription.value.trim()) return false        // no description — allow save
+  if (reviewState.value !== 'done') return true           // description present but not reviewed
+  if (hasMissing.value) return true                       // reviewed but missing fields
+  if (searchTermState.value !== 'done') return true       // search terms not yet generated
+  return false
+})
+
+async function reviewDescription() {
+  if (!roleDescription.value.trim()) return
+  reviewState.value = 'loading'
+  reviewError.value = ''
+  reviewResult.value = null
+  // Invalidate search terms — must regenerate after re-review
+  searchTermState.value = 'idle'
+  searchTermError.value = ''
+  try {
+    const res = await fetch(`${API}/api/profile/role-description/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: roleDescription.value }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error((err as any).detail ?? `HTTP ${res.status}`)
+    }
+    const data: ReviewResult = await res.json()
+    reviewResult.value = data
+    reviewState.value = 'done'
+    // Apply extracted fields to profileForm (roles populated by Generate Search Terms step)
+    const ext = data.extracted
+    if (ext.locations?.length) profileForm.locations = [...ext.locations]
+    if (ext.remote_preference) profileForm.remote_ok = ext.remote_preference !== 'on_site'
+    if (ext.skills?.length) {
+      const existing = new Set(profileForm.skills as string[])
+      for (const s of ext.skills) if (!existing.has(s)) (profileForm.skills as string[]).push(s)
+    }
+    if (ext.salary_floor) profileForm.salary_floor = ext.salary_floor
+    if (ext.day_rate_min) profileForm.preferred_day_rate = ext.day_rate_min
+    if (ext.ir35_preference) profileForm.ir35_preference = ext.ir35_preference
+    if (ext.employment_types?.length) profileForm.role_types = [...ext.employment_types]
+  } catch (e: any) {
+    reviewError.value = e.message ?? 'Review failed'
+    reviewState.value = 'error'
+  }
 }
-function addRolesTag() {
-  const val = rolesInput.value.trim()
-  if (val && !profileForm.roles.includes(val)) profileForm.roles.push(val)
-  rolesInput.value = ''
+
+async function generateSearchTerms() {
+  searchTermState.value = 'loading'
+  searchTermError.value = ''
+  try {
+    const res = await fetch(`${API}/api/profile/search-terms/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ description: roleDescription.value }),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      throw new Error((err as any).detail ?? `HTTP ${res.status}`)
+    }
+    const data = await res.json()
+    profileForm.roles = data.search_terms ?? []
+    searchTermState.value = 'done'
+  } catch (e: any) {
+    searchTermError.value = e.message ?? 'Generation failed'
+    searchTermState.value = 'error'
+  }
 }
-function addPrefLocTag() {
-  const val = prefLocInput.value.trim()
-  if (val && !profileForm.locations.includes(val)) profileForm.locations.push(val)
-  prefLocInput.value = ''
+
+function addSearchTerm() {
+  const term = newSearchTerm.value.trim()
+  if (term && !(profileForm.roles as string[]).includes(term)) {
+    (profileForm.roles as string[]).push(term)
+  }
+  newSearchTerm.value = ''
 }
-function addSkillsTag() {
-  const val = skillsInput.value.trim()
-  if (val && !(profileForm.skills as string[]).includes(val)) (profileForm.skills as string[]).push(val)
-  skillsInput.value = ''
-}
-function addLanguagesTag() {
-  const val = languagesInput.value.trim()
-  if (val && !(profileForm.languages as string[]).includes(val)) (profileForm.languages as string[]).push(val)
-  languagesInput.value = ''
-}
-function addEthnicityTag() {
-  const val = ethnicityInput.value.trim()
-  const list = profileForm.ethnicity as string[]
-  if (val && !list.includes(val)) list.push(val)
-  ethnicityInput.value = ''
-}
+
 
 // ------------------------------------------------------------------
 // Onboarding modal — shown when profile is blank
@@ -187,7 +255,13 @@ async function loadProfile() {
     languages: data.languages ?? [],
     ethnicity: data.ethnicity ?? [],
   })
+  roleDescription.value = data.role_description ?? ''
   unemployed.value = data.currently_employed === false ? true : !data.current_company
+  // If roles already saved and description exists, skip re-generation on load
+  if ((data.roles?.length ?? 0) > 0 && data.role_description) {
+    searchTermState.value = 'done'
+    reviewState.value = 'done'
+  }
 }
 
 async function saveProfile() {
@@ -201,6 +275,7 @@ async function saveProfile() {
       body[k] = v
     }
   }
+  body['role_description'] = roleDescription.value || null
   // Required fields must be strings
   for (const req of ['first_name', 'last_name', 'email']) {
     if (!body[req]) body[req] = ''
@@ -497,17 +572,17 @@ onMounted(async () => {
 
     <div class="max-w-3xl w-full mx-auto px-6 py-8">
       <!-- Page header -->
-      <h1 class="text-xl font-semibold text-white mb-6">Profile</h1>
+      <h1 class="text-2xl font-cyber font-bold text-cyber-cyan text-glow-cyan tracking-widest uppercase mb-6">Profile</h1>
 
       <!-- Tabs -->
-      <div class="flex gap-1 mb-8 border-b border-gray-800">
+      <div class="flex gap-1 mb-8 border-b border-cyan-900/40">
         <button
-          v-for="tab in [{ id: 'about', label: 'About' }, { id: 'portfolio', label: 'Portfolio' }, { id: 'resume', label: 'Extracted Resume' }]"
+          v-for="tab in [{ id: 'about', label: 'About' }, { id: 'portfolio', label: 'Portfolio' }, { id: 'resume', label: 'Resume' }]"
           :key="tab.id"
           @click="activeTab = tab.id as 'about' | 'portfolio' | 'resume'"
-          class="px-4 py-2 text-sm font-medium transition-colors border-b-2 -mb-px"
+          class="px-4 py-2 text-sm font-cyber font-medium tracking-wide transition-colors border-b-2 -mb-px"
           :class="activeTab === tab.id
-            ? 'border-indigo-500 text-white'
+            ? 'border-cyber-cyan text-cyber-cyan'
             : 'border-transparent text-gray-400 hover:text-gray-200'"
         >
           {{ tab.label }}
@@ -519,230 +594,172 @@ onMounted(async () => {
       <!-- ============================================================ -->
       <div v-if="activeTab === 'about'" class="space-y-8">
 
-        <!-- Identity -->
+        <!-- Role description -->
         <section>
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Identity</h2>
-          <div class="grid grid-cols-3 gap-4 mb-4">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">First Name *</label>
-              <input v-model="profileForm.first_name" class="input w-full" placeholder="Jane" />
-              <p v-if="profileErrors.first_name" class="text-red-400 text-xs mt-1">{{ profileErrors.first_name }}</p>
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Last Name *</label>
-              <input v-model="profileForm.last_name" class="input w-full" placeholder="Doe" />
-              <p v-if="profileErrors.last_name" class="text-red-400 text-xs mt-1">{{ profileErrors.last_name }}</p>
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Preferred Name</label>
-              <input v-model="profileForm.preferred_name" class="input w-full" placeholder="J" />
-            </div>
+          <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">What are you looking for?</h2>
+          <p class="text-xs text-gray-500 mb-3">Describe your ideal next role — seniority, remote preference, employment type, locations, tech stack, what you want to avoid. The more detail, the better the scoring.</p>
+          <textarea
+            v-model="roleDescription"
+            rows="7"
+            class="input w-full resize-y font-mono text-sm mb-3"
+            placeholder="e.g. I'm a senior backend engineer with 8 years experience looking for remote-first or Cape Town-based roles. Open to permanent or outside-IR35 contract (6+ months). Prefer Python or Go, small team, real ownership — not enterprise ticket queues. Not interested in inside-IR35 or pure ops roles."
+          />
+          <div class="flex items-center gap-3 flex-wrap">
+            <button
+              @click="reviewDescription"
+              :disabled="reviewState === 'loading' || !roleDescription.trim()"
+              class="btn-primary text-sm"
+            >
+              {{ reviewState === 'loading' ? 'Reviewing…' : 'Review' }}
+            </button>
+            <button
+              @click="generateSearchTerms"
+              :disabled="!canGenerateSearchTerms"
+              class="btn-primary text-sm"
+              :style="!canGenerateSearchTerms ? 'opacity: 0.4; cursor: not-allowed;' : ''"
+            >
+              {{ searchTermState === 'loading' ? 'Generating…' : 'Generate Search Terms' }}
+            </button>
+            <span v-if="reviewState === 'error'" class="text-sm font-mono" style="color: #e040fb;">{{ reviewError }}</span>
+            <span v-if="searchTermState === 'error'" class="text-sm font-mono" style="color: #e040fb;">{{ searchTermError }}</span>
+            <span v-if="reviewState === 'done' && !hasMissing && searchTermState === 'done'" class="text-sm font-mono" style="color: #39ff14;">All good — ready to save</span>
+            <span v-else-if="reviewState === 'done' && !hasMissing && searchTermState !== 'done'" class="text-sm font-mono" style="color: #ffab00;">Generate search terms to continue</span>
           </div>
-          <div class="grid grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Email *</label>
-              <input v-model="profileForm.email" type="email" class="input w-full" placeholder="jane@example.com" />
-              <p v-if="profileErrors.email" class="text-red-400 text-xs mt-1">{{ profileErrors.email }}</p>
+
+          <!-- Derived fields panel -->
+          <div
+            v-if="reviewResult"
+            class="mt-4 rounded border p-4"
+            style="background: rgba(0,229,255,0.04); border-color: rgba(0,229,255,0.2);"
+          >
+            <h3 class="text-xs font-cyber uppercase tracking-widest mb-3" style="color: #00e5ff;">Extracted Preferences</h3>
+
+            <div class="grid grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono mb-3">
+              <div v-if="reviewResult.extracted.remote_preference">
+                <span class="text-gray-500">Remote</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.remote_preference }}</span>
+              </div>
+              <div v-if="reviewResult.extracted.locations?.length">
+                <span class="text-gray-500">Locations</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.locations.join(', ') }}</span>
+              </div>
+              <div v-if="reviewResult.extracted.seniority">
+                <span class="text-gray-500">Seniority</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.seniority }}</span>
+              </div>
+              <div v-if="reviewResult.extracted.employment_types?.length">
+                <span class="text-gray-500">Employment</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.employment_types.join(', ') }}</span>
+              </div>
+              <div v-if="reviewResult.extracted.ir35_preference">
+                <span class="text-gray-500">IR35</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.ir35_preference }}</span>
+              </div>
+              <div v-if="reviewResult.extracted.salary_floor">
+                <span class="text-gray-500">Salary floor</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.salary_floor.toLocaleString() }}</span>
+              </div>
+              <div v-if="reviewResult.extracted.day_rate_min">
+                <span class="text-gray-500">Day rate min</span>
+                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.day_rate_min.toLocaleString() }}</span>
+              </div>
             </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Phone</label>
-              <input v-model="profileForm.phone" class="input w-full" placeholder="+1 555 000 0000" />
+
+            <!-- Ambiguous -->
+            <div v-if="reviewResult.ambiguous?.length" class="mt-3 pt-3 border-t" style="border-color: rgba(0,229,255,0.1);">
+              <p class="text-xs font-cyber uppercase tracking-widest text-gray-500 mb-2">Worth clarifying</p>
+              <div v-for="item in reviewResult.ambiguous" :key="item.field" class="mb-2 text-xs text-gray-400">
+                {{ item.question }}
+                <span class="text-gray-600 ml-1">(inferred: {{ item.inferred }})</span>
+              </div>
+            </div>
+
+            <!-- Missing -->
+            <div
+              v-if="reviewResult.missing?.length"
+              class="mt-3 pt-3 border-t"
+              style="border-color: rgba(224,64,251,0.2);"
+            >
+              <p class="text-xs font-cyber uppercase tracking-widest mb-3" style="color: #e040fb;">Missing Information</p>
+              <p class="text-xs text-gray-500 mb-3">Edit your description above to address these, then click Review again.</p>
+              <div v-for="item in reviewResult.missing" :key="item.field" class="mb-2 flex gap-2 items-start">
+                <span class="shrink-0 mt-0.5" style="color: #e040fb;">▸</span>
+                <span class="text-xs text-gray-300">{{ item.question }}</span>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- Location & Work Auth -->
-        <section>
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Location &amp; Work Authorization</h2>
-          <div class="grid grid-cols-2 gap-4 mb-4">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">City</label>
-              <input v-model="profileForm.city" class="input w-full" placeholder="New York" />
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Country (ISO)</label>
-              <input v-model="profileForm.country" class="input w-full" placeholder="US" maxlength="2" />
-            </div>
-          </div>
-          <div class="mb-4">
-            <label class="block text-xs text-gray-400 mb-1">Work Authorizations</label>
-            <div class="flex flex-wrap gap-1 mb-2">
-              <span
-                v-for="(tag, i) in profileForm.work_authorizations"
-                :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-indigo-900 text-indigo-200 text-xs rounded"
-              >
-                {{ tag }}
-                <button @click="removeTag(profileForm.work_authorizations, i)" class="hover:text-white">&times;</button>
-              </span>
-            </div>
-            <input
-              v-model="workAuthInput"
-              class="input w-full"
-              placeholder="ZA, GB, EU… press Enter to add"
-              @keydown.enter.prevent="addWorkAuthTag"
-            />
-          </div>
-          <label class="flex items-center gap-2 text-sm cursor-pointer select-none">
-            <input type="checkbox" v-model="profileForm.requires_sponsorship" class="rounded border-gray-600 bg-gray-800 text-indigo-500" />
-            <span class="text-gray-300">Requires sponsorship</span>
-          </label>
-        </section>
-
-        <!-- Job Preferences -->
-        <section>
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Job Preferences</h2>
-
-          <div class="mb-4">
-            <label class="block text-xs text-gray-400 mb-1">Target Roles</label>
-            <div class="flex flex-wrap gap-1 mb-2">
-              <span
-                v-for="(tag, i) in profileForm.roles"
-                :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
-              >
-                {{ tag }}
-                <button @click="removeTag(profileForm.roles, i)" class="hover:text-white">&times;</button>
-              </span>
-            </div>
-            <input
-              v-model="rolesInput"
-              class="input w-full"
-              placeholder="Software Engineer… press Enter to add"
-              @keydown.enter.prevent="addRolesTag"
-            />
-          </div>
-
-          <label class="flex items-center gap-2 text-sm cursor-pointer select-none mb-4">
-            <input type="checkbox" v-model="profileForm.remote_ok" class="rounded border-gray-600 bg-gray-800 text-indigo-500" />
-            <span class="text-gray-300">Open to remote</span>
-          </label>
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">Preferred Locations</label>
-            <div class="flex flex-wrap gap-1 mb-2">
-              <span
-                v-for="(tag, i) in profileForm.locations"
-                :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
-              >
-                {{ tag }}
-                <button @click="removeTag(profileForm.locations, i)" class="hover:text-white">&times;</button>
-              </span>
-            </div>
-            <input
-              v-model="prefLocInput"
-              class="input w-full"
-              placeholder="Remote, New York… press Enter to add"
-              @keydown.enter.prevent="addPrefLocTag"
-            />
-          </div>
-
-
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">Skills</label>
-            <p class="text-xs text-gray-500 mb-2">Used by LLM fit scoring and CV tailoring. Be specific — e.g. Python, Kubernetes, BPMN.</p>
-            <div class="flex flex-wrap gap-1 mb-2">
-              <span
-                v-for="(tag, i) in (profileForm.skills as string[])"
-                :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-emerald-900 text-emerald-200 text-xs rounded"
-              >
-                {{ tag }}
-                <button @click="removeTag(profileForm.skills as string[], i)" class="hover:text-white">&times;</button>
-              </span>
-            </div>
-            <input
-              v-model="skillsInput"
-              class="input w-full"
-              placeholder="Python… press Enter to add"
-              @keydown.enter.prevent="addSkillsTag"
-            />
+        <!-- Skills — display only, sourced from CV extraction + description review -->
+        <section v-if="(profileForm.skills as string[]).length">
+          <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Skills</h2>
+          <p class="text-xs text-gray-600 mb-2">Extracted from your CV and description. Used by LLM fit scoring and CV tailoring.</p>
+          <div class="flex flex-wrap gap-1">
+            <span
+              v-for="tag in (profileForm.skills as string[])"
+              :key="tag"
+              class="px-2 py-0.5 text-xs rounded font-mono"
+              style="background: rgba(57,255,20,0.07); color: #39ff14; border: 1px solid rgba(57,255,20,0.25);"
+            >{{ tag }}</span>
           </div>
         </section>
 
-        <!-- Compensation -->
-        <section>
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Compensation</h2>
-          <div class="grid grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Salary Floor</label>
-              <input v-model.number="profileForm.salary_floor" type="number" min="0" class="input w-full" placeholder="120000" />
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Currency (ISO 4217)</label>
-              <input v-model="profileForm.salary_currency" class="input w-full" placeholder="USD" maxlength="3" />
-            </div>
+        <!-- Search Terms — generated from description + resume + portfolio -->
+        <section v-if="(profileForm.roles as string[]).length">
+          <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Search Terms</h2>
+          <p class="text-xs text-gray-600 mb-2">These job titles will be used to search job boards. Click &times; to remove, or add your own below.</p>
+          <div class="flex flex-wrap gap-1 mb-3">
+            <span
+              v-for="(term, idx) in (profileForm.roles as string[])"
+              :key="term"
+              class="px-2 py-0.5 text-xs rounded font-mono inline-flex items-center gap-1"
+              style="background: rgba(0,229,255,0.07); color: #00e5ff; border: 1px solid rgba(0,229,255,0.25);"
+            >
+              {{ term }}
+              <button
+                @click="(profileForm.roles as string[]).splice(idx, 1)"
+                class="hover:text-white ml-0.5 text-xs leading-none"
+                style="color: rgba(0,229,255,0.5);"
+              >&times;</button>
+            </span>
+          </div>
+          <div class="flex gap-2">
+            <input
+              v-model="newSearchTerm"
+              @keydown.enter.prevent="addSearchTerm"
+              class="input text-xs flex-1"
+              placeholder="Add a search term…"
+            />
+            <button @click="addSearchTerm" class="btn-primary text-xs px-3" :disabled="!newSearchTerm.trim()">Add</button>
           </div>
         </section>
 
-        <!-- Professional -->
+        <button
+          @click="saveProfile"
+          :disabled="saveBlocked"
+          class="btn-primary w-full"
+          :style="saveBlocked ? 'opacity: 0.4; cursor: not-allowed;' : ''"
+        >Save Profile</button>
+        <p v-if="hasMissing" class="text-xs text-center mt-2" style="color: #e040fb;">
+          Address the missing information above before saving.
+        </p>
+        <p v-else-if="reviewState === 'done' && !hasMissing && searchTermState !== 'done'" class="text-xs text-center mt-2" style="color: #e040fb;">
+          Generate search terms before saving.
+        </p>
+        <p v-else-if="saveBlocked" class="text-xs text-center mt-2" style="color: #e040fb;">
+          Review your description before saving.
+        </p>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- PORTFOLIO TAB -->
+      <!-- ============================================================ -->
+      <div v-if="activeTab === 'portfolio'" class="space-y-8">
+
+        <!-- Links -->
         <section>
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Professional</h2>
-          <label class="flex items-center gap-2 text-sm cursor-pointer select-none mb-4">
-            <input
-              type="checkbox"
-              v-model="unemployed"
-              @change="profileForm.currently_employed = !unemployed; unemployed && (profileForm.current_company = null)"
-              class="rounded border-gray-600 bg-gray-800 text-indigo-500"
-            />
-            <span class="text-gray-300">Currently unemployed</span>
-          </label>
-          <div class="grid grid-cols-2 gap-4 mb-4">
-            <div v-if="!unemployed">
-              <label class="block text-xs text-gray-400 mb-1">Current Company</label>
-              <input
-                v-model="profileForm.current_company"
-                class="input w-full"
-                placeholder="Acme Corp"
-              />
-            </div>
-            <div v-if="!unemployed">
-              <label class="block text-xs text-gray-400 mb-1">Current Title</label>
-              <input
-                v-model="profileForm.current_title"
-                class="input w-full"
-                placeholder="Senior Software Engineer"
-              />
-            </div>
-            <div :class="unemployed ? 'col-span-2' : 'col-span-2'">
-              <label class="block text-xs text-gray-400 mb-1">Years of Experience</label>
-              <input v-model.number="profileForm.years_of_experience" type="number" min="0" class="input w-full" placeholder="5" />
-            </div>
-          </div>
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">Notice Period</label>
-            <select v-model="profileForm.notice_period" class="input w-full">
-              <option value="">— select —</option>
-              <option value="Available immediately">Available immediately</option>
-              <option value="1 week">1 week</option>
-              <option value="2 weeks">2 weeks</option>
-              <option value="1 month">1 month</option>
-              <option value="2 months">2 months</option>
-              <option value="3 months">3 months</option>
-              <option value="6 months">6 months</option>
-            </select>
-          </div>
-          <div class="mb-4">
-            <label class="block text-xs text-gray-400 mb-1">Languages</label>
-            <p class="text-xs text-gray-500 mb-2">Used to answer "Do you speak X?" questions on ATS forms.</p>
-            <div class="flex flex-wrap gap-1 mb-2">
-              <span
-                v-for="(tag, i) in (profileForm.languages as string[])"
-                :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
-              >
-                {{ tag }}
-                <button @click="removeTag(profileForm.languages as string[], i)" class="hover:text-white">&times;</button>
-              </span>
-            </div>
-            <input
-              v-model="languagesInput"
-              class="input w-full"
-              placeholder="English… press Enter to add"
-              @keydown.enter.prevent="addLanguagesTag"
-            />
-          </div>
-          <div class="space-y-3">
+          <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Links</h2>
+          <div class="space-y-3 mb-4">
             <div>
               <label class="block text-xs text-gray-400 mb-1">LinkedIn URL</label>
               <input v-model="profileForm.linkedin_url" class="input w-full" placeholder="https://linkedin.com/in/…" />
@@ -755,84 +772,13 @@ onMounted(async () => {
               <label class="block text-xs text-gray-400 mb-1">Portfolio URL</label>
               <input v-model="profileForm.portfolio_url" class="input w-full" placeholder="https://…" />
             </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Resume Path</label>
-              <div class="flex gap-2">
-                <input v-model="profileForm.resume_path" class="input flex-1" placeholder="/home/user/resume.pdf" />
-                <button @click="browseResume" class="btn-secondary text-sm">Browse</button>
-                <button
-                  @click="extractResume"
-                  :disabled="!profileForm.resume_path || extracting"
-                  class="btn-secondary text-sm whitespace-nowrap"
-                  title="Extract structured data (experience, education) from the PDF via LLM"
-                >{{ extracting ? 'Extracting…' : 'Extract' }}</button>
-              </div>
-              <input id="resume-file-input" type="file" accept=".pdf" class="hidden" @change="onResumeSelected" />
-              <p class="text-xs text-gray-600 mt-1">After setting the path, click Extract to parse experience &amp; education for the tailored CV.</p>
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Photo Path <span class="text-gray-600">(headshot — embedded in tailored CV)</span></label>
-              <div class="flex gap-2">
-                <input v-model="profileForm.photo_path" class="input flex-1" placeholder="/home/user/.envoy/photo.jpg" />
-                <button @click="browsePhoto" class="btn-secondary text-sm">Browse</button>
-              </div>
-              <input id="photo-file-input" type="file" accept="image/*" class="hidden" @change="onPhotoSelected" />
-            </div>
           </div>
+          <button @click="saveProfile" class="btn-primary text-sm">Save &amp; Import from GitLab</button>
+          <p class="text-xs text-gray-600 mt-2">If a GitLab namespace URL is set above, saving will automatically import all public projects.</p>
         </section>
 
-        <!-- EEO — collapsible -->
-        <section>
-          <details :open="eeoOpen" @toggle="eeoOpen = ($event.target as HTMLDetailsElement).open">
-            <summary class="text-xs font-semibold uppercase tracking-wider text-gray-500 cursor-pointer select-none list-none flex items-center gap-2">
-              <span class="text-gray-600">{{ eeoOpen ? '▾' : '▸' }}</span>
-              Optional — EEO Disclosure
-            </summary>
-            <div class="mt-4 space-y-4">
-              <div class="grid grid-cols-3 gap-4">
-                <div>
-                  <label class="block text-xs text-gray-400 mb-1">Gender Identity</label>
-                  <input v-model="profileForm.gender_identity" class="input w-full" placeholder="e.g. Woman" />
-                </div>
-                <div>
-                  <label class="block text-xs text-gray-400 mb-1">Veteran Status</label>
-                  <input v-model="profileForm.veteran_status" class="input w-full" placeholder="Not a veteran" />
-                </div>
-                <div>
-                  <label class="block text-xs text-gray-400 mb-1">Disability Status</label>
-                  <input v-model="profileForm.disability_status" class="input w-full" placeholder="No disability" />
-                </div>
-              </div>
-              <div>
-                <label class="block text-xs text-gray-400 mb-1">Ethnicity</label>
-                <div class="flex flex-wrap gap-1 mb-2">
-                  <span
-                    v-for="(tag, i) in profileForm.ethnicity"
-                    :key="i"
-                    class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
-                  >
-                    {{ tag }}
-                    <button @click="removeTag(profileForm.ethnicity as string[], i)" class="hover:text-white">&times;</button>
-                  </span>
-                </div>
-                <input
-                  v-model="ethnicityInput"
-                  class="input w-full"
-                  placeholder="Press Enter to add"
-                  @keydown.enter.prevent="addEthnicityTag"
-                />
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <button @click="saveProfile" class="btn-primary w-full">Save Profile</button>
-      </div>
-
-      <!-- ============================================================ -->
-      <!-- PORTFOLIO TAB -->
-      <!-- ============================================================ -->
-      <div v-if="activeTab === 'portfolio'">
+        <!-- Portfolio items -->
+        <div>
         <div class="flex justify-between items-center mb-6">
           <p class="text-sm text-gray-400">{{ portfolioItems.length }} item{{ portfolioItems.length !== 1 ? 's' : '' }}</p>
           <button @click="startAdd(); onEditItemChange()" class="btn-primary text-sm">+ Add Item</button>
@@ -850,8 +796,8 @@ onMounted(async () => {
               @dragstart="onDragStart(index, $event)"
               @dragover="onDragOver"
               @drop="onDrop(index)"
-              class="bg-gray-900 border border-gray-800 rounded-lg p-4 cursor-grab active:cursor-grabbing"
-              :class="{ 'opacity-50': dragSrcIndex === index, 'border-indigo-800': editingItem && (editingItem as any).id === item.id }"
+              class="bg-gray-900 border border-cyan-900/40 rounded p-4 cursor-grab active:cursor-grabbing transition-all"
+              :class="{ 'opacity-50': dragSrcIndex === index, 'border-cyber-cyan/50 glow-cyan-sm': editingItem && (editingItem as any).id === item.id }"
             >
               <div class="flex items-start justify-between gap-3">
                 <div class="flex-1 min-w-0">
@@ -861,7 +807,7 @@ onMounted(async () => {
                       :href="item.url"
                       target="_blank"
                       rel="noopener noreferrer"
-                      class="font-medium text-white hover:text-indigo-300 transition-colors"
+                      class="font-cyber font-medium text-gray-100 hover:text-cyber-cyan transition-colors"
                       @click.stop
                     >{{ item.title }} ↗</a>
                     <span v-else class="font-medium text-white">{{ item.title }}</span>
@@ -885,7 +831,7 @@ onMounted(async () => {
                     :class="item.favorite ? 'text-yellow-400 hover:text-yellow-300' : 'text-gray-600 hover:text-gray-400'"
                     :title="item.favorite ? 'Remove from favourites' : 'Mark as favourite'"
                   >{{ item.favorite ? '★' : '☆' }}</button>
-                  <button @click="startEdit(item); onEditItemChange()" class="text-xs text-indigo-400 hover:text-indigo-300">Edit</button>
+                  <button @click="startEdit(item); onEditItemChange()" class="text-xs text-cyber-cyan hover:text-white font-cyber tracking-wide transition-colors">Edit</button>
                   <template v-if="deleteConfirmId === item.id">
                     <button @click="doDelete(item.id)" class="text-xs text-red-400 hover:text-red-300">Confirm</button>
                     <button @click="cancelDelete" class="text-xs text-gray-500 hover:text-gray-300">Cancel</button>
@@ -899,7 +845,7 @@ onMounted(async () => {
             <template v-if="editingItem">
             <div
               v-if="(editingItem as any).id === item.id"
-              class="bg-gray-900 border border-indigo-800 rounded-lg p-6 space-y-4"
+              class="bg-gray-900 border border-cyber-cyan/50 rounded p-6 space-y-4 glow-cyan-sm"
             >
           <h3 class="text-sm font-semibold text-white">{{ (editingItem as any).id ? 'Edit Item' : 'New Item' }}</h3>
 
@@ -940,7 +886,7 @@ onMounted(async () => {
               <span
                 v-for="(tag, i) in editingItem.tech_stack ?? []"
                 :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
+                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-800 text-gray-300 border border-gray-700 text-xs rounded font-mono"
               >
                 {{ tag }}
                 <button @click="removePortfolioTag(i)" class="hover:text-white">&times;</button>
@@ -971,7 +917,7 @@ onMounted(async () => {
 
         <!-- "Add Item" edit panel — shown at the bottom when creating a new item -->
         <template v-if="editingItem">
-        <div v-if="!(editingItem as any).id" class="bg-gray-900 border border-indigo-800 rounded-lg p-6 space-y-4">
+        <div v-if="!(editingItem as any).id" class="bg-gray-900 border border-cyber-cyan/50 rounded p-6 space-y-4 glow-cyan-sm">
           <h3 class="text-sm font-semibold text-white">New Item</h3>
 
           <div class="grid grid-cols-2 gap-4">
@@ -1011,7 +957,7 @@ onMounted(async () => {
               <span
                 v-for="(tag, i) in editingItem.tech_stack ?? []"
                 :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-700 text-gray-200 text-xs rounded"
+                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-800 text-gray-300 border border-gray-700 text-xs rounded font-mono"
               >
                 {{ tag }}
                 <button @click="removePortfolioTag(i)" class="hover:text-white">&times;</button>
@@ -1036,17 +982,55 @@ onMounted(async () => {
           </div>
         </div><!-- end add-item panel -->
         </template><!-- end editingItem guard -->
+        </div><!-- end portfolio items -->
       </div><!-- end portfolio tab -->
 
       <!-- ============================================================ -->
-      <!-- EXTRACTED RESUME TAB -->
+      <!-- RESUME TAB -->
       <!-- ============================================================ -->
       <div v-if="activeTab === 'resume'" class="space-y-8">
 
+        <!-- Files + email -->
+        <section>
+          <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Files</h2>
+          <div class="space-y-3 mb-4">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Email <span class="text-gray-600">(used for job inbox + application tracking)</span></label>
+              <input v-model="profileForm.email" type="email" class="input w-full" placeholder="you@example.com" />
+              <p v-if="profileErrors.email" class="text-red-400 text-xs mt-1">{{ profileErrors.email }}</p>
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Resume PDF</label>
+              <div class="flex gap-2">
+                <input v-model="profileForm.resume_path" class="input flex-1" placeholder="/home/user/resume.pdf" />
+                <button @click="browseResume" class="btn-secondary text-sm">Browse</button>
+                <button
+                  @click="extractResume"
+                  :disabled="!profileForm.resume_path || extracting"
+                  class="btn-secondary text-sm whitespace-nowrap"
+                  title="Extract structured data from the PDF via LLM"
+                >{{ extracting ? 'Extracting…' : 'Extract' }}</button>
+              </div>
+              <input id="resume-file-input" type="file" accept=".pdf" class="hidden" @change="onResumeSelected" />
+              <p class="text-xs text-gray-600 mt-1">After setting the path, click Extract to parse experience &amp; education for the tailored CV.</p>
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Photo <span class="text-gray-600">(headshot — embedded in tailored CV)</span></label>
+              <div class="flex gap-2">
+                <input v-model="profileForm.photo_path" class="input flex-1" placeholder="/home/user/.envoy/photo.jpg" />
+                <button @click="browsePhoto" class="btn-secondary text-sm">Browse</button>
+              </div>
+              <input id="photo-file-input" type="file" accept="image/*" class="hidden" @change="onPhotoSelected" />
+            </div>
+          </div>
+          <button @click="saveProfile" class="btn-primary text-sm">Save</button>
+        </section>
+
+        <!-- Extracted resume data -->
         <!-- Empty state -->
         <div v-if="!resumeStructure && !resumeLoadError" class="py-12 text-center">
           <p class="text-gray-500 text-sm mb-3">No extracted resume data yet.</p>
-          <p class="text-gray-600 text-xs">Set your Resume Path in the About tab and click <strong class="text-gray-400">Extract</strong>.</p>
+          <p class="text-gray-600 text-xs">Set your Resume PDF path above and click <strong class="text-gray-400">Extract</strong>.</p>
         </div>
 
         <div v-if="resumeLoadError" class="py-8 text-center text-red-400 text-sm">{{ resumeLoadError }}</div>
@@ -1055,7 +1039,7 @@ onMounted(async () => {
 
           <!-- Header: name, title, contact -->
           <section>
-            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">Header</h2>
+            <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Header</h2>
             <div class="grid grid-cols-2 gap-x-8 gap-y-2 text-sm">
               <div><span class="text-gray-500 text-xs">Name</span><p class="text-gray-100 mt-0.5">{{ resumeStructure.name }}</p></div>
               <div><span class="text-gray-500 text-xs">Title</span><p class="text-gray-100 mt-0.5">{{ resumeStructure.title }}</p></div>
@@ -1068,17 +1052,17 @@ onMounted(async () => {
 
           <!-- Summary -->
           <section>
-            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-3">Summary</h2>
+            <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Summary</h2>
             <p class="text-sm text-gray-300 leading-relaxed">{{ resumeStructure.summary }}</p>
           </section>
 
           <!-- Experience -->
           <section v-if="resumeStructure.experience?.length">
-            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">
+            <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">
               Experience <span class="text-gray-700 font-normal normal-case tracking-normal">({{ resumeStructure.experience.length }})</span>
             </h2>
             <div class="space-y-5">
-              <div v-for="(entry, i) in resumeStructure.experience" :key="i" class="bg-gray-900 border border-gray-800 rounded-lg p-4">
+              <div v-for="(entry, i) in resumeStructure.experience" :key="i" class="bg-gray-900 border border-cyan-900/40 rounded p-4">
                 <div class="flex items-baseline justify-between gap-4 mb-1">
                   <span class="font-semibold text-white text-sm">{{ entry.company }} · {{ entry.role }}</span>
                   <span class="text-xs text-gray-500 whitespace-nowrap shrink-0">
@@ -1098,11 +1082,11 @@ onMounted(async () => {
 
           <!-- Education -->
           <section v-if="resumeStructure.education?.length">
-            <h2 class="text-xs font-semibold uppercase tracking-wider text-gray-500 mb-4">
+            <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">
               Education <span class="text-gray-700 font-normal normal-case tracking-normal">({{ resumeStructure.education.length }})</span>
             </h2>
             <div class="space-y-3">
-              <div v-for="(edu, i) in resumeStructure.education" :key="i" class="bg-gray-900 border border-gray-800 rounded-lg p-4">
+              <div v-for="(edu, i) in resumeStructure.education" :key="i" class="bg-gray-900 border border-cyan-900/40 rounded p-4">
                 <p class="font-semibold text-white text-sm">{{ edu.degree }}</p>
                 <p class="text-sm text-gray-400">{{ edu.institution }}</p>
                 <p v-if="edu.year" class="text-xs text-gray-600 mt-0.5">{{ edu.year }}</p>
@@ -1130,10 +1114,10 @@ onMounted(async () => {
         <Transition name="modal-card">
           <div
             v-if="showOnboardingModal"
-            class="w-full max-w-md bg-gray-900 border border-gray-700 rounded-xl shadow-2xl overflow-hidden"
+            class="w-full max-w-md bg-gray-900 border border-cyber-cyan/50 rounded shadow-2xl overflow-hidden glow-cyan-sm"
           >
             <!-- Header -->
-            <div class="px-6 pt-6 pb-4 border-b border-gray-800">
+            <div class="px-6 pt-6 pb-4 border-b border-cyan-900/40">
               <div class="flex items-center gap-3 mb-1">
                 <span class="text-2xl">📄</span>
                 <h2 class="text-lg font-semibold text-white">Welcome — set up your profile</h2>
@@ -1198,16 +1182,48 @@ onMounted(async () => {
 
 <style scoped>
 .input {
-  @apply bg-gray-800 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-100 placeholder-gray-600
-         focus:outline-none focus:ring-1 focus:ring-indigo-500 focus:border-indigo-500;
+  background-color: #07070f;
+  border: 1px solid rgba(8, 145, 178, 0.4);
+  border-radius: 0.25rem;
+  padding: 0.375rem 0.75rem;
+  font-size: 0.875rem;
+  color: #f3f4f6;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+}
+.input::placeholder { color: #374151; }
+.input:focus {
+  outline: none;
+  border-color: #00e5ff;
+  box-shadow: 0 0 0 1px #00e5ff;
 }
 .btn-primary {
-  @apply px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded transition-colors
-         disabled:opacity-50 disabled:cursor-not-allowed;
+  padding: 0.375rem 1rem;
+  background-color: rgba(22, 78, 99, 0.3);
+  border: 1px solid rgba(0, 229, 255, 0.6);
+  color: #00e5ff;
+  font-size: 0.875rem;
+  font-family: 'Rajdhani', sans-serif;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  transition: all 0.15s ease;
+  box-shadow: 0 0 4px rgba(0, 229, 255, 0.3);
 }
+.btn-primary:hover { background-color: rgba(22, 78, 99, 0.5); }
+.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-secondary {
-  @apply px-4 py-1.5 bg-gray-700 hover:bg-gray-600 text-gray-200 text-sm font-medium rounded transition-colors;
+  padding: 0.375rem 1rem;
+  background-color: #1f2937;
+  border: 1px solid #374151;
+  color: #d1d5db;
+  font-size: 0.875rem;
+  font-family: 'Rajdhani', sans-serif;
+  letter-spacing: 0.05em;
+  border-radius: 0.25rem;
+  transition: colors 0.15s ease;
 }
+.btn-secondary:hover { background-color: #374151; }
 
 /* Onboarding modal transitions */
 .modal-backdrop-enter-active,

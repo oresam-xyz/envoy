@@ -54,13 +54,15 @@ def resolve_location_compat(
     try:
         result = llm.complete_structured(
             prompt=(
-                f"The candidate lives in / is willing to commute from: {json.dumps(geo_locs)}\n\n"
-                f"These are the locations listed on job postings: {json.dumps(job_locations)}\n\n"
-                "Which of the JOB POSTING locations are either (a) a specific suburb, district, "
-                "or area within reasonable commuting distance of any candidate location, OR "
-                "(b) a broader city, region, or country that geographically contains or "
-                "encompasses one of the candidate locations? "
-                "Use your knowledge of geography. Only return items from the job posting list."
+                f"The candidate is based in: {json.dumps(geo_locs)}\n\n"
+                f"These are locations listed on job postings: {json.dumps(job_locations)}\n\n"
+                "For each job location, determine if the candidate could reasonably work there. "
+                "A job location is compatible if it is: "
+                "(a) the same city or a nearby suburb/area within commuting distance, "
+                "(b) a region, province, or country that CONTAINS the candidate's city "
+                "(e.g., 'South Africa' contains 'Cape Town', 'Western Cape' contains 'Cape Town'), or "
+                "(c) a suburb or district within the candidate's city. "
+                "Use your geographic knowledge. Return ONLY the compatible items from the job posting list."
             ),
             schema={
                 "type": "object",

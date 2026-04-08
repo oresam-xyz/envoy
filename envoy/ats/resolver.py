@@ -290,10 +290,25 @@ class AnswerResolver:
                                              "legally authorized", "legally authorised")):
             return self._resolve_work_auth(question)
 
+        # Special case: nationality — default to first option (South Africa = "1")
+        if "nationality" in label_lower:
+            if question.options:
+                return Resolution(answer=question.options[0].value, confidence=1.0, source="profile")
+            return Resolution(answer="South African", confidence=1.0, source="profile")
+
+        # Special case: work eligibility — default to citizen/PR ("1") unless
+        # requires_sponsorship is set on the profile
+        if "work eligibility" in label_lower or "eligibility to work" in label_lower:
+            if getattr(self._candidate, "requires_sponsorship", False):
+                val = "3"  # requires sponsorship
+            else:
+                val = "1"  # citizen or permanent residence
+            return Resolution(answer=val, confidence=1.0, source="profile")
+
         # Special case: resume fields — differentiate by field_type.
         # Both "resume" (input_file) and "resume_text" (textarea) share the label
         # "Resume/CV", so we handle them here before the general L1 loop.
-        if "resume" in label_lower and question.name in ("resume", "resume_text"):
+        if "resume" in label_lower or question.name in ("resume", "resume_text", "cvUpload"):
             if question.field_type == "input_file":
                 path = self._candidate.resume_path
                 if path:

@@ -62,6 +62,8 @@ _DETAIL_DELAY = 0.5      # seconds between detail page requests (polite crawling
 _USER_AGENT = "envoy-job-agent/1.0 (personal job search automation)"
 
 _ID_RE = re.compile(r"--(\d+)-inline\.html")
+_EXTERNAL_ID_RE = re.compile(r'"externalId"\s*:\s*"([0-9a-f-]{36})"')
+_EASY_APPLY_RE = re.compile(r'"badges"\s*:\s*\[[^\]]*"Easy apply"', re.IGNORECASE)
 
 
 @register
@@ -76,12 +78,10 @@ class PNetAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         pnet_cfg = self._config.discovery.pnet
-        candidate_cfg = self._config.candidate
-
-        search_terms = pnet_cfg.search_terms or candidate_cfg.roles
+        search_terms = list(self._config.candidate.roles)
         if not search_terms:
             logger.warning(
-                "PNet: no search terms configured — skipping",
+                "PNet: no candidate.roles configured — skipping",
                 extra={"phase": "discovery", "action": "fetch_skip"},
             )
             return []
@@ -259,6 +259,23 @@ def _parse_detail(html: str, url: str, job_id: str) -> Job | None:
         employment_type = ld.get("employmentType", "") or ""
         remote = "REMOTE" in employment_type.upper()
 
+        # Extract UUID and detect Easy Apply from server-rendered __PRELOADED_STATE__
+        m = _EXTERNAL_ID_RE.search(html)
+        external_id_uuid = m.group(1) if m else None
+        is_easy_apply = bool(_EASY_APPLY_RE.search(html))
+
+        if is_easy_apply and external_id_uuid:
+            apply_url_to_use = (
+                f"https://www.pnet.co.za/job/{external_id_uuid}"
+                f"/application/dynamic-apply?workflow=ApplyExpress&locale=en_ZA"
+            )
+        else:
+            apply_url_to_use = url  # job detail page; ats_type=pnet, unapplicable
+
+        raw: dict = {"ld_json": ld, "url": url}
+        if external_id_uuid:
+            raw["pnet_external_id"] = external_id_uuid
+
         return Job(
             external_id=f"pnet_{job_id}",
             source="pnet",
@@ -271,11 +288,11 @@ def _parse_detail(html: str, url: str, job_id: str) -> Job | None:
             salary_max=None,
             currency=None,
             description=description,
-            apply_url=url,
+            apply_url=apply_url_to_use,
             url=url,
             tags=[],
             posted_at=_parse_date(ld.get("datePosted")),
-            raw={"ld_json": ld, "url": url},
+            raw=raw,
         )
     except Exception:
         logger.warning(

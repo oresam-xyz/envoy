@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import ValidationError
 
 from envoy.candidate.profile import (
@@ -28,7 +29,7 @@ from envoy.candidate.profile import (
     load_profile,
     save_profile,
 )
-from envoy.database.tracker import DatabaseTracker
+from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.integrations.gitlab import GitLabClient, extract_gitlab_namespace
 from ..deps import get_db
 
@@ -59,7 +60,7 @@ def _parse_portfolio_row(row) -> dict:
 # ------------------------------------------------------------------
 
 @router.get("")
-def get_profile(db: DatabaseTracker = Depends(get_db)):
+async def get_profile(db: DatabaseTracker = Depends(get_db)):
     profile = load_profile(db)
     if profile is None:
         return {"exists": False}
@@ -74,12 +75,12 @@ def _import_gitlab_namespace_if_needed(
     body: dict,
     db: DatabaseTracker,
     existing: "CandidateProfile | None" = None,
-) -> tuple[int, list[str]]:
+) -> tuple[int, list[str], list[int]]:
     """
     If portfolio_url or github_url in the saved profile body is a GitLab namespace URL,
     fetch all public projects and insert any not already tracked by URL.
     Skipped entirely when the URL hasn't changed from the previously saved profile.
-    Returns (count_imported, unique_languages_across_all_projects).
+    Returns (count_imported, unique_languages, imported_item_ids).
     """
     namespace = None
     for field in ("portfolio_url", "github_url"):
@@ -87,10 +88,10 @@ def _import_gitlab_namespace_if_needed(
         if namespace:
             # Skip if this exact URL was already saved — nothing new to import
             if existing and extract_gitlab_namespace(getattr(existing, field, None) or "") == namespace:
-                return 0, []
+                return 0, [], []
             break
     if not namespace:
-        return 0, []
+        return 0, [], []
 
     existing_urls = {
         dict(r).get("url") for r in db.get_portfolio_items()
@@ -100,15 +101,17 @@ def _import_gitlab_namespace_if_needed(
         with GitLabClient() as client:
             projects, languages = client.fetch_namespace_projects(namespace)
     except Exception:
-        return 0, []
+        return 0, [], []
 
     count = 0
+    imported_ids: list[int] = []
     for project in projects:
         if project.get("url") in existing_urls:
             continue
-        db.upsert_portfolio_item(project)
+        item_id = db.upsert_portfolio_item(project)
+        imported_ids.append(item_id)
         count += 1
-    return count, languages
+    return count, languages, imported_ids
 
 
 def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) -> bool:
@@ -117,8 +120,63 @@ def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) 
     return old.salary_floor != new.salary_floor or old.salary_currency != new.salary_currency
 
 
+def _background_enrich_portfolios(db_path: Path, item_ids: list[int]) -> None:
+    """Background task: extract rich tech stacks from portfolio READMEs via LLM."""
+    from envoy.llm.client import LLMClient
+    from envoy.portfolio.enrichment import extract_tech_stack_batch
+
+    with DatabaseTracker(db_path) as db:
+        all_items = db.get_portfolio_items()
+        id_set = set(item_ids)
+        target_items = [
+            _parse_portfolio_row(r) for r in all_items if r["id"] in id_set
+        ]
+        target_items = [it for it in target_items if it.get("description")]
+
+        if not target_items:
+            return
+
+        cfg = db.get_settings()
+        base_url = cfg.get("llm.base_url", "http://localhost:11434")
+        model = cfg.get("llm.model", "qwen2.5:7b")
+
+        all_new_skills: list[str] = []
+
+        with LLMClient(base_url, model) as llm:
+            batch_size = 4
+            for i in range(0, len(target_items), batch_size):
+                batch = target_items[i : i + batch_size]
+                results = extract_tech_stack_batch(batch, llm)
+
+                for item_id, techs in results.items():
+                    if not techs:
+                        continue
+                    item = next((it for it in target_items if it["id"] == item_id), None)
+                    if not item:
+                        continue
+                    existing_tech = item.get("tech_stack") or []
+                    merged_tech = existing_tech + [t for t in techs if t not in existing_tech]
+                    db.upsert_portfolio_item({"id": item_id, "tech_stack": merged_tech})
+                    all_new_skills.extend(techs)
+
+        if all_new_skills:
+            profile = load_profile(db)
+            if profile:
+                existing_skills = set(profile.skills or [])
+                new_skills = [s for s in dict.fromkeys(all_new_skills) if s not in existing_skills]
+                if new_skills:
+                    updated_skills = list(profile.skills or []) + new_skills
+                    updated = profile.model_copy(update={"skills": updated_skills})
+                    save_profile(db, updated)
+                    logger.info("Background enrichment added %d skills: %s", len(new_skills), new_skills)
+
+
 @router.put("")
-def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+async def put_profile(
+    body: dict[str, Any],
+    background_tasks: BackgroundTasks,
+    db: DatabaseTracker = Depends(get_db),
+):
     existing = load_profile(db)
     try:
         profile = CandidateProfile.model_validate(body)
@@ -133,7 +191,7 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
         from envoy.candidate.salary import compute_and_store_floor_conversions
         compute_and_store_floor_conversions(profile, db)
 
-    imported, languages = _import_gitlab_namespace_if_needed(body, db, existing)
+    imported, languages, imported_ids = _import_gitlab_namespace_if_needed(body, db, existing)
     result = profile.model_dump()
 
     if languages:
@@ -148,7 +206,97 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
 
     if imported:
         result["_gitlab_imported"] = imported
+
+    if imported_ids:
+        background_tasks.add_task(_background_enrich_portfolios, _DEFAULT_DB, imported_ids)
+
     return result
+
+
+# ------------------------------------------------------------------
+# POST /api/profile/role-description/review
+# ------------------------------------------------------------------
+
+@router.post("/role-description/review")
+async def review_role_description_endpoint(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+    """Extract structured preferences from a free-text role description.
+
+    Body: {"description": "..."}
+
+    Returns: {extracted: {...}, missing: [...], ambiguous: [...]}
+    """
+    import asyncio
+
+    description = (body.get("description") or "").strip()
+    if not description:
+        raise HTTPException(status_code=422, detail="description is required")
+
+    # Read all DB state on main thread before dispatching to executor
+    cfg = db.get_settings()
+    base_url = cfg.get("llm.base_url", "http://localhost:11434")
+    model = cfg.get("llm.model", "qwen2.5:7b")
+
+    def _run():
+        from envoy.llm.client import LLMClient
+        from envoy.candidate.role_description import review_role_description
+        with LLMClient(base_url, model) as llm:
+            return review_role_description(description, llm)
+
+    try:
+        return await asyncio.get_event_loop().run_in_executor(None, _run)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"LLM parse failed: {exc}")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Review failed: {exc}")
+
+
+# ------------------------------------------------------------------
+# POST /api/profile/search-terms/generate
+# ------------------------------------------------------------------
+
+@router.post("/search-terms/generate")
+async def generate_search_terms_endpoint(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+    """Generate job board search terms from role description + resume + portfolio.
+
+    Body: {"description": "..."}
+
+    Returns: {"search_terms": ["term1", "term2", ...]}
+    """
+    import asyncio
+
+    description = (body.get("description") or "").strip()
+    if not description:
+        raise HTTPException(status_code=422, detail="description is required")
+
+    # Read all DB state on main thread before dispatching to executor
+    profile = load_profile(db)
+    structured = db.load_resume_structured()
+    portfolio = [_parse_portfolio_row(r) for r in db.get_portfolio_items()]
+    cfg = db.get_settings()
+    base_url = cfg.get("llm.base_url", "http://localhost:11434")
+    model = cfg.get("llm.model", "qwen2.5:7b")
+
+    def _run():
+        from envoy.llm.client import LLMClient
+        from envoy.candidate.search_terms import generate_search_terms
+
+        with LLMClient(base_url, model) as llm:
+            return generate_search_terms(
+                role_description=description,
+                resume_structured=structured,
+                portfolio_items=portfolio,
+                profile=profile,
+                llm=llm,
+            )
+
+    try:
+        terms = await asyncio.get_event_loop().run_in_executor(None, _run)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"LLM parse failed: {exc}")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Generation failed: {exc}")
+
+    return {"search_terms": terms}
 
 
 # ------------------------------------------------------------------
@@ -156,7 +304,7 @@ def put_profile(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @router.get("/resume/structure")
-def get_resume_structure(db: DatabaseTracker = Depends(get_db)):
+async def get_resume_structure(db: DatabaseTracker = Depends(get_db)):
     """Return the stored structured resume JSON, or 404 if not yet extracted."""
     data = db.load_resume_structured()
     if data is None:
@@ -169,7 +317,7 @@ def get_resume_structure(db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @router.post("/resume/extract")
-def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
+async def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
     """Extract structured JSON from the candidate's resume PDF via LLM.
 
     Reads resume_text (PDF extraction), calls extract_structure(), saves the
@@ -183,6 +331,8 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
         422: no resume_path set, or could not extract text from PDF
         500: LLM parse failed
     """
+    import asyncio
+
     profile = load_profile(db)
     if profile is None:
         raise HTTPException(status_code=404, detail="No candidate profile found")
@@ -197,23 +347,28 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
             detail=f"Could not extract text from resume at {profile.resume_path!r}",
         )
 
-    try:
+    # Read DB state on main thread before dispatching LLM to executor
+    cfg = db.get_settings()
+    base_url = cfg.get("llm.base_url", "http://localhost:11434")
+    model = cfg.get("llm.model", "qwen2.5:7b")
+    existing_raw = db.load_candidate_profile() or {}
+
+    def _run_llm():
         from envoy.llm.client import LLMClient
-        from envoy.resume.extractor import extract_structure, extract_photo_from_pdf, map_to_profile_fields
-        cfg = db.get_settings()
-        base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5:7b")
+        from envoy.resume.extractor import extract_structure
         with LLMClient(base_url, model) as llm:
-            structured = extract_structure(resume_text, llm)
+            return extract_structure(resume_text, llm)
+
+    try:
+        structured = await asyncio.get_event_loop().run_in_executor(None, _run_llm)
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"LLM parse failed: {exc}")
 
+    # DB writes back on main thread
     db.save_resume_structured(structured)
 
-    # Auto-populate blank profile fields from extracted data
-    existing_raw = db.load_candidate_profile() or {}
+    from envoy.resume.extractor import extract_photo_from_pdf, map_to_profile_fields
 
-    # Try to extract a headshot from the PDF before mapping
     photo_path: str | None = None
     if profile.resume_path and not existing_raw.get("photo_path"):
         photo_path = extract_photo_from_pdf(profile.resume_path)
@@ -243,7 +398,7 @@ def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @router.post("/cv/preview")
-def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+async def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
     """Tailor the CV against an ad-hoc JD and return the PDF.
 
     Body: {"title": "...", "description": "..."}
@@ -254,6 +409,7 @@ def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
         422: missing title or description
         500: tailoring or render failed
     """
+    import asyncio
     from fastapi.responses import Response as FastAPIResponse
 
     title = (body.get("title") or "").strip()
@@ -269,26 +425,32 @@ def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
     if structured is None:
         raise HTTPException(status_code=404, detail="No structured resume found. Run extraction first.")
 
+    # Read all DB state on main thread
+    cfg = db.get_settings()
+    base_url = cfg.get("llm.base_url", "http://localhost:11434")
+    model = cfg.get("llm.model", "qwen2.5:7b")
+    items = [dict(r) for r in db.get_portfolio_items()]
     job = {"title": title, "description": description}
+    photo_path = profile.photo_path
+    email = profile.email
 
-    try:
+    def _run_llm():
         from envoy.llm.client import LLMClient
         from envoy.resume.tailor import select_projects, tailor
         from envoy.resume.renderer import render_pdf
 
-        cfg = db.get_settings()
-        base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5:7b")
-        items = [dict(r) for r in db.get_portfolio_items()]
         with LLMClient(base_url, model) as llm:
             selected_projects = select_projects(items, job, llm)
             tailored_cv = tailor(structured, job, None, selected_projects, llm)
 
-        if profile.email:
-            user, _, domain = profile.email.partition("@")
+        if email:
+            user, _, domain = email.partition("@")
             tailored_cv["email"] = f"{user}+preview@{domain}"
 
-        pdf_bytes = render_pdf(tailored_cv, photo_path=profile.photo_path)
+        return render_pdf(tailored_cv, photo_path=photo_path)
+
+    try:
+        pdf_bytes = await asyncio.get_event_loop().run_in_executor(None, _run_llm)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Preview failed: {exc}") from exc
 
@@ -304,7 +466,7 @@ def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @portfolio_router.get("")
-def get_portfolio(db: DatabaseTracker = Depends(get_db)):
+async def get_portfolio(db: DatabaseTracker = Depends(get_db)):
     rows = db.get_portfolio_items()
     return {"items": [_parse_portfolio_row(r) for r in rows]}
 
@@ -314,7 +476,7 @@ def get_portfolio(db: DatabaseTracker = Depends(get_db)):
 # ------------------------------------------------------------------
 
 @portfolio_router.post("")
-def create_portfolio_item(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+async def create_portfolio_item(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
     if not body.get("title"):
         raise HTTPException(status_code=422, detail="title is required")
     body.pop("id", None)
@@ -331,7 +493,7 @@ def create_portfolio_item(body: dict[str, Any], db: DatabaseTracker = Depends(ge
 # ------------------------------------------------------------------
 
 @portfolio_router.put("/reorder")
-def reorder_portfolio(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
+async def reorder_portfolio(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)):
     ids = body.get("ids")
     if not isinstance(ids, list):
         raise HTTPException(status_code=422, detail="ids must be a list")
@@ -344,7 +506,7 @@ def reorder_portfolio(body: dict[str, Any], db: DatabaseTracker = Depends(get_db
 # ------------------------------------------------------------------
 
 @portfolio_router.put("/{item_id}")
-def update_portfolio_item(
+async def update_portfolio_item(
     item_id: int, body: dict[str, Any], db: DatabaseTracker = Depends(get_db)
 ):
     body["id"] = item_id
@@ -361,6 +523,6 @@ def update_portfolio_item(
 # ------------------------------------------------------------------
 
 @portfolio_router.delete("/{item_id}")
-def delete_portfolio_item(item_id: int, db: DatabaseTracker = Depends(get_db)):
+async def delete_portfolio_item(item_id: int, db: DatabaseTracker = Depends(get_db)):
     db.delete_portfolio_item(item_id)
     return {"deleted": True}

@@ -59,10 +59,6 @@ def classify_ats(apply_url: str) -> str:
     if host == "lever.co" or host.endswith(".lever.co"):
         return "lever"
 
-    # Indeed — direct job listings and smartapply
-    if "indeed.com" in host:
-        return "indeed"
-
     # SmartRecruiters
     if host in ("jobs.smartrecruiters.com", "careers.smartrecruiters.com"):
         return "smartrecruiters"

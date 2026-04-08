@@ -22,6 +22,7 @@ class ScoringResult:
     signals:       list[SignalResult] = field(default_factory=list)
     status:        str = "active"   # "active" | "disqualified"
     disqualify_reason: str | None = None
+    llm_reasoning: str | None = None   # one-sentence LLM explanation of the score
 
     def breakdown_as_dict(self) -> dict:
         return {
@@ -30,6 +31,7 @@ class ScoringResult:
             "final_score":       self.final_score,
             "status":            self.status,
             "disqualify_reason": self.disqualify_reason,
+            "llm_reasoning":     self.llm_reasoning,
             "signals": [
                 {
                     "name":        s.name,
