@@ -108,7 +108,12 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
-        for term in search_terms:
+        for i, term in enumerate(search_terms, 1):
+            logger.info(
+                "HireResolve: searching '%s' (%d/%d)",
+                term, i, len(search_terms),
+                extra={"phase": "discovery", "action": "term_search"},
+            )
             term_jobs = self._fetch_term(term, max_jobs)
             for job in term_jobs:
                 if job.external_id not in seen_ids:

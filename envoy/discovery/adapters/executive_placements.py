@@ -108,7 +108,12 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
-        for term in search_terms:
+        for i, term in enumerate(search_terms, 1):
+            logger.info(
+                "ExecutivePlacements: searching '%s' (%d/%d)",
+                term, i, len(search_terms),
+                extra={"phase": "discovery", "action": "term_search"},
+            )
             for location in locations:
                 term_jobs = self._fetch_term(term, location, max_pages)
                 for job in term_jobs:

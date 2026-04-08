@@ -1256,6 +1256,70 @@ class DatabaseTracker:
         )
         self._conn.commit()
 
+    # ------------------------------------------------------------------
+    # Orchestrator run status
+    # ------------------------------------------------------------------
+
+    def mark_interrupted_runs(self) -> int:
+        """Mark any 'running' orchestrator_runs rows as 'interrupted'.
+
+        Called at dashboard startup. Background tasks die with the uvicorn
+        process, so any 'running' row left over from a previous process is
+        guaranteed stale. For standalone daemon runs, the daemon will
+        overwrite the row with 'completed'/'failed' when it finishes.
+
+        Returns the number of rows updated.
+        """
+        try:
+            cur = self._conn.execute(
+                "UPDATE orchestrator_runs SET status='interrupted', completed_at=datetime('now') "
+                "WHERE status='running'"
+            )
+            self._conn.commit()
+            return cur.rowcount
+        except Exception:
+            return 0
+
+    def get_orchestrator_status(self) -> dict:
+        """Return current and recent orchestrator run info for the pipeline view."""
+        def _parse(row) -> dict | None:
+            if row is None:
+                return None
+            d = dict(row)
+            for field in ("summary_json", "stage_timings_json", "errors_json"):
+                raw = d.pop(field, None)
+                key = field.replace("_json", "")
+                if raw:
+                    try:
+                        d[key] = json.loads(raw)
+                    except Exception:
+                        d[key] = None
+                else:
+                    d[key] = None
+            return d
+
+        current = self._conn.execute(
+            "SELECT * FROM orchestrator_runs WHERE status='running' "
+            "ORDER BY started_at DESC LIMIT 1"
+        ).fetchone()
+
+        last_done = self._conn.execute(
+            "SELECT * FROM orchestrator_runs WHERE status IN ('completed','failed') "
+            "ORDER BY completed_at DESC LIMIT 1"
+        ).fetchone()
+
+        recent = self._conn.execute(
+            "SELECT id, started_at, completed_at, status, errors_json, summary_json, stage_timings_json "
+            "FROM orchestrator_runs ORDER BY started_at DESC LIMIT 20"
+        ).fetchall()
+
+        return {
+            "is_running": current is not None,
+            "current": _parse(current),
+            "last_completed": _parse(last_done),
+            "recent_runs": [_parse(dict(r)) for r in recent],
+        }
+
     def get_companies_with_board_token(self, ats_type: str) -> list[dict]:
         """Return [{name, board_token}] for all companies with a stored board token.
 

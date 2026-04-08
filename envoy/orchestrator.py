@@ -16,9 +16,13 @@ Cycle steps:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import signal
+import sqlite3
 import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,6 +56,112 @@ if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger("envoy.orchestrator")
+
+
+class _OrchestratorTracker:
+    """Writes cycle status to the orchestrator_runs table.
+
+    Uses its own sqlite3 connection so it doesn't interfere with the main
+    DatabaseTracker connection. WAL mode makes concurrent access safe.
+    """
+
+    def __init__(self, db_path: Path) -> None:
+        self._db_path = db_path
+        self._run_id: int | None = None
+        self._errors: list[dict] = []
+        self._stage_timings: dict[str, dict] = {}
+        self._stage_start: float | None = None
+        self._current_stage: str | None = None
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self._db_path))
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def start_run(self) -> None:
+        self._errors = []
+        self._stage_timings = {}
+        self._current_stage = None
+        self._stage_start = None
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO orchestrator_runs (started_at, status) VALUES (datetime('now'), 'running')"
+            )
+            self._run_id = cur.lastrowid
+        from envoy.events import EventEmitter, set_emitter
+        set_emitter(EventEmitter(self._db_path, self._run_id))
+
+    def start_stage(self, stage: str) -> None:
+        if self._current_stage and self._stage_start is not None:
+            elapsed = time.time() - self._stage_start
+            self._stage_timings[self._current_stage] = {"duration_seconds": round(elapsed, 1)}
+        self._current_stage = stage
+        self._stage_start = time.time()
+        if self._run_id is None:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE orchestrator_runs SET current_stage=?, stage_started_at=datetime('now'), "
+                "stage_timings_json=? WHERE id=?",
+                (stage, json.dumps(self._stage_timings), self._run_id),
+            )
+        from envoy.events import emit
+        emit("stage_change", {"stage": stage})
+
+    def add_error(self, stage: str, message: str) -> None:
+        self._errors.append({
+            "stage": stage,
+            "message": str(message)[:500],
+            "ts": datetime.now(timezone.utc).isoformat(),
+        })
+        if self._run_id is None:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE orchestrator_runs SET errors_json=? WHERE id=?",
+                (json.dumps(self._errors), self._run_id),
+            )
+
+    def complete_run(self, summary: dict) -> None:
+        if self._current_stage and self._stage_start is not None:
+            elapsed = time.time() - self._stage_start
+            self._stage_timings[self._current_stage] = {"duration_seconds": round(elapsed, 1)}
+        if self._run_id is None:
+            return
+        from envoy.events import emit, set_emitter
+        emit("run_complete", summary)
+        set_emitter(None)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE orchestrator_runs SET status='completed', completed_at=datetime('now'), "
+                "current_stage=NULL, stage_started_at=NULL, summary_json=?, "
+                "stage_timings_json=?, errors_json=? WHERE id=?",
+                (
+                    json.dumps(summary),
+                    json.dumps(self._stage_timings),
+                    json.dumps(self._errors),
+                    self._run_id,
+                ),
+            )
+
+    def fail_run(self, error: str) -> None:
+        final_errors = self._errors + [{
+            "stage": self._current_stage or "unknown",
+            "message": str(error)[:500],
+            "ts": datetime.now(timezone.utc).isoformat(),
+        }]
+        from envoy.events import emit, set_emitter
+        emit("run_failed", {"stage": self._current_stage or "unknown", "error": str(error)[:500]})
+        set_emitter(None)
+        if self._run_id is None:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE orchestrator_runs SET status='failed', completed_at=datetime('now'), "
+                "current_stage=NULL, stage_started_at=NULL, errors_json=? WHERE id=?",
+                (json.dumps(final_errors), self._run_id),
+            )
 
 
 class Orchestrator:
@@ -107,6 +217,9 @@ class Orchestrator:
 
         # Email monitor — optional; skipped if credentials/profile unavailable
         self._monitor = self._init_email_monitor()
+
+        # Orchestrator run tracker — writes stage transitions to orchestrator_runs table
+        self._tracker = _OrchestratorTracker(db.path)
 
     # ------------------------------------------------------------------
     # Initialisation helpers
@@ -213,44 +326,76 @@ class Orchestrator:
     # ------------------------------------------------------------------
 
     def _run_cycle(self) -> dict:
-        discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
-        scoring_summary = self._rescore_stale()
+        self._tracker.start_run()
+        try:
+            self._tracker.start_stage("discovery")
+            try:
+                discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
+            except Exception as exc:
+                self._tracker.add_error("discovery", str(exc))
+                discovery_summary = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 1}
+                logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
 
-        candidate = load_profile(self._db)
-        if candidate is None:
-            logger.warning(
-                "No candidate profile found — skipping application steps",
-                extra={"phase": "orchestrator", "action": "no_profile"},
-            )
-            return {
+            self._tracker.start_stage("scoring")
+            try:
+                scoring_summary = self._rescore_stale()
+            except Exception as exc:
+                self._tracker.add_error("scoring", str(exc))
+                scoring_summary = {"rescored": 0, "disqualified": 0}
+                logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
+
+            candidate = load_profile(self._db)
+            if candidate is None:
+                logger.warning(
+                    "No candidate profile found — skipping application steps",
+                    extra={"phase": "orchestrator", "action": "no_profile"},
+                )
+                result = {
+                    **discovery_summary,
+                    **scoring_summary,
+                    "retried": 0,
+                    "retry_failed": 0,
+                    "applied": 0,
+                    "needs_input": 0,
+                    "apply_failed": 0,
+                }
+                self._tracker.complete_run(result)
+                return result
+
+            runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm, self._notifier)
+
+            self._tracker.start_stage("retry")
+            retried, retry_failed = self._retry_needs_input(runner)
+            if retry_failed:
+                self._tracker.add_error("retry", f"{retry_failed} retry attempt(s) failed")
+
+            self._tracker.start_stage("applying")
+            applied, needs_input, apply_failed = self._apply_to_candidates(runner)
+            if apply_failed:
+                self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
+
+            self._tracker.start_stage("email")
+            emails = self._poll_email()
+
+            self._tracker.start_stage("offerzen")
+            offerzen = self._monitor_offerzen()
+
+            summary = {
                 **discovery_summary,
                 **scoring_summary,
-                "retried": 0,
-                "retry_failed": 0,
-                "applied": 0,
-                "needs_input": 0,
-                "apply_failed": 0,
+                "retried": retried,
+                "retry_failed": retry_failed,
+                "applied": applied,
+                "needs_input": needs_input,
+                "apply_failed": apply_failed,
+                "emails_processed": len(emails),
+                **offerzen,
             }
-
-        runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm, self._notifier)
-
-        retried, retry_failed = self._retry_needs_input(runner)
-        applied, needs_input, apply_failed = self._apply_to_candidates(runner)
-
-        emails = self._poll_email()
-        offerzen = self._monitor_offerzen()
-
-        return {
-            **discovery_summary,
-            **scoring_summary,
-            "retried": retried,
-            "retry_failed": retry_failed,
-            "applied": applied,
-            "needs_input": needs_input,
-            "apply_failed": apply_failed,
-            "emails_processed": len(emails),
-            **offerzen,
-        }
+            self._tracker.complete_run(summary)
+            return summary
+        except Exception as exc:
+            self._tracker.fail_run(str(exc))
+            raise
 
     # ------------------------------------------------------------------
     # Rescore

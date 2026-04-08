@@ -96,7 +96,12 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
-        for term in search_terms:
+        for i, term in enumerate(search_terms, 1):
+            logger.info(
+                "CareerJunction: searching '%s' (%d/%d)",
+                term, i, len(search_terms),
+                extra={"phase": "discovery", "action": "term_search"},
+            )
             raw_urls = self._scrape_search_pages(term, results_wanted)
             for url, metadata in raw_urls:
                 job_id = _extract_job_id(url)

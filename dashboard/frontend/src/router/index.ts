@@ -9,6 +9,7 @@ const router = createRouter({
     { path: '/', component: OverviewView },
     { path: '/pipeline', component: PipelineView },
     { path: '/companies', component: CompaniesView },
+    { path: '/orchestrator', component: () => import('../views/OrchestratorView.vue') },
     { path: '/profile',  component: () => import('../views/ProfileView.vue') },
     { path: '/settings', component: () => import('../views/SettingsView.vue') },
   ],

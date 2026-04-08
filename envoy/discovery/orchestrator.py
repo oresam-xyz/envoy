@@ -106,6 +106,15 @@ class DiscoveryOrchestrator:
             )
             result = self._handler.process(jobs, source=name, skip_enrichment=skip_enrichment)
             self._merge(summary, result)
+            from envoy.events import emit
+            emit("adapter_complete", {
+                "adapter": name,
+                "fetched": len(jobs),
+                "new": result.new,
+                "duplicates": result.duplicates,
+                "total_new": summary.new,
+                "total_discovered": summary.discovered,
+            })
 
         # Pass 3: fetch secondaries concurrently (board tokens now in DB)
         if limit is None or summary.new < limit:
@@ -126,6 +135,15 @@ class DiscoveryOrchestrator:
                 )
                 result = self._handler.process(jobs, source=name, skip_enrichment=skip_enrichment)
                 self._merge(summary, result)
+                from envoy.events import emit
+                emit("adapter_complete", {
+                    "adapter": name,
+                    "fetched": len(jobs),
+                    "new": result.new,
+                    "duplicates": result.duplicates,
+                    "total_new": summary.new,
+                    "total_discovered": summary.discovered,
+                })
 
         logger.info(
             "Discovery complete: %d discovered, %d new, %d duplicates, "
@@ -168,10 +186,14 @@ class DiscoveryOrchestrator:
             return results
 
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            future_to_meta = {
-                pool.submit(adapter.fetch): (adapter.name, adapter.skip_enrichment)
-                for adapter in adapters
-            }
+            future_to_meta: dict = {}
+            for adapter in adapters:
+                logger.info(
+                    "Fetching from %s…",
+                    adapter.name,
+                    extra={"phase": "discovery", "action": "adapter_start", "adapter": adapter.name},
+                )
+                future_to_meta[pool.submit(adapter.fetch)] = (adapter.name, adapter.skip_enrichment)
             for future in as_completed(future_to_meta):
                 name, skip_enrichment = future_to_meta[future]
                 try:

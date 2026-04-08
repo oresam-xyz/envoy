@@ -2,26 +2,35 @@
 import { computed, onMounted, onUnmounted } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useOverviewStore } from '../stores/overview'
+import { useOrchestratorStore } from '../stores/orchestrator'
 
 const store = useOverviewStore()
+const orchStore = useOrchestratorStore()
 const route = useRoute()
 const blockedCount = computed(() => store.blockedCount)
 const needsAttention = computed(() => store.data?.needs_attention ?? 0)
 const navBadge = computed(() => blockedCount.value + needsAttention.value)
 
-onMounted(() => store.startPolling())
-onUnmounted(() => store.stopPolling())
+onMounted(() => {
+  store.startPolling()
+  orchStore.startPolling()
+})
+onUnmounted(() => {
+  store.stopPolling()
+  orchStore.stopPolling()
+})
 
 function isActive(path: string) {
   return route.path === path
 }
 
 const links = [
-  { to: '/',          label: 'Overview' },
-  { to: '/pipeline',  label: 'Pipeline' },
-  { to: '/companies', label: 'Companies' },
-  { to: '/profile',   label: 'Profile' },
-  { to: '/settings',  label: 'Settings' },
+  { to: '/',             label: 'Overview' },
+  { to: '/pipeline',     label: 'Pipeline' },
+  { to: '/orchestrator', label: 'Orchestrator' },
+  { to: '/companies',    label: 'Companies' },
+  { to: '/profile',      label: 'Profile' },
+  { to: '/settings',     label: 'Settings' },
 ]
 </script>
 
@@ -58,6 +67,11 @@ const links = [
         >
           {{ navBadge > 9 ? '9+' : navBadge }}
         </span>
+        <span
+          v-if="link.label === 'Orchestrator' && orchStore.isRunning"
+          class="ml-auto w-2 h-2 rounded-full bg-cyber-cyan"
+          style="animation: pulse 2s ease-in-out infinite"
+        />
       </RouterLink>
     </div>
 

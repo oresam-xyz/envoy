@@ -51,6 +51,9 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     llm = LLMClient(config.llm.base_url, config.llm.model)
     rescored = disqualified = 0
 
+    total = len(rows)
+    from envoy.events import emit
+
     for row in rows:
         try:
             job = row_to_job(row)
@@ -70,31 +73,38 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                     scored_at=True, score_candidate_hash=c_hash,
                 )
                 disqualified += 1
-                continue
+            else:
+                result = analyse_job_llm(job, company, profile, llm, weights=config.scoring.weights)
 
-            result = analyse_job_llm(job, company, profile, llm, weights=config.scoring.weights)
+                db.update_job_role_type(
+                    row["id"],
+                    result["role_type"],
+                    day_rate=result.get("day_rate"),
+                    contract_length=result.get("contract_length"),
+                    inside_ir35=result.get("inside_ir35"),
+                )
+                breakdown = {
+                    "final_score": result["score"],
+                    "status": "active",
+                    "disqualify_reason": None,
+                    "llm_reasoning": result["reasoning"],
+                    "signals": [],
+                }
+                db.update_job_score(
+                    row["id"], result["score"], breakdown, "active", None,
+                    scored_at=True, score_candidate_hash=c_hash,
+                )
+                if company.id is not None:
+                    db.update_company_match_score(company.id, result["score"])
+                rescored += 1
 
-            db.update_job_role_type(
-                row["id"],
-                result["role_type"],
-                day_rate=result.get("day_rate"),
-                contract_length=result.get("contract_length"),
-                inside_ir35=result.get("inside_ir35"),
-            )
-            breakdown = {
-                "final_score": result["score"],
-                "status": "active",
-                "disqualify_reason": None,
-                "llm_reasoning": result["reasoning"],
-                "signals": [],
-            }
-            db.update_job_score(
-                row["id"], result["score"], breakdown, "active", None,
-                scored_at=True, score_candidate_hash=c_hash,
-            )
-            if company.id is not None:
-                db.update_company_match_score(company.id, result["score"])
-            rescored += 1
+            done = rescored + disqualified
+            if done % 25 == 0:
+                emit("scoring_progress", {
+                    "rescored": rescored,
+                    "disqualified": disqualified,
+                    "total": total,
+                })
 
         except Exception:
             logger.exception("rescore_stale: failed for job id=%d", row["id"])

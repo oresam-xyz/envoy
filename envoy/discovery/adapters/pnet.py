@@ -113,10 +113,15 @@ class PNetAdapter(BaseDiscoveryAdapter):
             extra={"phase": "discovery", "action": "fetch_start"},
         )
 
-        for term in search_terms:
+        for i, term in enumerate(search_terms, 1):
             if len(jobs) >= results_wanted:
                 break
 
+            logger.info(
+                "PNet: searching '%s' (%d/%d)",
+                term, i, len(search_terms),
+                extra={"phase": "discovery", "action": "term_search"},
+            )
             keyword_slug = _to_keyword_slug(term)
             listing_urls = self._collect_listing_urls(
                 keyword_slug, age_filter, results_wanted - len(jobs)
@@ -231,6 +236,8 @@ class PNetAdapter(BaseDiscoveryAdapter):
                     url,
                     extra={"phase": "discovery", "action": "http_error"},
                 )
+                if exc.response.status_code in (404, 410):
+                    break  # listing removed/gone — no point retrying
                 if exc.response.status_code == 429:
                     break  # rate-limited — stop retrying this URL
             except httpx.RequestError as exc:

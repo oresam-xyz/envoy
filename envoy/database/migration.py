@@ -592,3 +592,48 @@ def apply_tags_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_orchestrator_migration(db_path)
+
+
+def apply_orchestrator_migration(db_path: Path) -> None:
+    """Add orchestrator_runs table for live pipeline status tracking.
+
+    Idempotent: safe to call on any existing database.
+
+    orchestrator_runs tracks every cycle the orchestrator runs — current stage,
+    per-stage timings, errors, and the final summary. The dashboard reads this
+    table to render the live pipeline flow view.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS orchestrator_runs (
+                id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at         TEXT NOT NULL,
+                completed_at       TEXT,
+                status             TEXT NOT NULL DEFAULT 'running',
+                current_stage      TEXT,
+                stage_started_at   TEXT,
+                cycle_number       INTEGER NOT NULL DEFAULT 1,
+                summary_json       TEXT,
+                stage_timings_json TEXT,
+                errors_json        TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS run_events (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id  INTEGER NOT NULL,
+                ts      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                type    TEXT NOT NULL,
+                payload TEXT NOT NULL DEFAULT '{}'
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_run_events_run_id ON run_events(run_id)"
+        )
+        conn.commit()
+    finally:
+        conn.close()

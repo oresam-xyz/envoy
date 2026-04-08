@@ -1,6 +1,7 @@
 export interface SalaryBand {
   band: string
   count: number
+  avg_score?: number | null
 }
 
 export interface SalarySeries {

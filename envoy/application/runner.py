@@ -145,6 +145,14 @@ class ApplicationRunner:
             logger.info(
                 "Application %s needs_input — %d blocked question(s)", app_id, len(blocked)
             )
+            from envoy.events import emit
+            emit("application_event", {
+                "job_id": job_id,
+                "title": job.get("title") or "",
+                "company": job.get("company") or "",
+                "state": "needs_input",
+                "blocked": len(blocked),
+            })
             return "needs_input"
 
         # 7. Tailor resume (best-effort — falls back to original on any failure)
@@ -268,6 +276,13 @@ class ApplicationRunner:
                 logger.info(
                     "Application %s submitted (external_id=%s)", app_id, result.external_id
                 )
+                from envoy.events import emit
+                emit("application_event", {
+                    "job_id": job_id,
+                    "title": job.get("title") or "",
+                    "company": job.get("company") or "",
+                    "state": "submitted",
+                })
                 return "submitted"
 
             raise RuntimeError(
