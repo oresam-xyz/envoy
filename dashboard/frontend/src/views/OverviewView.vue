@@ -215,7 +215,7 @@ async function addSkill(skill: string) {
       <div class="flex items-center gap-3 px-5 py-3 border-b border-cyan-900/30">
         <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase">Qualifying Jobs</h2>
         <span class="text-xs font-mono text-cyber-cyan tabular-nums">{{ data.qualifying }}</span>
-        <RouterLink to="/jobs" class="ml-auto text-xs font-mono text-gray-600 hover:text-cyber-cyan transition-colors">
+        <RouterLink to="/pipeline?tab=qualifying" class="ml-auto text-xs font-mono text-gray-600 hover:text-cyber-cyan transition-colors">
           View all →
         </RouterLink>
       </div>
@@ -223,7 +223,7 @@ async function addSkill(skill: string) {
         <RouterLink
           v-for="job in data.qualifying_jobs"
           :key="job.id"
-          :to="`/jobs?highlight=${job.id}`"
+          :to="`/pipeline?tab=qualifying`"
           class="flex items-center gap-3 px-5 py-2.5 hover:bg-cyan-900/10 transition-colors group"
         >
           <!-- Score badge -->

@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import type { JobSummary, JobDetail, ApplicationDetail } from '../types'
 import SidePanel from '../components/SidePanel.vue'
 import ScoreBreakdown from '../components/ScoreBreakdown.vue'
 import EmailQueue from '../components/EmailQueue.vue'
 import { useOverviewStore } from '../stores/overview'
 
-type Tab = 'all' | 'discovered' | 'applied' | 'active'
+type Tab = 'all' | 'qualifying' | 'discovered' | 'applied' | 'active'
 
 const store = useOverviewStore()
+const route = useRoute()
 
 // Tabs
 const activeTab = ref<Tab>('all')
+
+// Score threshold for the qualifying tab (loaded from settings)
+const qualifyingThreshold = ref(0.6)
 
 // Filters
 const search = ref('')
@@ -133,7 +138,11 @@ async function loadJobs() {
   if (roleType.value)           params.set('role_type', roleType.value)
   if (emailStatusFilter.value)  params.set('email_status', emailStatusFilter.value)
   if (minScore.value !== null)  params.set('min_score', String(minScore.value))
-  if (activeTab.value !== 'all') params.set('stage', activeTab.value)
+  if (activeTab.value === 'qualifying') {
+    params.set('min_score', String(qualifyingThreshold.value))
+  } else if (activeTab.value !== 'all') {
+    params.set('stage', activeTab.value)
+  }
 
   try {
     const res = await fetch(`/api/jobs?${params}`)
@@ -213,7 +222,20 @@ watch(page, () => {
   loadJobs()
 })
 
-onMounted(() => {
+onMounted(async () => {
+  // Load score threshold from settings
+  try {
+    const res = await fetch('/api/settings')
+    const s = await res.json()
+    if (s.min_match_score != null) qualifyingThreshold.value = s.min_match_score
+  } catch { /* use default */ }
+
+  // Honour ?tab= query param (e.g. from Overview "View all" link)
+  const tabParam = route.query.tab as string | undefined
+  if (tabParam && ['all', 'qualifying', 'discovered', 'applied', 'active'].includes(tabParam)) {
+    activeTab.value = tabParam as Tab
+  }
+
   loadJobs()
 })
 </script>
@@ -307,7 +329,7 @@ onMounted(() => {
       <!-- Tab bar -->
       <div class="flex gap-1 border-b border-cyan-900/40 px-4 pt-3 shrink-0 bg-gray-950/30">
         <button
-          v-for="tab in (['all', 'discovered', 'applied', 'active'] as Tab[])"
+          v-for="tab in (['all', 'qualifying', 'discovered', 'applied', 'active'] as Tab[])"
           :key="tab"
           class="px-4 py-2 text-sm font-cyber font-medium tracking-wide border-b-2 transition-colors capitalize whitespace-nowrap"
           :class="activeTab === tab
@@ -315,7 +337,13 @@ onMounted(() => {
             : 'border-transparent text-gray-400 hover:text-gray-200'"
           @click="activeTab = tab"
         >
-          {{ tab === 'active' ? 'Interview / Offer' : tab.charAt(0).toUpperCase() + tab.slice(1) }}
+          <template v-if="tab === 'qualifying'">
+            Qualifying
+            <span class="ml-1 text-xs font-mono text-cyber-cyan/70">{{ store.data?.qualifying ?? '' }}</span>
+          </template>
+          <template v-else>
+            {{ tab === 'active' ? 'Interview / Offer' : tab.charAt(0).toUpperCase() + tab.slice(1) }}
+          </template>
         </button>
       </div>
 
