@@ -41,7 +41,7 @@ _STATE_TRANSITIONS: dict[str, set[str]] = {
     "form_fetched":         {"needs_input", "ready_to_submit"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
-    "awaiting_approval":    {"pending", "rejected"},
+    "awaiting_approval":    {"submitted", "rejected"},
     "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
     "assessment_sent":      {"rejected", "interview_scheduled"},
     "interview_scheduled":  {"rejected", "offer_received"},
@@ -1534,7 +1534,9 @@ class DatabaseTracker:
                 (type,),
             ).fetchall()
         return self._conn.execute(
-            "SELECT * FROM review_queue WHERE status = 'pending' ORDER BY created_at ASC"
+            "SELECT * FROM review_queue WHERE status = 'pending'"
+            " AND type != 'outreach_contact'"
+            " ORDER BY created_at ASC"
         ).fetchall()
 
     def count_pending_review_items(self) -> int:

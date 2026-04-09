@@ -24,7 +24,6 @@ function isDraft(item: QueueItem)   { return item.kind === 'outreach_draft' || i
 
 // ── Mappers ───────────────────────────────────────────────────────
 const KIND_BADGE: Record<QueueItemKind, string> = {
-  contact_lookup:  'Contact Lookup',
   outreach_draft:  'Outreach Draft',
   inbound_reply:   'Inbound Reply',
   interview_slot:  'Interview Slot',
@@ -34,7 +33,6 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
 }
 
 const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
-  outreach_contact: 'contact_lookup',
   outreach_draft:   'outreach_draft',
   inbound_reply:    'inbound_reply',
   interview_slot:   'interview_slot',
@@ -42,13 +40,12 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
 
 function mapReviewItem(r: ReviewItem): QueueItem {
   const p = r.payload_original as Record<string, unknown>
-  const kind = REVIEW_KIND_MAP[r.type] ?? 'contact_lookup'
-  const isDraftKind = kind === 'outreach_draft' || kind === 'inbound_reply'
+  const kind = REVIEW_KIND_MAP[r.type] ?? 'outreach_draft'
   return {
     key:       `review_${r.id}`,
     kind,
     title:     (p?.company_name as string) ?? `#${r.entity_id}`,
-    subtitle:  isDraftKind ? (p?.to as string ?? '') : (p?.found_email as string ?? ''),
+    subtitle:  (p?.to as string ?? ''),
     timestamp: r.created_at,
     badge:     KIND_BADGE[kind],
     data:      r,
@@ -98,7 +95,6 @@ const KIND_PRIORITY: Record<QueueItemKind, number> = {
   attention_email:  2,
   outreach_draft:   3,
   inbound_reply:    3,
-  contact_lookup:   3,
   interview_slot:   3,
 }
 
@@ -184,11 +180,27 @@ const selected = ref<QueueItem | null>(null)
 const editedTo      = ref('')
 const editedSubject = ref('')
 const editedBody    = ref('')
-const editedEmail   = ref('')
 
 // Blocked app answer state
 const draftAnswers = ref<Record<number, string>>({})
 const resolving    = ref(false)
+
+// Pending approval detail (fetched on panel open)
+const pendingAppDetail = ref<{
+  apply_url: string | null
+  cover_letter: string | null
+  submitted_answers: Array<{ name: string; value: string; source: string; confidence: number }> | null
+} | null>(null)
+const pendingDetailLoading = ref(false)
+const coverLetterCopied = ref(false)
+
+function copyToClipboard(text: string | null) {
+  if (!text) return
+  navigator.clipboard.writeText(text).then(() => {
+    coverLetterCopied.value = true
+    setTimeout(() => { coverLetterCopied.value = false }, 2000)
+  })
+}
 
 // Shared action state
 const actionPending = ref(false)
@@ -201,6 +213,7 @@ function showToast(msg: string) {
 
 function openItem(item: QueueItem) {
   selected.value = item
+  pendingAppDetail.value = null
 
   if (isDraft(item)) {
     const r = asReview(item)
@@ -208,29 +221,41 @@ function openItem(item: QueueItem) {
     editedTo.value      = p?.to      as string ?? ''
     editedSubject.value = p?.subject as string ?? ''
     editedBody.value    = p?.body    as string ?? ''
-  } else if (item.kind === 'contact_lookup') {
-    const r = asReview(item)
-    const p = (r.payload_edited ?? r.payload_original) as Record<string, unknown>
-    editedEmail.value = (p?.confirmed_email as string) || (p?.found_email as string) || ''
+  } else if (item.kind === 'pending_approval') {
+    const p = asPending(item)
+    pendingDetailLoading.value = true
+    fetch(`/api/applications/${p.id}`)
+      .then(r => r.json())
+      .then(data => {
+        pendingAppDetail.value = {
+          apply_url: data.apply_url ?? p.apply_url ?? null,
+          cover_letter: data.cover_letter ?? null,
+          submitted_answers: data.submitted_answers ?? null,
+        }
+      })
+      .catch(() => {
+        pendingAppDetail.value = { apply_url: p.apply_url ?? null, cover_letter: null, submitted_answers: null }
+      })
+      .finally(() => { pendingDetailLoading.value = false })
   }
 }
 
 function closePanel() {
   selected.value = null
+  pendingAppDetail.value = null
+  coverLetterCopied.value = false
   draftAnswers.value = {}
-  editedTo.value = editedSubject.value = editedBody.value = editedEmail.value = ''
+  editedTo.value = editedSubject.value = editedBody.value = ''
 }
 
 // ── Review item actions ───────────────────────────────────────────
 async function saveReviewEdit(item: QueueItem) {
   const r = asReview(item)
-  const payload = { ...(r.payload_edited ?? r.payload_original) }
-  if (isDraft(item)) {
-    payload.to      = editedTo.value
-    payload.subject = editedSubject.value
-    payload.body    = editedBody.value
-  } else {
-    payload.confirmed_email = editedEmail.value
+  const payload = {
+    ...(r.payload_edited ?? r.payload_original),
+    to:      editedTo.value,
+    subject: editedSubject.value,
+    body:    editedBody.value,
   }
   await fetch(`/api/review/${r.id}`, {
     method: 'PUT',
@@ -248,7 +273,7 @@ async function approveReview() {
     const r = asReview(selected.value)
     const res = await fetch(`/api/review/${r.id}/approve`, { method: 'POST' })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    showToast(isDraft(selected.value) ? 'Approved — email sent' : 'Approved — contact stored')
+    showToast('Approved — email sent')
     closePanel()
     await fetchReviewItems()
   } catch (e: unknown) {
@@ -299,7 +324,7 @@ async function resolveBlocked() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const result = await r.json()
     showToast(result.remaining_blocked === 0
-      ? 'Resolved — re-queued for submission'
+      ? 'Resolved — ready for manual apply'
       : `Saved · ${result.remaining_blocked} question(s) remaining`)
     if (result.remaining_blocked === 0) closePanel()
     await fetchBlocked()
@@ -317,7 +342,7 @@ async function approvePending(item: QueueItem) {
     const p = asPending(item)
     const res = await fetch(`/api/applications/${p.id}/approve`, { method: 'POST' })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    showToast('Approved — queued for submission')
+    showToast('Marked as applied')
     closePanel()
     await fetchBlocked()
   } catch (e: unknown) {
@@ -363,19 +388,7 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   attention_email:  'color:#e040fb;border-color:rgba(224,64,251,0.25)',
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
-  contact_lookup:   'color:#39ff14;border-color:rgba(57,255,20,0.4)',
   interview_slot:   'color:#888;border-color:rgba(136,136,136,0.4)',
-}
-
-function confColour(conf: number | null): string {
-  if (conf === null) return '#888'
-  if (conf >= 0.8) return '#39ff14'
-  if (conf >= 0.65) return '#ffab00'
-  return '#e040fb'
-}
-
-function fmtConf(conf: number | null): string {
-  return conf !== null ? `${Math.round(conf * 100)}%` : '—'
 }
 
 function relTime(iso: string): string {
@@ -435,7 +448,6 @@ onMounted(fetchAll)
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
             <option value="inbound_reply">Inbound Reply</option>
-            <option value="contact_lookup">Contact Lookup</option>
             <option value="interview_slot">Interview Slot</option>
           </select>
           <button
@@ -515,20 +527,11 @@ onMounted(fetchAll)
                       style="color:#888;border:1px solid #444;"
                     >DISMISS</button>
 
-                    <!-- Pending approval: approve/reject inline -->
+                    <!-- Pending approval: open panel for cheat-sheet -->
                     <template v-else-if="item.kind === 'pending_approval'">
-                      <button
-                        @click="approvePending(item)"
-                        :disabled="actionPending"
-                        class="px-2.5 py-1 text-[10px] font-cyber font-bold tracking-widest rounded transition-all mr-1 disabled:opacity-40"
-                        style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
-                      >APPROVE</button>
-                      <button
-                        @click="rejectPending(item)"
-                        :disabled="actionPending"
-                        class="px-2.5 py-1 text-[10px] font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
-                        style="background:rgba(224,64,251,0.1);color:#e040fb;border:1px solid rgba(224,64,251,0.4);"
-                      >REJECT</button>
+                      <span class="text-[10px] font-mono text-cyber-magenta/70 hover:text-cyber-magenta transition-colors">
+                        Apply →
+                      </span>
                     </template>
 
                     <!-- Everything else: open panel -->
@@ -584,48 +587,8 @@ onMounted(fetchAll)
         <!-- Panel body -->
         <div class="flex-1 overflow-auto p-5 space-y-5">
 
-          <!-- ── contact_lookup ─────────────────────────────────── -->
-          <template v-if="selected.kind === 'contact_lookup'">
-            <div>
-              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Company</div>
-              <div class="font-cyber text-gray-100">{{ selected.title }}</div>
-            </div>
-            <div class="flex gap-6">
-              <div>
-                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Confidence</div>
-                <span :style="{ color: confColour(asReview(selected).confidence) }" class="font-bold font-mono">
-                  {{ fmtConf(asReview(selected).confidence) }}
-                </span>
-              </div>
-              <div>
-                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Source</div>
-                <span class="font-mono text-gray-300 text-xs">
-                  {{ (asReview(selected).payload_original as Record<string,unknown>)?.source ?? '—' }}
-                </span>
-              </div>
-            </div>
-            <div v-if="asReview(selected).reason">
-              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Reason</div>
-              <div class="text-xs font-mono text-gray-400">{{ asReview(selected).reason }}</div>
-            </div>
-            <div>
-              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Contact Email</div>
-              <input
-                v-model="editedEmail"
-                type="email"
-                :disabled="asReview(selected).status !== 'pending'"
-                class="w-full text-sm font-mono bg-gray-800 border border-cyan-900/50 text-gray-200 px-3 py-2 rounded focus:outline-none focus:border-cyber-cyan disabled:opacity-50"
-                placeholder="email@domain.com"
-              />
-            </div>
-            <div>
-              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Payload</div>
-              <pre class="text-[10px] font-mono text-gray-500 bg-gray-950 rounded p-3 overflow-auto max-h-40 whitespace-pre-wrap">{{ JSON.stringify(asReview(selected).payload_original, null, 2) }}</pre>
-            </div>
-          </template>
-
           <!-- ── outreach_draft / inbound_reply ─────────────────── -->
-          <template v-else-if="isDraft(selected)">
+          <template v-if="isDraft(selected)">
             <div>
               <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Company</div>
               <div class="font-cyber text-gray-100">{{ selected.title }}</div>
@@ -701,9 +664,80 @@ onMounted(fetchAll)
               <div class="font-cyber text-gray-100">{{ asPending(selected).job_title }}</div>
               <div class="text-xs font-mono text-gray-500 mt-0.5">@ {{ asPending(selected).company_name }}</div>
             </div>
-            <p class="text-xs font-mono text-gray-500">
-              This application is awaiting your approval before submission.
-            </p>
+
+            <!-- Apply URL + Tailored CV -->
+            <div class="space-y-2">
+              <div v-if="asPending(selected).apply_url || pendingAppDetail?.apply_url">
+                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1.5">Apply URL</div>
+                <a
+                  :href="pendingAppDetail?.apply_url ?? asPending(selected).apply_url ?? ''"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="flex items-center gap-2 w-full px-3 py-2 rounded text-xs font-cyber font-bold tracking-widest transition-all"
+                  style="background:rgba(0,229,255,0.08);color:#00e5ff;border:1px solid rgba(0,229,255,0.35);"
+                >
+                  <span>OPEN APPLY URL</span>
+                  <span class="ml-auto text-[10px] opacity-60">↗</span>
+                </a>
+              </div>
+              <div>
+                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1.5">Tailored CV</div>
+                <a
+                  :href="`/api/applications/${asPending(selected).id}/cv.pdf`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="flex items-center gap-2 w-full px-3 py-2 rounded text-xs font-cyber font-bold tracking-widest transition-all"
+                  style="background:rgba(57,255,20,0.06);color:#39ff14;border:1px solid rgba(57,255,20,0.3);"
+                >
+                  <span>DOWNLOAD TAILORED CV</span>
+                  <span class="ml-auto text-[10px] opacity-60">⬇</span>
+                </a>
+              </div>
+            </div>
+
+            <!-- Loading state -->
+            <div v-if="pendingDetailLoading" class="text-xs font-mono text-gray-600 animate-pulse">
+              Loading prep details…
+            </div>
+
+            <!-- Answer cheat-sheet -->
+            <div v-else-if="pendingAppDetail?.submitted_answers?.length">
+              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-2">Answer Cheat-Sheet</div>
+              <div class="space-y-2">
+                <div
+                  v-for="ans in pendingAppDetail.submitted_answers"
+                  :key="ans.name"
+                  class="rounded p-2.5"
+                  style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);"
+                >
+                  <div class="flex items-start justify-between gap-2 mb-1">
+                    <span class="text-[10px] font-mono text-gray-400 leading-tight">{{ ans.name }}</span>
+                    <span
+                      class="text-[9px] font-mono shrink-0 uppercase tracking-widest"
+                      :style="ans.source === 'profile' ? 'color:#39ff14' : ans.source === 'llm' ? 'color:#00e5ff' : 'color:#888'"
+                    >{{ ans.source }}</span>
+                  </div>
+                  <div class="text-xs font-mono text-gray-200 whitespace-pre-wrap break-words">{{ ans.value }}</div>
+                </div>
+              </div>
+            </div>
+            <div v-else-if="pendingAppDetail && !pendingAppDetail.submitted_answers?.length" class="text-xs font-mono text-gray-600">
+              No form questions — this role uses CV-only application.
+            </div>
+
+            <!-- Cover letter -->
+            <div v-if="pendingAppDetail?.cover_letter">
+              <div class="flex items-center justify-between mb-1.5">
+                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest">Cover Letter</div>
+                <button
+                  @click="copyToClipboard(pendingAppDetail.cover_letter)"
+                  class="text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 rounded transition-all"
+                  style="color:#00e5ff;border:1px solid rgba(0,229,255,0.3);background:rgba(0,229,255,0.05);"
+                  title="Copy to clipboard"
+                >{{ coverLetterCopied ? 'COPIED ✓' : 'COPY' }}</button>
+              </div>
+              <div class="text-xs font-mono text-gray-400 leading-relaxed whitespace-pre-wrap bg-gray-950 rounded p-3 max-h-48 overflow-auto">{{ pendingAppDetail.cover_letter }}</div>
+            </div>
           </template>
 
           <!-- ── attention_email ─────────────────────────────────── -->
@@ -729,26 +763,8 @@ onMounted(fetchAll)
         <!-- Panel actions -->
         <div class="px-5 py-4 border-t border-gray-800 shrink-0">
 
-          <!-- contact_lookup actions -->
-          <template v-if="selected.kind === 'contact_lookup' && asReview(selected).status === 'pending'">
-            <div class="flex gap-3">
-              <button
-                @click="approveReview"
-                :disabled="actionPending || !editedEmail"
-                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
-                style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
-              >{{ actionPending ? '…' : 'APPROVE' }}</button>
-              <button
-                @click="rejectReview"
-                :disabled="actionPending"
-                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
-                style="background:rgba(224,64,251,0.1);color:#e040fb;border:1px solid rgba(224,64,251,0.4);"
-              >{{ actionPending ? '…' : 'REJECT' }}</button>
-            </div>
-          </template>
-
           <!-- outreach_draft / inbound_reply actions -->
-          <template v-else-if="isDraft(selected) && asReview(selected).status === 'pending'">
+          <template v-if="isDraft(selected) && asReview(selected).status === 'pending'">
             <div class="flex gap-3">
               <button
                 @click="approveReview"
@@ -783,13 +799,13 @@ onMounted(fetchAll)
                 :disabled="actionPending"
                 class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
                 style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
-              >{{ actionPending ? '…' : 'APPROVE & QUEUE' }}</button>
+              >{{ actionPending ? '…' : 'MARK APPLIED' }}</button>
               <button
                 @click="rejectPending(selected)"
                 :disabled="actionPending"
                 class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
                 style="background:rgba(224,64,251,0.1);color:#e040fb;border:1px solid rgba(224,64,251,0.4);"
-              >{{ actionPending ? '…' : 'REJECT' }}</button>
+              >{{ actionPending ? '…' : 'SKIP' }}</button>
             </div>
           </template>
 

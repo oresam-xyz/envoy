@@ -69,6 +69,8 @@ _FUNDING_KEYWORDS = {
 _EXTRACTION_SCHEMA = {
     "type": "object",
     "properties": {
+        "domain": {"type": ["string", "null"]},
+        "domain_confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
         "signals": {
             "type": "array",
             "items": {
@@ -82,34 +84,68 @@ _EXTRACTION_SCHEMA = {
                 },
                 "required": ["label", "valence", "severity", "date", "confidence"],
             },
-        }
+        },
     },
-    "required": ["signals"],
+    "required": ["domain", "domain_confidence", "signals"],
 }
 
 _EXTRACTION_PROMPT = """\
-You are a business intelligence analyst extracting structured signals about a company \
-from news snippets.
+You are a business intelligence analyst. Given web search results for a company, extract:
+1. The company's official website domain
+2. Material business signals from the snippets
 
 Company under analysis: {company_name}
 
-News results:
+RAW RESULT URLS (extract the domain EXACTLY from one of these — never guess or infer):
+{urls_text}
+
+SNIPPET CONTENT:
 {snippets_text}
 
-Extract ONLY material signals about {company_name} specifically (not competitors or \
-unrelated companies with similar names). For each signal return:
+DOMAIN EXTRACTION — step by step:
+Step 1. Filter out aggregator/directory URLs: linkedin.com, wikipedia.org, github.com, \
+glassdoor, indeed, crunchbase, dnb.com, clutch.co, g2.com, grokipedia.com, reddit.com, \
+medium.com, youtube.com, instagram.com, facebook.com, twitter.com, pinterest.com, \
+amazon.com, ebay.com, softwareadvice.com, getapp, capterra, webcatalog.io, \
+welcometothejungle, himalayas.app, weworkremotely.com, remoteok.io, angel.co, \
+wellfound.com, chromewebstore.google.com, gartner.com
+
+Step 2. From the remaining URLs, pick the one whose hostname most closely matches \
+the company name "{company_name}". The match may be a slug, abbreviation, or close \
+variant (e.g. "welodata.ai" for "Welo Data", "crisp.chat" for "Crisp", \
+"telusdigital.com" for "TELUS Digital", "a.team" for "A.Team").
+
+Step 3. Strip scheme and www. prefix and any path. Return ONLY the hostname:
+  "https://www.filestage.io/pricing/" → "filestage.io"
+  "https://crisp.chat/en/" → "crisp.chat"
+  "https://a.team/" → "a.team"
+
+Step 4. Unusual TLDs (.io, .ai, .chat, .team, .computer, .co, .app, .so) ARE valid — \
+copy them EXACTLY from the URL.
+
+Step 5. If multiple non-aggregator URLs remain, prefer the shorter hostname that more \
+directly represents the company (prefer root domain over subdomain).
+
+Step 6. Only return null if ZERO non-aggregator URLs remain after filtering. \
+If even one plausible match exists, return it (with lower confidence).
+
+domain_confidence: 0.95 = unambiguous homepage; 0.80 = company subdomain or about page; \
+0.65 = plausible but not certain; 0.0 = null only.
+
+SIGNAL EXTRACTION:
+Extract ONLY material events about {company_name} (not competitors or unrelated companies):
 - label: concise factual description (max 15 words)
-- valence: "positive", "negative", or "neutral"
-- severity: "high" (major business event), "medium" (notable development), "low" (minor mention)
-- date: most specific date from the snippet (YYYY-MM or YYYY-MM-DD); use empty string if unknown
-- confidence: 0.0–1.0 (how certain you are this signal is accurate and about {company_name})
+- valence: "positive" | "negative" | "neutral"
+- severity: "high" (major business event) | "medium" (notable) | "low" (minor)
+- date: YYYY-MM or YYYY-MM-DD; empty string if unknown
+- confidence: 0.0–1.0
 
 Do NOT invent signals not directly supported by the snippets.
-If a snippet is about a different company with a similar name, set confidence below 0.5 or omit.
-Return {{"signals": []}} if no material signals are found.
+Return {{"domain": null, "domain_confidence": 0.0, "signals": []}} if nothing material found.
+Layoffs, funding rounds, executive departures, regulatory actions, acquisitions are material.
 
-Layoffs, funding rounds, executive departures, regulatory actions, acquisitions, and \
-product launches are always material. Generic industry commentary is not.
+Return ONLY valid JSON, no markdown fences:
+{{"domain": "<exact hostname or null>", "domain_confidence": <float>, "signals": [...]}}
 """
 
 
@@ -123,7 +159,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
     """
 
     name = "web_search"
-    fields = ["risk_signals", "layoff_flag", "layoff_date", "headcount_trend", "funding_stage"]
+    fields = ["domain", "risk_signals", "layoff_flag", "layoff_date", "headcount_trend", "funding_stage"]
 
     def __init__(self, llm: "LLMClient") -> None:
         from ddgs import DDGS
@@ -197,11 +233,31 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
                 raw={"query_type": "no_results", "company": company.name},
             )
 
-        snippets = self._format_snippets(results)
-        signals = self._extract_signals(company.name, snippets)
+        # News results contain article URLs (not company website URLs) — for domain
+        # extraction we also need text search results which surface the company's own
+        # site. Fetch text results separately only when the domain isn't already known.
+        url_source = results  # may be news or text depending on _fetch_news path
+        if not company.domain and all("href" not in r for r in results):
+            # results are news dicts (have "url", not "href") — get text results for URLs
+            text_results = self._fetch_text_for_urls(company.name)
+            if text_results:
+                url_source = text_results
+
+        urls, snippets = self._format_snippets_split(results, url_source)
+        signals, domain, domain_confidence = self._extract_signals(company.name, urls, snippets)
         company.risk_signals = signals
 
         fields_updated = ["risk_signals"]
+
+        # Populate domain if not already set and LLM is confident
+        if domain and not company.domain and domain_confidence >= 0.65:
+            company.domain = domain
+            fields_updated.append("domain")
+            logger.debug(
+                "Domain extracted for %r: %s (conf=%.2f)",
+                company.name, domain, domain_confidence,
+            )
+
         fields_updated += self._apply_signal_mappings(company, signals)
 
         elapsed_ms = int((time.monotonic() - start) * 1000)
@@ -314,36 +370,80 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
 
         return None
 
-    def _format_snippets(self, results: list[dict]) -> list[str]:
-        """Format DDG results into numbered snippet strings for the LLM prompt."""
-        snippets = []
-        for i, r in enumerate(results[:_MAX_SNIPPETS], start=1):
-            # news() results use "date"; text() results have no date
-            date_str = r.get("date") or r.get("published") or "date unknown"
-            title = (r.get("title") or "").strip()
-            body = (r.get("body") or r.get("snippet") or "").strip()
-            if title or body:
-                snippets.append(f"{i}. [{date_str}] {title} — {body}")
-        return snippets
+    def _fetch_text_for_urls(self, company_name: str) -> list[dict]:
+        """Run a DDG text search to get company website URLs for domain extraction."""
+        from ddgs.exceptions import RatelimitException, TimeoutException
+        try:
+            return list(self._ddgs.text(f'"{company_name}"', max_results=_MAX_SNIPPETS))
+        except (RatelimitException, TimeoutException, Exception):
+            return []
 
-    def _extract_signals(self, company_name: str, snippets: list[str]) -> list[dict]:
-        """Run one LLM pass over snippets to extract structured signals."""
-        snippets_text = "\n".join(snippets)
+    def _format_snippets_split(
+        self,
+        content_results: list[dict],
+        url_results: list[dict],
+    ) -> tuple[list[str], list[str]]:
+        """Format DDG results into separate URL and snippet lists for the LLM prompt.
+
+        content_results: used for snippet text (may be news or text results)
+        url_results: used for URL list (should be text results — contain "href")
+        """
+        urls: list[str] = []
+        snippets: list[str] = []
+
+        # URLs come from text results ("href" key)
+        for i, r in enumerate(url_results[:_MAX_SNIPPETS], start=1):
+            url = (r.get("href") or r.get("url") or "").strip()
+            if url:
+                urls.append(f"{i}. {url}")
+
+        # Snippet content from content results
+        for i, r in enumerate(content_results[:_MAX_SNIPPETS], start=1):
+            date_str = r.get("date") or r.get("published") or ""
+            title = (r.get("title") or "").strip()
+            body = (r.get("body") or r.get("snippet") or "").strip()[:200]
+            if title or body:
+                prefix = f"[{date_str}] " if date_str else ""
+                snippets.append(f"{i}. {prefix}{title} — {body}")
+
+        return urls, snippets
+
+    # Keep old name for backward compatibility within this class
+    def _format_snippets(self, results: list[dict]) -> tuple[list[str], list[str]]:
+        return self._format_snippets_split(results, results)
+
+    def _extract_signals(
+        self,
+        company_name: str,
+        urls: list[str],
+        snippets: list[str],
+    ) -> tuple[list[dict], str | None, float]:
+        """Run one LLM pass to extract signals + domain. Returns (signals, domain, domain_confidence)."""
         prompt = _EXTRACTION_PROMPT.format(
             company_name=company_name,
-            snippets_text=snippets_text,
+            urls_text="\n".join(urls) or "(no URLs available)",
+            snippets_text="\n".join(snippets) or "(no snippet content)",
         )
         try:
             result = self._llm.complete_structured(prompt=prompt, schema=_EXTRACTION_SCHEMA)
             raw_signals = result.get("signals", [])
-            return [s for s in raw_signals if self._validate_signal(s)]
+            signals = [s for s in raw_signals if self._validate_signal(s)]
+            domain = result.get("domain") or None
+            domain_confidence = float(result.get("domain_confidence") or 0.0)
+            if domain:
+                # Normalise: strip scheme, www. prefix, trailing slash/path
+                import re as _re
+                domain = _re.sub(r"^https?://", "", domain.strip().lower())
+                domain = domain.removeprefix("www.")
+                domain = domain.split("/")[0].split("?")[0]
+            return signals, domain, domain_confidence
         except ValueError as exc:
             logger.warning(
-                "LLM signal extraction failed for %r: %s",
+                "LLM extraction failed for %r: %s",
                 company_name, exc,
                 extra={"phase": "enrichment", "action": "llm_extraction_failed"},
             )
-            return []
+            return [], None, 0.0
 
     @staticmethod
     def _validate_signal(s: dict) -> bool:

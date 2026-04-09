@@ -170,6 +170,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
         """
         SELECT a.id, a.job_id,
                j.title AS job_title,
+               j.apply_url,
                COALESCE(c.name, j.company) AS company_name
         FROM applications a
         LEFT JOIN jobs j ON a.job_id = j.id
@@ -185,6 +186,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
             "job_id": r["job_id"],
             "job_title": r["job_title"],
             "company_name": r["company_name"],
+            "apply_url": r["apply_url"],
         }
         for r in approval_rows
     ]
@@ -392,7 +394,7 @@ class RejectBody(BaseModel):
 
 @router.post("/{app_id}/approve")
 async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
-    """Approve a manual-mode application — resets to pending for the next orchestrator run."""
+    """Mark a prepped application as manually applied (awaiting_approval → submitted)."""
     conn = db._conn
     row = conn.execute(
         "SELECT id, state FROM applications WHERE id = ?", (app_id,)
@@ -404,8 +406,14 @@ async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)
             status_code=400,
             detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
         )
-    db.update_application_state(app_id, "pending")
-    return {"state": "pending"}
+    # Record the manual application timestamp
+    conn.execute(
+        "UPDATE applications SET applied_at = ?, status = 'applied' WHERE id = ?",
+        (_now(), app_id),
+    )
+    conn.commit()
+    db.update_application_state(app_id, "submitted")
+    return {"state": "submitted"}
 
 
 @router.post("/{app_id}/reject")
@@ -513,13 +521,21 @@ async def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db))
     profile = load_profile(db)
     photo_path = profile.photo_path if profile else None
 
+    # Build filename from candidate name e.g. "Samuel_ORegan_CV.pdf"
+    if profile and (profile.first_name or profile.last_name):
+        first = (profile.first_name or "").strip().replace(" ", "_")
+        last = (profile.last_name or "").strip().replace(" ", "_").replace("'", "")
+        filename = f"{first}_{last}_CV.pdf" if first and last else f"{first or last}_CV.pdf"
+    else:
+        filename = f"cv_app_{app_id}.pdf"
+
     from envoy.resume.renderer import render_pdf
     pdf_bytes = render_pdf(tailored_cv, photo_path=photo_path)
 
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f"inline; filename=cv_app_{app_id}.pdf"},
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
 
 

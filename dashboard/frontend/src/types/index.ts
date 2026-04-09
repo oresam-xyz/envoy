@@ -298,7 +298,7 @@ export interface ScoringWeights {
 
 export interface ReviewItem {
   id: number
-  type: 'outreach_draft' | 'outreach_contact' | 'inbound_reply' | 'interview_slot'
+  type: 'outreach_draft' | 'inbound_reply' | 'interview_slot'
   entity_id: number | null
   entity_table: string | null
   payload_original: Record<string, unknown>
@@ -315,10 +315,10 @@ export interface PendingApprovalApp {
   job_id: number
   job_title: string
   company_name: string
+  apply_url: string | null
 }
 
 export type QueueItemKind =
-  | 'contact_lookup'   // ReviewItem.type === 'outreach_contact'
   | 'outreach_draft'   // ReviewItem.type === 'outreach_draft'
   | 'inbound_reply'    // ReviewItem.type === 'inbound_reply'
   | 'interview_slot'   // ReviewItem.type === 'interview_slot'

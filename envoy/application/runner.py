@@ -1,7 +1,10 @@
 """
 ApplicationRunner — Phase 4 core.
 
-Drives a single job from state 'pending' through to 'submitted' or 'needs_input'.
+Drives a single job from state 'pending' through to 'awaiting_approval'.
+Applications are always prepped (form fetched, answers resolved, CV tailored,
+cover letter generated) then held in 'awaiting_approval' for the candidate
+to apply manually via the review queue dashboard.
 
 Caller responsibilities:
     1. Create an application row with state='pending' via db.create_application(job_id)
@@ -9,7 +12,7 @@ Caller responsibilities:
        for that job_id and drives it forward.
 
 State machine (forward-only):
-    pending → form_fetched → ready_to_submit → submitted
+    pending → form_fetched → ready_to_submit → awaiting_approval
                            ↘ needs_input
     needs_input → ready_to_submit  (when user resolves blocked questions externally)
 
@@ -235,7 +238,7 @@ class ApplicationRunner:
                     "Cover letter injected into field %r for job_id=%s", cl_q.name, job_id
                 )
 
-        # 10. Build FilledForm → ready_to_submit
+        # 10. Build FilledForm → ready_to_submit → awaiting_approval (manual apply)
         try:
             _first = (self._candidate.first_name or "").strip()
             _last = (self._candidate.last_name or "").strip()
@@ -252,42 +255,12 @@ class ApplicationRunner:
                 attachment_filename=_cv_filename,
             )
             self._db.update_application_state(app_id, "ready_to_submit")
-
-            # 10a. Pause here in manual approve mode
-            settings = self._db.get_settings()
-            if settings.get("application.mode", "manual") == "manual":
-                self._db.save_application_audit(app_id, filled, _tailored_cv)
-                self._db.update_application_state(app_id, "awaiting_approval")
-                logger.info("Application %s awaiting approval (manual mode)", app_id)
-                return "awaiting_approval"
-
-            # 11. Submit
-            logger.info("Submitting application %s for job_id=%s", app_id, job_id)
-            result = adapter.submit(job, filled)
-
-            if result.success:
-                self._db.save_application_audit(app_id, filled, _tailored_cv)
-                self._db.update_application_state(
-                    app_id,
-                    "submitted",
-                    external_id=result.external_id,
-                    adapter=result.adapter,
-                )
-                logger.info(
-                    "Application %s submitted (external_id=%s)", app_id, result.external_id
-                )
-                from envoy.events import emit
-                emit("application_event", {
-                    "job_id": job_id,
-                    "title": job.get("title") or "",
-                    "company": job.get("company") or "",
-                    "state": "submitted",
-                })
-                return "submitted"
-
-            raise RuntimeError(
-                f"Adapter {result.adapter} returned success=False: {result.notes}"
+            self._db.save_application_audit(app_id, filled, _tailored_cv)
+            self._db.update_application_state(app_id, "awaiting_approval")
+            logger.info(
+                "Application %s prepped for manual apply (job_id=%s)", app_id, job_id
             )
+            return "awaiting_approval"
         finally:
             if _temp_pdf_path is not None:
                 _temp_pdf_path.unlink(missing_ok=True)

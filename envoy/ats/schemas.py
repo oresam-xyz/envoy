@@ -56,11 +56,3 @@ class FilledForm:
     attachment_filename: str | None = None  # overrides tmp filename on CV attachment
 
 
-@dataclass
-class ApplicationResult:
-    """Result returned by an ATS adapter after a submit() call."""
-
-    success: bool
-    adapter: str
-    external_id: str | None
-    notes: str | None

@@ -4,7 +4,6 @@ ATS adapter for the local mock job board — safe local testing.
 Handles apply URLs on localhost:8889 / 127.0.0.1:8889.
 
 get_form():  GET {apply_url}  — parses Greenhouse-format questions into FormSpec
-submit():    POST {apply_url} — multipart form-data, returns fake external_id
 
 On connection error: raises RuntimeError with a clear "start the server" message.
 
@@ -15,14 +14,11 @@ Run the mock server before using this adapter:
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 import httpx
 
 from envoy.ats.base import ATSAdapter
 from envoy.ats.schemas import (
-    ApplicationResult,
-    FilledForm,
     FormQuestion,
     FormSpec,
     QuestionOption,
@@ -70,77 +66,6 @@ class MockBoardATSAdapter(ATSAdapter):
             questions=questions,
         )
 
-    def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
-        """POST {apply_url} as multipart/form-data and return ApplicationResult."""
-        apply_url = job.get("apply_url", "")
-        logger.debug(
-            "MockBoardATSAdapter.submit: url=%r answers=%d",
-            apply_url,
-            len(filled_form.answers),
-            extra={"phase": "ats", "action": "submit"},
-        )
-
-        # Build multipart payload
-        fields: dict[str, str] = {
-            answer.name: str(answer.value)
-            for answer in filled_form.answers
-        }
-        files = None
-
-        if filled_form.resume_path:
-            resume_path = Path(filled_form.resume_path)
-            if resume_path.exists():
-                files = {
-                    "resume": (resume_path.name, resume_path.read_bytes(), "application/pdf")
-                }
-
-        try:
-            if files:
-                response = httpx.post(apply_url, data=fields, files=files, timeout=15.0)
-            else:
-                response = httpx.post(apply_url, data=fields, timeout=15.0)
-        except httpx.ConnectError:
-            raise RuntimeError(_SERVER_NOT_RUNNING) from None
-        except httpx.RequestError as exc:
-            raise RuntimeError(f"Mock board submit failed: {exc}") from exc
-
-        if response.status_code == 200:
-            body = response.json()
-            logger.info(
-                "Mock board submission accepted: external_id=%s",
-                body.get("id"),
-                extra={"phase": "ats", "action": "submitted"},
-            )
-            return ApplicationResult(
-                success=True,
-                adapter="mock_board",
-                external_id=body.get("id"),
-                notes=None,
-            )
-
-        if response.status_code == 422:
-            body = response.json()
-            errors = body.get("errors", [])
-            logger.warning(
-                "Mock board rejected submission: %s",
-                errors,
-                extra={"phase": "ats", "action": "submit_rejected"},
-            )
-            return ApplicationResult(
-                success=False,
-                adapter="mock_board",
-                external_id=None,
-                notes=str(errors),
-            )
-
-        response.raise_for_status()
-        # unreachable — raise_for_status covers everything else
-        return ApplicationResult(
-            success=False,
-            adapter="mock_board",
-            external_id=None,
-            notes=f"Unexpected HTTP {response.status_code}",
-        )
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────

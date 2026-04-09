@@ -35,7 +35,7 @@ class LLMClient:
         self._model = model
         self._http = httpx.Client(timeout=_TIMEOUT)
 
-    def complete(self, prompt: str, system: str | None = None) -> str:
+    def complete(self, prompt: str, system: str | None = None, temperature: float | None = None) -> str:
         """Send a prompt and return the response text.
 
         Retries up to 3 times with exponential backoff on transient errors.
@@ -47,6 +47,8 @@ class LLMClient:
         }
         if system:
             payload["system"] = system
+        if temperature is not None:
+            payload["options"] = {"temperature": temperature}
 
         last_exc: Exception | None = None
         for attempt, delay in enumerate((*_RETRY_DELAYS, None), start=1):
@@ -70,7 +72,7 @@ class LLMClient:
             f"LLM request failed after {len(_RETRY_DELAYS) + 1} attempts"
         ) from last_exc
 
-    def complete_structured(self, prompt: str, schema: dict) -> dict:
+    def complete_structured(self, prompt: str, schema: dict, temperature: float = 0.0) -> dict:
         """Request JSON output matching schema.
 
         Instructs the model to respond with valid JSON only.
@@ -82,7 +84,7 @@ class LLMClient:
             + json.dumps(schema, indent=2)
             + "\nDo not include any text outside the JSON object."
         )
-        raw = self.complete(prompt, system=system)
+        raw = self.complete(prompt, system=system, temperature=temperature)
 
         # Strip markdown code fences if present
         raw = raw.strip()

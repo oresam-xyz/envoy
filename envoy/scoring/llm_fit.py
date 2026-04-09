@@ -13,8 +13,65 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 
 logger = logging.getLogger("envoy.scoring.llm_fit")
+
+# Languages where scoring wrong (i.e. candidate doesn't have them) must be caught.
+# Maps a regex pattern (matched against title+description) to the canonical skill name.
+# Only fires when NONE of the canonical forms appear in candidate.skills.
+_WRONG_LANG_PATTERNS: list[tuple[re.Pattern, list[str]]] = [
+    (re.compile(r"\bC#\b|\.NET|ASP\.Net|ASPX", re.IGNORECASE), ["C#", "C# .NET", ".NET"]),
+    (re.compile(r"\bPHP\b", re.IGNORECASE), ["PHP"]),
+    (re.compile(r"\bRuby\b|\bRails\b", re.IGNORECASE), ["Ruby", "Rails", "Ruby on Rails"]),
+    (re.compile(r"\bSwift\b|\bKotlin\b", re.IGNORECASE), ["Swift", "Kotlin"]),
+    (re.compile(r"\bCOBOL\b", re.IGNORECASE), ["COBOL"]),
+    (re.compile(r"\bLua\b", re.IGNORECASE), ["Lua"]),
+    (re.compile(r"\bScala\b", re.IGNORECASE), ["Scala"]),
+]
+
+# Regex for job titles/descriptions that are clearly non-SWE roles
+_NON_SWE_TITLE_RE = re.compile(
+    r"\b(QA|quality assurance|test automation|tester|testing engineer|"
+    r"HR |human resources|recruiter|recruiting|talent acquisition|"
+    r"finance|accounting|accountant|sales engineer|sales representative|"
+    r"civil engineer|mechanical engineer|structural engineer)\b",
+    re.IGNORECASE,
+)
+
+
+def _apply_hard_score_caps(score: float, job, candidate) -> float:
+    """Python-level hard caps as a safety net for clear-cut wrong-fit cases.
+
+    Applied AFTER the LLM score to catch cases where the LLM ignores ceiling rules.
+    Only fires on high-confidence signals to avoid false positives.
+    """
+    title_and_desc = f"{job.title} {(job.description or '')[:500]}"
+    candidate_skills_lower = {s.lower() for s in (candidate.skills or [])}
+
+    # Wrong primary language cap: if the job clearly requires a language
+    # the candidate doesn't have, score must not exceed 0.30.
+    for pattern, skill_forms in _WRONG_LANG_PATTERNS:
+        if pattern.search(title_and_desc):
+            if not any(s.lower() in candidate_skills_lower for s in skill_forms):
+                if score > 0.30:
+                    logger.debug(
+                        "Hard cap applied (wrong primary language pattern matched): %.2f → 0.30",
+                        score,
+                    )
+                    return 0.30
+
+    # Non-SWE role cap: if title clearly signals a non-software-dev role.
+    # Only apply to the title (not the full description) to avoid false positives
+    # from job descriptions mentioning QA processes as part of an SWE role.
+    if _NON_SWE_TITLE_RE.search(job.title or ""):
+        if score > 0.30:
+            logger.debug(
+                "Hard cap applied (non-SWE title): %.2f → 0.30", score
+            )
+            return 0.30
+
+    return score
 
 # Skip LLM if the description is shorter than this — nothing useful to read
 _MIN_DESCRIPTION_LENGTH = 100
@@ -235,12 +292,14 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         result = llm.complete_structured(prompt=prompt, schema=schema)
         raw_skills = result.get("skills") or []
         skills = [s.strip() for s in raw_skills if isinstance(s, str) and s.strip()][:15]
+        llm_score = max(0.0, min(1.0, float(result.get("score", 0.5))))
+        final_score = _apply_hard_score_caps(llm_score, job, candidate)
         return {
             "role_type":       result.get("role_type", "unknown"),
             "day_rate":        result.get("day_rate"),
             "contract_length": result.get("contract_length"),
             "inside_ir35":     result.get("inside_ir35"),
-            "score":           max(0.0, min(1.0, float(result.get("score", 0.5)))),
+            "score":           final_score,
             "reasoning":       result.get("reasoning", ""),
             "skills":          skills,
         }

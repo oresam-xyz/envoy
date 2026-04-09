@@ -1,24 +1,19 @@
 """
-Lever ATS adapter — Phase 3.
+Lever ATS adapter.
 
-Uses httpx + BeautifulSoup to scrape the apply form and submit applications.
-No authentication required for either get_form() or submit().
+Scrapes application form questions from jobs.lever.co using httpx + BeautifulSoup.
+No authentication required.
 
-Apply page:  GET  https://jobs.lever.co/{slug}/{posting-id}/apply
-Submit:      POST https://jobs.lever.co/{slug}/{posting-id}/apply  (multipart)
+get_form():  GET https://jobs.lever.co/{slug}/{posting-id}/apply
+             Returns a FormSpec with standard + custom screening questions.
 
-Success signal: 302 redirect to a URL containing "/thanks".
-Lever does not return an application ID in the response body.
-
-Bot detection: raise ATSBlockedError on HTTP 403/429 or Cloudflare challenge
-body, so ApplicationRunner can transition the application to ats_blocked.
+Bot detection: raises ATSBlockedError on HTTP 403/429 or Cloudflare challenge.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -26,8 +21,6 @@ from bs4 import BeautifulSoup
 
 from envoy.ats.base import ATSAdapter, ATSBlockedError
 from envoy.ats.schemas import (
-    ApplicationResult,
-    FilledForm,
     FormQuestion,
     FormSpec,
     QuestionOption,
@@ -109,100 +102,6 @@ class LeverATSAdapter(ATSAdapter):
             questions=questions,
         )
 
-    def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
-        """Submit a completed Lever application form.
-
-        Builds a multipart POST from filled answers + resume file. Follows
-        Lever's redirect to the /thanks page to confirm success.
-        """
-        apply_url = job.get("apply_url", "")
-        slug, posting_id = _parse_apply_url(apply_url)
-        submit_url = f"https://jobs.lever.co/{slug}/{posting_id}/apply"
-
-        # Build form data from filled answers.
-        data: dict[str, str | list] = {}
-        for answer in filled_form.answers:
-            if isinstance(answer.value, list):
-                data[answer.name] = answer.value
-            else:
-                data[answer.name] = str(answer.value)
-
-        # Build multipart file payload.
-        files: dict | None = None
-        if filled_form.resume_path:
-            resume = Path(filled_form.resume_path)
-            if resume.exists():
-                mime = "application/pdf" if resume.suffix.lower() == ".pdf" else "application/octet-stream"
-                files = {"resume": (resume.name, resume.read_bytes(), mime)}
-            else:
-                logger.warning(
-                    "Lever submit: resume path does not exist: %s",
-                    filled_form.resume_path,
-                    extra={"phase": "ats", "action": "missing_resume"},
-                )
-
-        # Submit with retry on transient network errors only.
-        for attempt, backoff in enumerate(_RETRY_BACKOFF, start=1):
-            try:
-                response = httpx.post(
-                    submit_url,
-                    data=data,
-                    files=files,
-                    timeout=_TIMEOUT,
-                    follow_redirects=True,
-                )
-                break
-            except httpx.RequestError as exc:
-                logger.warning(
-                    "Lever submit request error (attempt %d/%d): %s",
-                    attempt,
-                    _MAX_RETRIES,
-                    exc,
-                    extra={"phase": "ats", "action": "submit_error"},
-                )
-                if attempt < _MAX_RETRIES:
-                    time.sleep(backoff)
-                else:
-                    raise
-
-        # --- Bot detection on submit response ---
-        if response.status_code in (403, 429):
-            raise ATSBlockedError(
-                f"Lever blocked submit for {submit_url!r}: HTTP {response.status_code}"
-            )
-
-        # Validation error (form rejected).
-        if response.status_code == 422:
-            return ApplicationResult(
-                success=False,
-                adapter="lever",
-                external_id=None,
-                notes=response.text[:500],
-            )
-
-        # Success: Lever redirects to a URL containing "/thanks".
-        final_url = str(response.url)
-        if response.is_success and "thank" in final_url.lower():
-            logger.info(
-                "Lever application submitted: slug=%r posting_id=%r",
-                slug,
-                posting_id,
-                extra={"phase": "ats", "action": "submit_success"},
-            )
-            return ApplicationResult(
-                success=True,
-                adapter="lever",
-                external_id=posting_id,
-                notes=None,
-            )
-
-        # Unexpected non-success response.
-        return ApplicationResult(
-            success=False,
-            adapter="lever",
-            external_id=None,
-            notes=f"HTTP {response.status_code}: {response.text[:300]}",
-        )
 
 
 # ---------------------------------------------------------------------------

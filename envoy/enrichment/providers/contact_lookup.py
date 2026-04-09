@@ -355,22 +355,24 @@ def run_hn_contact_lookup(db, llm: "LLMClient") -> None:
                 extra={"phase": "outreach", "action": "contact_stored"},
             )
         else:
-            logger.warning(
-                "Low-confidence contact for %r: %s (%.2f via %s) — queued for review",
+            logger.info(
+                "Low-confidence contact for %r: %s (%.2f via %s) — storing for outreach draft",
                 company_name, result.email, result.confidence, result.source,
-                extra={"phase": "outreach", "action": "contact_low_confidence"},
+                extra={"phase": "outreach", "action": "contact_low_confidence_stored"},
             )
-            db.create_review_item(
-                "outreach_contact",
-                {
-                    "company_name": company_name,
-                    "found_email": result.email,
-                    "confidence": result.confidence,
-                    "source": result.source,
-                    "reasoning": result.reasoning,
-                },
-                entity_id=company_id,
-                entity_table="companies",
-                reason=f"Low-confidence contact lookup ({result.source}, {result.confidence:.2f}): {result.reasoning}",
-                confidence=result.confidence,
-            )
+            import json as _json
+            existing_raw = _json.loads(company_row["raw_json"] or "{}")
+            existing_raw["contact_lookup"] = {
+                "email": result.email,
+                "confidence": result.confidence,
+                "source": result.source,
+                "reasoning": result.reasoning,
+            }
+            db.upsert_company({
+                "id": company_id,
+                "name": company_name,
+                "normalised_name": company_row["normalised_name"],
+                "recruiter_email": result.email,
+                "recruiter_name": result.name,
+                "raw_json": _json.dumps(existing_raw),
+            })

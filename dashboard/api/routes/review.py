@@ -102,25 +102,6 @@ async def approve_item(
     if item_type in ("outreach_draft", "inbound_reply"):
         _send_email(db, review_id, payload, item_type)
 
-    elif item_type == "outreach_contact":
-        entity_id = row["entity_id"]
-        entity_table = row["entity_table"]
-        confirmed_email = payload.get("found_email") or payload.get("confirmed_email")
-        if entity_id and confirmed_email:
-            if entity_table == "companies":
-                # Contact lookup result — store confirmed email on the company
-                db._conn.execute(
-                    "UPDATE companies SET recruiter_email = ? WHERE id = ?",
-                    (confirmed_email, entity_id),
-                )
-                db._conn.commit()
-            elif entity_table == "outreach_log":
-                db._conn.execute(
-                    "UPDATE outreach_log SET contact_email = ?, contact_confidence = 1.0 WHERE id = ?",
-                    (confirmed_email, entity_id),
-                )
-                db._conn.commit()
-
     db.resolve_review_item(review_id, "approved")
     return {"ok": True}
 
