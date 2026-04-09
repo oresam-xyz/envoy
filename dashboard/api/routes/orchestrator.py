@@ -92,12 +92,26 @@ async def stream_events(
     """
     db_path = db.path
 
-    # Honour Last-Event-ID for transparent reconnection
+    # Honour Last-Event-ID for transparent reconnection.
+    # On a fresh connect (no header / id=0) skip to the last 200 events so we
+    # don't replay thousands of historical rows and freeze the browser.
     raw_cursor = request.headers.get("last-event-id", "0")
     try:
         initial_cursor = int(raw_cursor)
     except (ValueError, TypeError):
         initial_cursor = 0
+
+    if initial_cursor == 0:
+        try:
+            conn = sqlite3.connect(str(db_path))
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT COALESCE(MAX(id) - 200, 0) AS start FROM run_events"
+            ).fetchone()
+            conn.close()
+            initial_cursor = row["start"] if row else 0
+        except Exception:
+            pass
 
     async def generate():
         cursor = initial_cursor

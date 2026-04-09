@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useOverviewStore } from '../stores/overview'
 
@@ -133,6 +133,38 @@ const missingSkills = computed(() =>
 const skillsMax = computed(() =>
   Math.max(...missingSkills.value.map(s => s.count), 1)
 )
+
+// Add-to-profile for skills gap
+const addedSkills = ref<Set<string>>(new Set())
+const addingSkill = ref<string | null>(null)
+
+async function addSkill(skill: string) {
+  if (addedSkills.value.has(skill) || addingSkill.value) return
+  addingSkill.value = skill
+  try {
+    // Fetch current profile first so we don't clobber other fields
+    const profileRes = await fetch('/api/profile')
+    if (!profileRes.ok) throw new Error('Failed to fetch profile')
+    const profile = await profileRes.json()
+    const existing: string[] = profile.skills ?? []
+    if (existing.map(s => s.toLowerCase()).includes(skill.toLowerCase())) {
+      addedSkills.value = new Set([...addedSkills.value, skill])
+      return
+    }
+    const updated = [...existing, skill]
+    const res = await fetch('/api/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...profile, skills: updated }),
+    })
+    if (!res.ok) throw new Error('Failed to update profile')
+    addedSkills.value = new Set([...addedSkills.value, skill])
+  } catch (e) {
+    console.error('addSkill failed:', e)
+  } finally {
+    addingSkill.value = null
+  }
+}
 </script>
 
 <template>
@@ -146,7 +178,7 @@ const skillsMax = computed(() =>
         {{ data.blocked_count }} application{{ data.blocked_count === 1 ? '' : 's' }} waiting for your input
       </span>
       <RouterLink
-        to="/applications"
+        to="/review"
         class="ml-auto text-cyber-amber hover:text-white font-mono text-xs transition-colors"
       >
         Review now →
@@ -313,6 +345,16 @@ const skillsMax = computed(() =>
             />
           </div>
           <span class="w-16 text-right text-[10px] text-gray-500 font-mono">{{ s.count }} listings</span>
+          <button
+            v-if="!addedSkills.has(s.skill)"
+            :disabled="addingSkill === s.skill"
+            @click="addSkill(s.skill)"
+            class="ml-1 text-[10px] font-mono px-2 py-0.5 rounded border transition-colors"
+            :class="addingSkill === s.skill
+              ? 'border-gray-700 text-gray-600 cursor-not-allowed'
+              : 'border-cyber-cyan/40 text-cyber-cyan/70 hover:border-cyber-cyan hover:text-cyber-cyan'"
+          >{{ addingSkill === s.skill ? '…' : '+ add' }}</button>
+          <span v-else class="ml-1 text-[10px] font-mono text-cyber-green/70 w-[42px] text-center">✓ added</span>
         </div>
       </div>
       <p v-else class="text-xs text-gray-600 font-mono">

@@ -61,10 +61,30 @@ _NON_TITLE_RE = re.compile(
 _YC_RE = re.compile(r"\s*\(YC [WSF]\d{2,4}[^)]*\)", re.IGNORECASE)
 
 # Salary patterns: $180k, $180,000, $80-120k
-_SALARY_RE = re.compile(r"\$([\d,]+)\s*([kK])?")
+# Capture an optional M/B suffix so we can reject non-salary dollar figures.
+_SALARY_RE = re.compile(r"\$([\d,]+)\s*([kKmMbB])?")
+
+# Phrases that indicate the preceding $ figure is NOT a salary
+# (funding rounds, valuations, market sizes, revenue mentions)
+_NON_SALARY_CONTEXT_RE = re.compile(
+    r"\b(rais(?:ed|ing)|series\s+[a-z]|seed|funded|funding|round|valuat|revenue"
+    r"|market|billion|trillion|vc|invest|capital)\b",
+    re.IGNORECASE,
+)
 
 # Bare email address
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[a-zA-Z]{2,}")
+
+# Obfuscated email: nick [at] company [dot] com  /  name(at)company(dot)io
+_OBFUSCATED_EMAIL_RE = re.compile(
+    r"([\w.+-]+)\s*[\[(]at[\])\s]\s*([\w.-]+)\s*[\[(]dot[\])\s]\s*([a-zA-Z]{2,})",
+    re.IGNORECASE,
+)
+
+_GENERIC_EMAIL_PREFIXES = frozenset({
+    "no-reply", "noreply", "support", "help", "info", "sales",
+    "hello", "hi", "contact", "admin", "team",
+})
 
 
 @register
@@ -270,6 +290,11 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
             except ValueError:
                 pass
 
+        # Contact extraction
+        hn_author = comment.get("author") or ""
+        contact_email, contact_confidence = self._extract_contact(plain_text)
+        company_website = self._extract_company_website(soup)
+
         return Job(
             external_id=f"hn_{comment_id}",
             source="hn_who_is_hiring",
@@ -285,8 +310,44 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
             url=_HN_ITEM_URL.format(comment_id),
             tags=tags,
             posted_at=posted_at,
-            raw={"comment_id": comment_id, "story_id": story_id},
+            raw={
+                "comment_id": comment_id,
+                "story_id": story_id,
+                "hn_author": hn_author,
+                "contact_email": contact_email,
+                "contact_confidence": contact_confidence,
+                "company_website": company_website,
+            },
         )
+
+    def _extract_contact(self, plain_text: str) -> tuple[str | None, float]:
+        """Extract contact email from post text. Returns (email, confidence)."""
+        # Direct bare email
+        match = _EMAIL_RE.search(plain_text)
+        if match:
+            return match.group(), 0.95
+
+        # Obfuscated: nick [at] company [dot] com
+        match = _OBFUSCATED_EMAIL_RE.search(plain_text)
+        if match:
+            email = f"{match.group(1).strip()}@{match.group(2).strip()}.{match.group(3).strip()}"
+            email = email.replace(" ", "")
+            return email, 0.90
+
+        return None, 0.0
+
+    def _extract_company_website(self, soup: BeautifulSoup) -> str | None:
+        """Return the first link that looks like a company homepage (not HN, not apply URL)."""
+        for a in soup.find_all("a", href=True):
+            href = str(a["href"])
+            if "news.ycombinator.com" in href:
+                continue
+            href_lower = href.lower()
+            if any(kw in href_lower for kw in _URL_PRIORITY_KEYWORDS):
+                continue
+            if href.startswith("http"):
+                return href
+        return None
 
     def _extract_apply_url(
         self, soup: BeautifulSoup, comment_id: str, plain_text: str
@@ -313,16 +374,28 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
         return _HN_ITEM_URL.format(comment_id)
 
     def _extract_salary(self, text: str) -> tuple[int | None, int | None]:
-        matches = _SALARY_RE.findall(text)
-        if not matches:
-            return None, None
-
         values: list[int] = []
-        for digits, suffix in matches[:2]:
-            raw = int(digits.replace(",", ""))
-            if suffix.lower() == "k" and raw < 2000:
+        for m in _SALARY_RE.finditer(text):
+            suffix = (m.group(2) or "").lower()
+            # Reject M/B — always funding/valuation, never salary
+            if suffix in ("m", "b"):
+                continue
+            # Reject if the same sentence contains fundraising / valuation language.
+            # Find sentence boundaries by splitting on ". " or "\n".
+            sent_start = max(text.rfind(". ", 0, m.start()), text.rfind("\n", 0, m.start())) + 1
+            sent_end = m.end() + 80
+            sentence = text[sent_start:sent_end]
+            if _NON_SALARY_CONTEXT_RE.search(sentence):
+                continue
+            raw = int(m.group(1).replace(",", ""))
+            if suffix == "k" and raw < 2000:
                 raw *= 1000
+            # Ignore implausibly small figures (< $10k) — likely not a salary
+            if raw < 10000:
+                continue
             values.append(raw)
+            if len(values) == 2:
+                break
 
         if not values:
             return None, None

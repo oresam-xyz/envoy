@@ -1,0 +1,186 @@
+"""
+HN outreach drafter — post-discovery step for HN Who's Hiring jobs.
+
+For each HN-source company that has a recruiter_email but no outreach_log entry,
+generates a short cold outreach email and queues it for review.
+
+Entry point: run_hn_outreach_drafts(db, llm, profile)
+
+The draft lands in the review queue as type="outreach_draft" with payload
+{to, subject, body}. Approving it sends the email via GmailClient (handled
+by dashboard/api/routes/review.py _send_email).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from envoy.candidate.profile import CandidateProfile
+    from envoy.database.tracker import DatabaseTracker
+    from envoy.llm.client import LLMClient
+
+logger = logging.getLogger("envoy.discovery.adapters.hn_drafter")
+
+
+def run_hn_outreach_drafts(
+    db: "DatabaseTracker",
+    llm: "LLMClient",
+    profile: "CandidateProfile",
+) -> None:
+    """Draft cold outreach emails for HN companies that have a contact but no draft yet."""
+    companies = _get_companies_needing_draft(db)
+
+    logger.info(
+        "HN outreach drafter: %d companies to draft",
+        len(companies),
+        extra={"phase": "outreach", "action": "draft_start"},
+    )
+
+    for company_row in companies:
+        company_id = company_row["id"]
+        company_name = company_row["name"]
+        recruiter_email = company_row["recruiter_email"]
+        recruiter_name = company_row["recruiter_name"]
+
+        job_raw = db.get_hn_job_raw(company_id)
+        post_text = job_raw.get("text") or ""
+        domain = company_row["domain"] or ""
+
+        try:
+            subject, body = _draft_email(
+                llm=llm,
+                profile=profile,
+                company_name=company_name,
+                recruiter_name=recruiter_name,
+                domain=domain,
+                post_text=post_text,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Draft generation failed for %r: %s",
+                company_name, exc,
+                extra={"phase": "outreach", "action": "draft_error"},
+            )
+            continue
+
+        # Create outreach_log row
+        outreach_id = db.create_outreach(
+            source="hn_who_is_hiring",
+            company_name=company_name,
+            contact_email=recruiter_email,
+            contact_name=recruiter_name,
+            contact_source=job_raw.get("contact_source") or "lookup",
+            contact_confidence=float(job_raw.get("contact_confidence") or 0.0),
+            subject=subject,
+            body=body,
+            raw_json=json.dumps({
+                "company_id": company_id,
+                "hn_post": post_text[:500],
+            }),
+        )
+
+        # Queue for review
+        review_id = db.create_review_item(
+            "outreach_draft",
+            {"to": recruiter_email, "subject": subject, "body": body},
+            entity_id=outreach_id,
+            entity_table="outreach_log",
+            reason=f"HN outreach draft for {company_name}",
+            confidence=1.0,
+        )
+
+        # Link review item back to outreach_log
+        db.update_outreach_status(outreach_id, "draft", review_queue_id=review_id)
+
+        logger.info(
+            "Queued outreach draft for %r → %s (review #%d)",
+            company_name, recruiter_email, review_id,
+            extra={"phase": "outreach", "action": "draft_queued"},
+        )
+
+
+def _get_companies_needing_draft(db: "DatabaseTracker"):
+    """Companies with a recruiter_email from HN but no outreach_log entry yet."""
+    return db._conn.execute("""
+        SELECT DISTINCT c.*
+        FROM companies c
+        JOIN jobs j ON j.company_id = c.id
+        WHERE j.source = 'hn_who_is_hiring'
+          AND c.recruiter_email IS NOT NULL
+          AND c.recruiter_email != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM outreach_log o
+              WHERE o.company_name = c.name
+                AND o.source = 'hn_who_is_hiring'
+          )
+    """).fetchall()
+
+
+def _draft_email(
+    llm: "LLMClient",
+    profile: "CandidateProfile",
+    company_name: str,
+    recruiter_name: str | None,
+    domain: str,
+    post_text: str,
+) -> tuple[str, str]:
+    """Generate (subject, body) for a cold outreach email to an HN founder."""
+
+    first_name = profile.preferred_name or profile.first_name or "Sam"
+    candidate_name = f"{profile.first_name} {profile.last_name}".strip()
+    role_desc = profile.role_description or ""
+    years_exp = profile.years_of_experience or ""
+
+    greeting = f"Hi {recruiter_name.split()[0]}," if recruiter_name else "Hi,"
+
+    post_excerpt = post_text[:600].strip() if post_text else "(no post text available)"
+
+    prompt = (
+        f"Write a short cold outreach email from a job seeker to a founder at {company_name}.\n\n"
+        f"The founder posted on Hacker News 'Who is Hiring?' — here is their post:\n"
+        f"---\n{post_excerpt}\n---\n\n"
+        f"CANDIDATE:\n"
+        f"Name: {candidate_name}\n"
+        f"Background: {role_desc}\n"
+        f"Experience: {years_exp} years\n\n"
+        f"EMAIL REQUIREMENTS:\n"
+        f"- Start with: {greeting}\n"
+        f"- 3–4 sentences max. No fluff.\n"
+        f"- Reference one specific thing from their HN post (role, stack, or problem they're solving)\n"
+        f"- One concrete sentence about what the candidate brings\n"
+        f"- End with a simple ask: happy to share CV or jump on a quick call\n"
+        f"- Sign off: {first_name}\n\n"
+        f"HARD RULES:\n"
+        f"- Do NOT use: 'I am writing to', 'passionate', 'excited', 'synergy', 'leverage'\n"
+        f"- Sound like a human, not a template\n"
+        f"- No subject line in the body — output body only\n\n"
+        f"Then on a new line output exactly:\n"
+        f"SUBJECT: <one line subject>\n\n"
+        f"Output format:\n"
+        f"<email body>\n"
+        f"SUBJECT: <subject line>"
+    )
+
+    system = (
+        "You are writing a brief, genuine cold outreach email on behalf of a job seeker. "
+        "Output only the email body followed by SUBJECT: on the last line. No preamble."
+    )
+
+    raw = llm.complete(prompt, system=system).strip()
+
+    # Split body and subject
+    if "SUBJECT:" in raw:
+        parts = raw.rsplit("SUBJECT:", 1)
+        body = parts[0].strip()
+        subject = parts[1].strip()
+    else:
+        body = raw
+        subject = f"Saw your post on HN — {company_name}"
+
+    if not body:
+        raise RuntimeError("LLM returned empty email body")
+
+    return subject, body

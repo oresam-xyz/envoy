@@ -13,7 +13,7 @@ const _defaultSources: DiscoverySources = {
   remotive: false, hn_who_is_hiring: false, greenhouse: false,
   lever: false, smartrecruiters: false,
   careerjunction: false, pnet: false, executive_placements: false,
-  emerge: false, hire_resolve: false,
+  emerge: false, hire_resolve: false, wellfound: false,
 }
 
 const form = reactive<Settings>({
@@ -37,6 +37,9 @@ const form = reactive<Settings>({
   limits: {
     max_applications_per_day: 20,
     min_match_score: 0.6,
+    max_per_company: 1,
+    submission_delay_min_seconds: 45,
+    submission_delay_max_seconds: 90,
   },
   application: {
     referral_source: '',
@@ -49,6 +52,47 @@ const form = reactive<Settings>({
 
 const errors = ref<Record<string, string>>({})
 
+// ------------------------------------------------------------------
+// Data management
+// ------------------------------------------------------------------
+const confirmPending = ref<string | null>(null)
+const nukeConfirm = ref('')
+const isDeleting = ref(false)
+
+const _CATEGORY_LABELS: Record<string, string> = {
+  candidate: 'candidate data',
+  jobs: 'all job & application data',
+  system: 'system caches & settings',
+  all: 'EVERYTHING',
+}
+
+async function executeDelete(category: string) {
+  isDeleting.value = true
+  try {
+    const body = category === 'all' ? { confirm: 'RESET' } : {}
+    const res = await fetch(`/api/settings/data/${category}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (res.ok) {
+      const data = await res.json()
+      const total = Object.values(data.deleted as Record<string, unknown>)
+        .filter((v): v is number => typeof v === 'number')
+        .reduce((a, b) => a + b, 0)
+      showToast(`Deleted ${total} records from ${_CATEGORY_LABELS[category]}`, 'success')
+    } else {
+      showToast('Delete failed — check API logs', 'error')
+    }
+  } catch {
+    showToast('Network error during delete', 'error')
+  } finally {
+    isDeleting.value = false
+    confirmPending.value = null
+    nukeConfirm.value = ''
+  }
+}
+
 const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'remotive',            label: 'Remotive' },
   { key: 'hn_who_is_hiring',    label: "HN Who's Hiring" },
@@ -60,6 +104,7 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'executive_placements', label: 'Executive Placements' },
   { key: 'emerge',              label: 'e-Merge IT' },
   { key: 'hire_resolve',        label: 'Hire Resolve' },
+  { key: 'wellfound',           label: 'Wellfound' },
 ]
 
 const allSourcesEnabled = computed(() =>
@@ -291,6 +336,36 @@ onMounted(loadSettings)
           />
         </div>
         <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Set to 0 to disable the daily limit</p>
+
+        <div class="flex items-center gap-4 mt-6">
+          <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Max per company / 30 days</label>
+          <input
+            v-model.number="form.limits.max_per_company"
+            type="number" min="0" max="50"
+            class="input w-28"
+          />
+        </div>
+        <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Set to 0 to disable. Recruiter boards (Hire Resolve, EP, e-Merge) are always exempt.</p>
+
+        <div class="flex items-center gap-4 mt-6">
+          <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Submission delay (sec)</label>
+          <div class="flex items-center gap-2">
+            <input
+              v-model.number="form.limits.submission_delay_min_seconds"
+              type="number" min="0" max="300"
+              class="input w-20"
+              placeholder="min"
+            />
+            <span class="text-gray-500 font-mono text-xs">–</span>
+            <input
+              v-model.number="form.limits.submission_delay_max_seconds"
+              type="number" min="0" max="600"
+              class="input w-20"
+              placeholder="max"
+            />
+          </div>
+        </div>
+        <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Random delay between submissions. Set both to 0 to disable.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -384,6 +459,95 @@ onMounted(loadSettings)
 
       <!-- Save -->
       <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+
+      <!-- ============================================================ -->
+      <!-- Danger Zone -->
+      <!-- ============================================================ -->
+      <section class="dz-container">
+        <div class="dz-header">
+          <span class="dz-title">⚠ DANGER ZONE</span>
+          <p class="dz-subtitle">Irreversible data operations. Back up first if in doubt.</p>
+        </div>
+
+        <!-- Backup -->
+        <div class="dz-row">
+          <div class="dz-row-text">
+            <h3 class="dz-row-title">Download Backup</h3>
+            <p class="dz-row-desc">Full SQLite snapshot — includes all jobs, applications, profile, settings, and caches.</p>
+          </div>
+          <a href="/api/settings/backup" download class="dz-btn-safe">Download</a>
+        </div>
+
+        <!-- Candidate Data -->
+        <div class="dz-row">
+          <div class="dz-row-text">
+            <h3 class="dz-row-title">Delete Candidate Data</h3>
+            <p class="dz-row-desc">Clears profile, portfolio, answer bank, and blocked questions. Jobs and applications are preserved.</p>
+          </div>
+          <div class="dz-confirm-wrap">
+            <template v-if="confirmPending === 'candidate'">
+              <span class="dz-confirm-label">Are you sure?</span>
+              <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+              <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('candidate')">Confirm</button>
+            </template>
+            <button v-else class="dz-btn-danger" @click="confirmPending = 'candidate'">Delete</button>
+          </div>
+        </div>
+
+        <!-- Job & Application Data -->
+        <div class="dz-row">
+          <div class="dz-row-text">
+            <h3 class="dz-row-title">Delete Job &amp; Application Data</h3>
+            <p class="dz-row-desc">Clears all discovered jobs, applications, email logs, companies, enrichment data, and pipeline history. Profile is preserved.</p>
+          </div>
+          <div class="dz-confirm-wrap">
+            <template v-if="confirmPending === 'jobs'">
+              <span class="dz-confirm-label">Are you sure?</span>
+              <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+              <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('jobs')">Confirm</button>
+            </template>
+            <button v-else class="dz-btn-danger" @click="confirmPending = 'jobs'">Delete</button>
+          </div>
+        </div>
+
+        <!-- System Data -->
+        <div class="dz-row">
+          <div class="dz-row-text">
+            <h3 class="dz-row-title">Reset System Data</h3>
+            <p class="dz-row-desc">Reseeds settings from config.yaml and clears LLM scoring, location, exchange rate, and slug caches. Profile and job data are preserved.</p>
+          </div>
+          <div class="dz-confirm-wrap">
+            <template v-if="confirmPending === 'system'">
+              <span class="dz-confirm-label">Are you sure?</span>
+              <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+              <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('system')">Confirm</button>
+            </template>
+            <button v-else class="dz-btn-danger" @click="confirmPending = 'system'">Reset</button>
+          </div>
+        </div>
+
+        <!-- Nuclear Reset -->
+        <div class="dz-row dz-nuclear">
+          <div class="dz-row-text">
+            <h3 class="dz-row-title">Complete Reset</h3>
+            <p class="dz-row-desc">Wipes everything — profile, portfolio, jobs, applications, email logs, companies, and all system caches. Type <span class="dz-code">RESET</span> to unlock.</p>
+          </div>
+          <div class="dz-confirm-wrap">
+            <input
+              v-model="nukeConfirm"
+              class="dz-nuke-input"
+              placeholder="type RESET"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button
+              class="dz-btn-nuke"
+              :disabled="nukeConfirm !== 'RESET' || isDeleting"
+              @click="executeDelete('all')"
+            >Nuke</button>
+          </div>
+        </div>
+      </section>
     </div>
   </div>
 </template>
@@ -419,4 +583,177 @@ onMounted(loadSettings)
   box-shadow: 0 0 4px rgba(0, 229, 255, 0.3);
 }
 .btn-primary:hover { background-color: rgba(22, 78, 99, 0.5); }
+
+/* ------------------------------------------------------------------ */
+/* Danger Zone                                                         */
+/* ------------------------------------------------------------------ */
+.dz-container {
+  border: 1px solid rgba(224, 64, 251, 0.5);
+  border-radius: 0.375rem;
+  background-color: rgba(88, 10, 50, 0.12);
+  overflow: hidden;
+  box-shadow: 0 0 20px rgba(224, 64, 251, 0.08), inset 0 0 40px rgba(224, 64, 251, 0.04);
+}
+
+.dz-header {
+  padding: 0.875rem 1.25rem 0.75rem;
+  background-color: rgba(224, 64, 251, 0.1);
+  border-bottom: 1px solid rgba(224, 64, 251, 0.3);
+}
+
+.dz-title {
+  display: block;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #e040fb;
+  text-shadow: 0 0 8px rgba(224, 64, 251, 0.7);
+}
+
+.dz-subtitle {
+  margin-top: 0.2rem;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  color: rgba(224, 64, 251, 0.6);
+}
+
+.dz-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  padding: 1rem 1.25rem;
+  border-bottom: 1px solid rgba(224, 64, 251, 0.12);
+}
+
+.dz-row:last-child { border-bottom: none; }
+
+.dz-nuclear {
+  background-color: rgba(224, 64, 251, 0.07);
+}
+
+.dz-row-text { flex: 1; }
+
+.dz-row-title {
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: #f3f4f6;
+  margin-bottom: 0.2rem;
+}
+
+.dz-row-desc {
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  color: #6b7280;
+  line-height: 1.4;
+}
+
+.dz-code {
+  color: #e040fb;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+}
+
+.dz-confirm-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.dz-confirm-label {
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  color: #e040fb;
+}
+
+.dz-btn-safe {
+  padding: 0.375rem 0.875rem;
+  background-color: rgba(22, 78, 99, 0.25);
+  border: 1px solid rgba(0, 229, 255, 0.5);
+  color: #00e5ff;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  text-decoration: none;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.dz-btn-safe:hover { background-color: rgba(22, 78, 99, 0.45); }
+
+.dz-btn-danger {
+  padding: 0.375rem 0.875rem;
+  background-color: rgba(185, 28, 28, 0.2);
+  border: 1px solid rgba(224, 64, 251, 0.5);
+  color: #e040fb;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.dz-btn-danger:hover { background-color: rgba(185, 28, 28, 0.35); border-color: #e040fb; }
+.dz-btn-danger:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.dz-btn-cancel {
+  padding: 0.375rem 0.625rem;
+  background: transparent;
+  border: 1px solid rgba(107, 114, 128, 0.4);
+  color: #6b7280;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.dz-btn-cancel:hover { border-color: #9ca3af; color: #9ca3af; }
+
+.dz-nuke-input {
+  background-color: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(224, 64, 251, 0.4);
+  border-radius: 0.25rem;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.75rem;
+  color: #e040fb;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  width: 110px;
+  transition: border-color 0.15s ease;
+}
+.dz-nuke-input::placeholder { color: rgba(224, 64, 251, 0.3); }
+.dz-nuke-input:focus { outline: none; border-color: #e040fb; box-shadow: 0 0 0 1px #e040fb; }
+
+.dz-btn-nuke {
+  padding: 0.375rem 0.875rem;
+  background-color: rgba(127, 0, 60, 0.4);
+  border: 1px solid rgba(224, 64, 251, 0.7);
+  color: #e040fb;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  box-shadow: 0 0 8px rgba(224, 64, 251, 0.2);
+  white-space: nowrap;
+}
+.dz-btn-nuke:hover:not(:disabled) {
+  background-color: rgba(127, 0, 60, 0.65);
+  box-shadow: 0 0 14px rgba(224, 64, 251, 0.4);
+}
+.dz-btn-nuke:disabled { opacity: 0.3; cursor: not-allowed; box-shadow: none; }
 </style>

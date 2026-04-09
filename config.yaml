@@ -43,6 +43,7 @@ discovery:
     executive_placements: true   # SA job board — Level 1 scraping, no credentials required
     emerge: true                 # SA IT recruitment agency — Level 1 scraping + Playwright apply
     hire_resolve: true           # SA recruiter — WP REST API discovery + Simplify HR apply (Level 1)
+    wellfound: false             # Wellfound startups — Playwright required, disabled until Chrome session logged in
   smartrecruiters:
     location: ""            # e.g. "South Africa" — passed as ?location= param
     results_wanted: 100     # per candidate role; max 100 per API page
@@ -71,16 +72,13 @@ discovery:
     max_pages: 10           # ~12 listings/page × 10 pages = 120 per category
   hire_resolve:
     max_jobs: 100           # max jobs per candidate role
+  wellfound:
+    remote_only: true       # use /role/r/ (remote) vs /role/ (all locations)
+    max_pages: 3            # pages per role slug (~25-30 jobs/page)
+    min_contact_confidence: 0.70  # minimum confidence for mailto: apply URL
 enrichment:
   providers:
-    layoffs_fyi: false        # disabled — no data for SA companies
-    levels_fyi: false         # disabled — no data for SA companies
-    glassdoor: false          # disabled — no data for SA companies
     web_search: true          # DuckDuckGo news + LLM signal extraction — Phase 2.2a.2
-  glassdoor:
-    use_playwright: false     # kept for potential future global-board use
-    timeout_seconds: 15
-    max_retries: 3
 
 offerzen:
   enabled: true           # set true to enable visibility monitoring + auto-reapply

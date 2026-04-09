@@ -50,8 +50,6 @@ class EnrichmentRunner:
     """
     Orchestrates enrichment providers against Company records.
 
-    Provider order: layoffs_fyi → levels_fyi → glassdoor
-    (cheap/no-auth providers run first to minimise rate-limit exposure)
     """
 
     def __init__(
@@ -69,11 +67,6 @@ class EnrichmentRunner:
     def _build_providers(self) -> list[BaseEnrichmentProvider]:
         """Instantiate active enrichment providers.
 
-        Web search (DDG + LLM) is the sole active provider — Phase 2.2a.2.
-        The legacy providers (layoffs_fyi, levels_fyi, glassdoor) are disabled:
-        they return no data for South African companies and add latency with no
-        benefit. Their implementation files are kept dormant for potential future
-        use on global job boards.
         """
         cfg = self._config.enrichment.providers
         providers: list[BaseEnrichmentProvider] = []

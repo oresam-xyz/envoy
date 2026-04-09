@@ -12,6 +12,7 @@ from envoy.discovery.adapters import (  # noqa: F401
     pnet,
     remotive,
     smartrecruiters,
+    wellfound,
 )
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "executive_placements",
     "emerge",
     "hire_resolve",
+    "wellfound",
 ]

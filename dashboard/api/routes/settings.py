@@ -1,14 +1,22 @@
 """
-GET /api/settings
-PUT /api/settings
+GET  /api/settings
+PUT  /api/settings
+DELETE /api/settings/data/{category}   — candidate | jobs | system | all
+GET  /api/settings/backup              — SQLite snapshot download
 """
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.config import load_config_from_db
@@ -22,6 +30,7 @@ _CONTRACT_WEIGHT_KEYS = ("rate_vs_market", "contract_length_score", "extension_l
 _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
+    "wellfound",
 )  # mock_board excluded — dev-only
 
 
@@ -51,8 +60,11 @@ def _read_settings(db: DatabaseTracker) -> dict:
             },
         },
         "limits": {
-            "max_applications_per_day": get("limits.max_applications_per_day", 20),
-            "min_match_score":          get("limits.min_match_score", 0.6),
+            "max_applications_per_day":   get("limits.max_applications_per_day", 20),
+            "min_match_score":            get("limits.min_match_score", 0.6),
+            "max_per_company":            get("limits.max_per_company", 1),
+            "submission_delay_min_seconds": get("limits.submission_delay_min_seconds", 45),
+            "submission_delay_max_seconds": get("limits.submission_delay_max_seconds", 90),
         },
         "application": {
             "referral_source": get("application.referral_source", ""),
@@ -90,6 +102,18 @@ def _validate_settings(body: dict) -> list[str]:
         val = limits["max_applications_per_day"]
         if not isinstance(val, int) or not (0 <= val <= 500):
             errors.append("limits.max_applications_per_day must be an integer between 0 and 500 (0 = no limit)")
+    if "max_per_company" in limits:
+        val = limits["max_per_company"]
+        if not isinstance(val, int) or not (0 <= val <= 50):
+            errors.append("limits.max_per_company must be an integer between 0 and 50 (0 = no limit)")
+    if "submission_delay_min_seconds" in limits:
+        val = limits["submission_delay_min_seconds"]
+        if not isinstance(val, int) or not (0 <= val <= 300):
+            errors.append("limits.submission_delay_min_seconds must be an integer between 0 and 300")
+    if "submission_delay_max_seconds" in limits:
+        val = limits["submission_delay_max_seconds"]
+        if not isinstance(val, int) or not (0 <= val <= 600):
+            errors.append("limits.submission_delay_max_seconds must be an integer between 0 and 600")
 
     sources = body.get("discovery", {}).get("sources", {})
     for key in _SOURCE_KEYS:
@@ -157,6 +181,12 @@ async def put_settings(
         db.set_setting("limits.min_match_score", float(limits["min_match_score"]))
     if "max_applications_per_day" in limits:
         db.set_setting("limits.max_applications_per_day", int(limits["max_applications_per_day"]))
+    if "max_per_company" in limits:
+        db.set_setting("limits.max_per_company", int(limits["max_per_company"]))
+    if "submission_delay_min_seconds" in limits:
+        db.set_setting("limits.submission_delay_min_seconds", int(limits["submission_delay_min_seconds"]))
+    if "submission_delay_max_seconds" in limits:
+        db.set_setting("limits.submission_delay_max_seconds", int(limits["submission_delay_max_seconds"]))
 
     application = body.get("application", {})
     if "referral_source" in application:
@@ -179,3 +209,128 @@ async def put_settings(
         background_tasks.add_task(_background_rescore, _DEFAULT_DB)
 
     return _read_settings(db)
+
+
+# ------------------------------------------------------------------
+# Data management helpers
+# ------------------------------------------------------------------
+
+def _delete_rows(conn: sqlite3.Connection, *tables: str) -> dict[str, int]:
+    deleted: dict[str, int] = {}
+    for table in tables:
+        try:
+            cur = conn.execute(f"DELETE FROM {table}")  # noqa: S608
+            deleted[table] = cur.rowcount
+        except Exception:
+            deleted[table] = 0
+    return deleted
+
+
+def _delete_candidate(conn: sqlite3.Connection) -> dict[str, int]:
+    """Profile, portfolio, answer bank, blocked questions."""
+    result = _delete_rows(
+        conn,
+        "blocked_questions",
+        "learned_answers",
+        "portfolio_items",
+        "candidate_profile",
+    )
+    conn.commit()
+    return result
+
+
+def _delete_jobs(conn: sqlite3.Connection) -> dict[str, int]:
+    """All pipeline data: jobs, applications, email, companies, caches."""
+    # Delete in FK-safe order. Cascades handle status_history (from applications)
+    # and llm_score_cache (from jobs) automatically.
+    result = _delete_rows(
+        conn,
+        "run_events",          # before orchestrator_runs
+        "email_log",           # before applications
+        "outreach_log",        # before review_queue
+        "review_queue",
+        "blocked_questions",   # before applications + jobs
+        "applications",        # → status_history cascades
+        "jobs",                # → llm_score_cache cascades
+        "company_enrichment_history",  # before companies
+        "companies",
+        "orchestrator_runs",
+        "wellfound_role_slugs",
+    )
+    conn.commit()
+    return result
+
+
+def _delete_system(conn: sqlite3.Connection, db: DatabaseTracker) -> dict[str, Any]:
+    """Clear caches; reseed settings from config.yaml."""
+    result: dict[str, Any] = _delete_rows(
+        conn,
+        "settings",
+        "llm_score_cache",
+        "location_compat_cache",
+        "exchange_rates",
+        "salary_floor_conversions",
+    )
+    conn.commit()
+    try:
+        from envoy.config import load_config
+        db.seed_settings_from_config(load_config())
+        result["settings_reseeded"] = True
+    except Exception:
+        result["settings_reseeded"] = False
+    return result
+
+
+# ------------------------------------------------------------------
+# DELETE /api/settings/data/{category}
+# ------------------------------------------------------------------
+
+@router.delete("/data/{category}")
+async def delete_data(
+    category: str,
+    body: dict[str, Any] = Body(default={}),
+    db: DatabaseTracker = Depends(get_db),
+):
+    if category not in ("candidate", "jobs", "system", "all"):
+        raise HTTPException(status_code=404, detail="Unknown category")
+
+    if category == "all" and body.get("confirm") != "RESET":
+        raise HTTPException(
+            status_code=422,
+            detail='Body must contain {"confirm": "RESET"}',
+        )
+
+    conn = db._conn
+    deleted: dict[str, Any] = {}
+
+    if category in ("candidate", "all"):
+        deleted.update(_delete_candidate(conn))
+    if category in ("jobs", "all"):
+        deleted.update(_delete_jobs(conn))
+    if category in ("system", "all"):
+        deleted.update(_delete_system(conn, db))
+
+    return {"category": category, "deleted": deleted}
+
+
+# ------------------------------------------------------------------
+# GET /api/settings/backup
+# ------------------------------------------------------------------
+
+@router.get("/backup")
+async def download_backup():
+    """Stream a hot backup of the SQLite database."""
+    src = sqlite3.connect(str(_DEFAULT_DB))
+    tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    tmp.close()
+    dst = sqlite3.connect(tmp.name)
+    src.backup(dst)
+    src.close()
+    dst.close()
+    filename = f"envoy_backup_{datetime.now().strftime('%Y-%m-%dT%H-%M')}.db"
+    return FileResponse(
+        tmp.name,
+        media_type="application/octet-stream",
+        filename=filename,
+        background=BackgroundTask(os.unlink, tmp.name),
+    )

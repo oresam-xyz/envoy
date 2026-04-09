@@ -199,6 +199,19 @@ class DiscoveryHandler:
 
             result.new += 1
 
+            # Emit live progress every 5 new jobs so the dashboard updates during slow enrichment
+            if result.new % 5 == 0:
+                try:
+                    from envoy.events import emit
+                    emit("discovery_progress", {
+                        "adapter": source,
+                        "new": result.new,
+                        "duplicates": result.duplicates,
+                        "filtered": result.filtered,
+                    })
+                except Exception:
+                    pass
+
         return result
 
     # ------------------------------------------------------------------

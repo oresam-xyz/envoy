@@ -6,6 +6,8 @@ Covers:
 - PUT /api/settings: background rescore is enqueued iff scoring touched
 - PUT /api/settings: returns immediately (not blocked by rescore)
 - PUT /api/settings: validation errors return 422
+- DELETE /api/settings/data/{category}: scoped deletes, FK order, confirm gate
+- GET /api/settings/backup: SQLite hot backup download
 """
 from __future__ import annotations
 
@@ -178,8 +180,212 @@ class TestPutSettings:
     def test_put_updates_app_state_config(self, test_app):
         """Saving settings reloads app.state.config so in-process scoring uses new weights."""
         client, app, _ = test_app
-        client.put(
-            "/api/settings",
-            json={"scoring": {"weights": {"salary": 0.99}}},
-        )
+        with patch("dashboard.api.routes.settings._background_rescore"):
+            client.put(
+                "/api/settings",
+                json={"scoring": {"weights": {"salary": 0.99}}},
+            )
         assert app.state.config.scoring.weights.salary == pytest.approx(0.99)
+
+
+# ------------------------------------------------------------------
+# Helpers to seed test data into a DatabaseTracker
+# ------------------------------------------------------------------
+
+def _seed_jobs(db) -> int:
+    """Insert one job + one company and return the job id."""
+    conn = db._conn
+    conn.execute(
+        "INSERT INTO companies (name, normalised_name) VALUES ('Acme', 'acme')"
+    )
+    company_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        """INSERT INTO jobs (source, external_id, title, discovered_at, company_id)
+           VALUES ('test', 'ext-1', 'Engineer', datetime('now'), ?)""",
+        (company_id,),
+    )
+    job_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.commit()
+    return job_id
+
+
+def _seed_candidate(db):
+    """Insert a minimal candidate profile and one portfolio item."""
+    conn = db._conn
+    conn.execute(
+        "INSERT INTO candidate_profile (id, data_json, updated_at) VALUES (1, '{}', datetime('now'))"
+    )
+    conn.execute(
+        "INSERT INTO portfolio_items (title) VALUES ('My Project')"
+    )
+    conn.execute(
+        "INSERT INTO learned_answers (question_fingerprint, question_label, field_type, answer_value, source, created_at)"
+        " VALUES ('fp1', 'Name', 'text', 'Sam', 'profile', datetime('now'))"
+    )
+    conn.commit()
+
+
+def _count(db, table: str) -> int:
+    return db._conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]  # noqa: S608
+
+
+# ------------------------------------------------------------------
+# DELETE /api/settings/data/{category}
+# ------------------------------------------------------------------
+
+class TestDeleteData:
+    def test_unknown_category_returns_404(self, test_app):
+        client, _, _ = test_app
+        resp = client.request("DELETE", "/api/settings/data/bogus")
+        assert resp.status_code == 404
+
+    def test_candidate_delete_clears_profile_and_answers(self, test_app):
+        client, _, db = test_app
+        _seed_candidate(db)
+        assert _count(db, "candidate_profile") == 1
+        assert _count(db, "portfolio_items") == 1
+        assert _count(db, "learned_answers") == 1
+
+        resp = client.request("DELETE", "/api/settings/data/candidate")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["deleted"]["candidate_profile"] == 1
+        assert data["deleted"]["portfolio_items"] == 1
+        assert data["deleted"]["learned_answers"] == 1
+
+        assert _count(db, "candidate_profile") == 0
+        assert _count(db, "portfolio_items") == 0
+        assert _count(db, "learned_answers") == 0
+
+    def test_candidate_delete_preserves_jobs(self, test_app):
+        client, _, db = test_app
+        _seed_jobs(db)
+        _seed_candidate(db)
+
+        client.request("DELETE", "/api/settings/data/candidate")
+
+        assert _count(db, "jobs") == 1
+        assert _count(db, "companies") == 1
+
+    def test_jobs_delete_clears_jobs_and_companies(self, test_app):
+        client, _, db = test_app
+        _seed_jobs(db)
+        assert _count(db, "jobs") == 1
+        assert _count(db, "companies") == 1
+
+        resp = client.request("DELETE", "/api/settings/data/jobs")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["deleted"]["jobs"] == 1
+        assert data["deleted"]["companies"] == 1
+
+        assert _count(db, "jobs") == 0
+        assert _count(db, "companies") == 0
+
+    def test_jobs_delete_preserves_candidate_profile(self, test_app):
+        client, _, db = test_app
+        _seed_jobs(db)
+        _seed_candidate(db)
+
+        client.request("DELETE", "/api/settings/data/jobs")
+
+        assert _count(db, "candidate_profile") == 1
+
+    def test_system_delete_clears_caches_and_reseeds_settings(self, test_app):
+        client, _, db = test_app
+        # Insert a cache entry and an exchange rate
+        db._conn.execute(
+            "INSERT OR IGNORE INTO exchange_rates (from_currency, to_currency, rate, fetched_at)"
+            " VALUES ('USD', 'ZAR', 18.5, datetime('now'))"
+        )
+        db._conn.commit()
+
+        resp = client.request("DELETE", "/api/settings/data/system")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["deleted"]["exchange_rates"] >= 1
+        # settings_reseeded may be True or False depending on whether config.yaml is present
+        assert "settings_reseeded" in data["deleted"]
+
+    def test_system_delete_preserves_jobs_and_profile(self, test_app):
+        client, _, db = test_app
+        _seed_jobs(db)
+        _seed_candidate(db)
+
+        client.request("DELETE", "/api/settings/data/system")
+
+        assert _count(db, "jobs") == 1
+        assert _count(db, "candidate_profile") == 1
+
+    def test_nuclear_requires_confirm(self, test_app):
+        client, _, _ = test_app
+        resp = client.request("DELETE", "/api/settings/data/all", json={})
+        assert resp.status_code == 422
+
+    def test_nuclear_requires_exact_confirm_string(self, test_app):
+        client, _, _ = test_app
+        resp = client.request("DELETE", "/api/settings/data/all", json={"confirm": "reset"})
+        assert resp.status_code == 422
+        resp2 = client.request("DELETE", "/api/settings/data/all", json={"confirm": "YES"})
+        assert resp2.status_code == 422
+
+    def test_nuclear_wipes_everything(self, test_app):
+        client, _, db = test_app
+        _seed_jobs(db)
+        _seed_candidate(db)
+        assert _count(db, "jobs") == 1
+        assert _count(db, "candidate_profile") == 1
+
+        resp = client.request("DELETE", "/api/settings/data/all", json={"confirm": "RESET"})
+        assert resp.status_code == 200
+
+        assert _count(db, "jobs") == 0
+        assert _count(db, "companies") == 0
+        assert _count(db, "candidate_profile") == 0
+        assert _count(db, "portfolio_items") == 0
+        assert _count(db, "learned_answers") == 0
+
+    def test_delete_returns_per_table_counts(self, test_app):
+        client, _, db = test_app
+        _seed_jobs(db)
+
+        resp = client.request("DELETE", "/api/settings/data/jobs")
+        data = resp.json()
+        assert "deleted" in data
+        assert "jobs" in data["deleted"]
+        assert "companies" in data["deleted"]
+        assert isinstance(data["deleted"]["jobs"], int)
+
+
+# ------------------------------------------------------------------
+# GET /api/settings/backup
+# ------------------------------------------------------------------
+
+class TestBackup:
+    def test_backup_returns_binary_file(self, test_app):
+        client, _, _ = test_app
+        resp = client.get("/api/settings/backup")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/octet-stream"
+
+    def test_backup_filename_is_timestamped(self, test_app):
+        client, _, _ = test_app
+        resp = client.get("/api/settings/backup")
+        disposition = resp.headers.get("content-disposition", "")
+        assert "envoy_backup_" in disposition
+        assert ".db" in disposition
+
+    def test_backup_is_valid_sqlite(self, test_app, tmp_path):
+        import sqlite3
+        client, _, _ = test_app
+        resp = client.get("/api/settings/backup")
+        out = tmp_path / "backup.db"
+        out.write_bytes(resp.content)
+        # Valid SQLite files start with the magic header string
+        assert out.read_bytes()[:16] == b"SQLite format 3\x00"
+        # Should be openable and queryable
+        conn = sqlite3.connect(str(out))
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        conn.close()
+        assert "jobs" in tables
+        assert "candidate_profile" in tables

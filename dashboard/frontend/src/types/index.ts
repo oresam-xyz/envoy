@@ -30,6 +30,7 @@ export interface Overview {
   response_rate: number
   blocked_count: number
   needs_attention: number
+  review_count: number
   // market intelligence panels
   funnel_over_time: { week: string; discovered: number; applied: number }[]
   by_source: { source: string; count: number; avg_score: number | null }[]
@@ -295,11 +296,44 @@ export interface ScoringWeights {
   client_type: number
 }
 
+export interface ReviewItem {
+  id: number
+  type: 'outreach_draft' | 'outreach_contact' | 'inbound_reply' | 'interview_slot'
+  entity_id: number | null
+  entity_table: string | null
+  payload_original: Record<string, unknown>
+  payload_edited: Record<string, unknown> | null
+  reason: string | null
+  confidence: number | null
+  status: 'pending' | 'approved' | 'rejected'
+  created_at: string
+  resolved_at: string | null
+}
+
 export interface PendingApprovalApp {
   id: number
   job_id: number
   job_title: string
   company_name: string
+}
+
+export type QueueItemKind =
+  | 'contact_lookup'   // ReviewItem.type === 'outreach_contact'
+  | 'outreach_draft'   // ReviewItem.type === 'outreach_draft'
+  | 'inbound_reply'    // ReviewItem.type === 'inbound_reply'
+  | 'interview_slot'   // ReviewItem.type === 'interview_slot'
+  | 'blocked_app'      // BlockedApplication (state: needs_input)
+  | 'pending_approval' // PendingApprovalApp (state: awaiting_approval)
+  | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)
+
+export interface QueueItem {
+  key: string        // "review_1" | "blocked_5" | "approval_7" | "email_3"
+  kind: QueueItemKind
+  title: string      // company name / job title / email subject
+  subtitle: string   // found email / sender / secondary label
+  timestamp: string  // ISO — for sort order
+  badge: string      // display label for the Kind column
+  data: unknown      // raw source object — cast in detail panel using kind as discriminator
 }
 
 export interface DiscoverySources {
@@ -313,6 +347,7 @@ export interface DiscoverySources {
   executive_placements: boolean
   emerge: boolean
   hire_resolve: boolean
+  wellfound: boolean
 }
 
 export interface Settings {
@@ -323,6 +358,9 @@ export interface Settings {
   limits: {
     max_applications_per_day: number
     min_match_score: number
+    max_per_company: number
+    submission_delay_min_seconds: number
+    submission_delay_max_seconds: number
   }
   application: {
     referral_source: string

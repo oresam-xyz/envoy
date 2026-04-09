@@ -128,7 +128,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
     def __init__(self, llm: "LLMClient") -> None:
         from ddgs import DDGS
         self._llm = llm
-        self._ddgs = DDGS()
+        self._ddgs = DDGS(timeout=20)
 
     def requires_credentials(self) -> bool:
         return False
@@ -153,6 +153,23 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
             )
 
     def _enrich(self, company: "Company", start: float) -> EnrichmentResult:
+        # Guard: company names longer than 100 chars are almost certainly job
+        # descriptions or marketing copy stored in the wrong field — skip them
+        # rather than wasting a DDG query and LLM call on garbage data.
+        if len(company.name) > 100:
+            logger.debug(
+                "Skipping enrichment for oversized company name (%d chars): %r…",
+                len(company.name), company.name[:60],
+                extra={"phase": "enrichment", "action": "name_too_long_skip"},
+            )
+            return EnrichmentResult(
+                provider=self.name,
+                company_id=company.id,
+                success=False,
+                error="company name too long — likely bad data",
+                duration_ms=0,
+            )
+
         results = self._fetch_news(company.name)
 
         if results is None:
@@ -213,7 +230,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
             list[dict] — results (may be empty)
             None       — rate limit exhausted, caller should return failure
         """
-        from ddgs.exceptions import RatelimitException
+        from ddgs.exceptions import RatelimitException, TimeoutException
 
         query = f'"{company_name}" South Africa'
 
@@ -252,13 +269,48 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
                         extra={"phase": "enrichment", "action": "ddg_ratelimit_exhausted"},
                     )
                     return None
+            except TimeoutException:
+                if attempt < _MAX_RETRIES - 1:
+                    logger.debug(
+                        "DDG timeout for %r (attempt %d/%d) — retrying",
+                        company_name, attempt + 1, _MAX_RETRIES,
+                        extra={"phase": "enrichment", "action": "ddg_timeout_retry"},
+                    )
+                    time.sleep(_RETRY_SLEEP)
+                else:
+                    logger.warning(
+                        "DDG timeout for %r after %d attempts — giving up",
+                        company_name, _MAX_RETRIES,
+                        extra={"phase": "enrichment", "action": "ddg_timeout_exhausted"},
+                    )
+                    return []
             except Exception as exc:
-                logger.warning(
-                    "DDG query error for %r: %s",
-                    company_name, exc,
-                    extra={"phase": "enrichment", "action": "ddg_error"},
-                )
-                return []
+                exc_str = str(exc)
+                # DDG raises Exception("No results found.") when the query legitimately
+                # has no results — treat as empty, not an error worth warning about.
+                if "no results" in exc_str.lower():
+                    logger.debug(
+                        "DDG no results for %r",
+                        company_name,
+                        extra={"phase": "enrichment", "action": "ddg_no_results"},
+                    )
+                    return []
+                # Other transient errors (connection refused, decode error, etc.)
+                # — retry with backoff before giving up.
+                if attempt < _MAX_RETRIES - 1:
+                    logger.debug(
+                        "DDG transient error for %r (attempt %d/%d): %s — retrying",
+                        company_name, attempt + 1, _MAX_RETRIES, exc,
+                        extra={"phase": "enrichment", "action": "ddg_transient_retry"},
+                    )
+                    time.sleep(_RETRY_SLEEP)
+                else:
+                    logger.warning(
+                        "DDG query failed for %r after %d attempts: %s",
+                        company_name, _MAX_RETRIES, exc,
+                        extra={"phase": "enrichment", "action": "ddg_error"},
+                    )
+                    return []
 
         return None
 

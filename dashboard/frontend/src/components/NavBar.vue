@@ -9,7 +9,8 @@ const orchStore = useOrchestratorStore()
 const route = useRoute()
 const blockedCount = computed(() => store.blockedCount)
 const needsAttention = computed(() => store.data?.needs_attention ?? 0)
-const navBadge = computed(() => blockedCount.value + needsAttention.value)
+const reviewCount = computed(() => store.reviewCount)
+const reviewBadge = computed(() => blockedCount.value + needsAttention.value + reviewCount.value)
 
 onMounted(() => {
   store.startPolling()
@@ -31,6 +32,7 @@ const links = [
   { to: '/companies',    label: 'Companies' },
   { to: '/profile',      label: 'Profile' },
   { to: '/settings',     label: 'Settings' },
+  { to: '/review',       label: 'Review' },
 ]
 </script>
 
@@ -62,10 +64,10 @@ const links = [
       >
         {{ link.label }}
         <span
-          v-if="link.label === 'Pipeline' && navBadge > 0"
-          class="ml-auto flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-cyber-magenta text-black text-[10px] font-bold font-mono"
+          v-if="link.label === 'Review' && reviewBadge > 0"
+          class="ml-auto flex h-4 min-w-4 px-1 items-center justify-center rounded-full bg-cyber-amber text-black text-[10px] font-bold font-mono"
         >
-          {{ navBadge > 9 ? '9+' : navBadge }}
+          {{ reviewBadge > 9 ? '9+' : reviewBadge }}
         </span>
         <span
           v-if="link.label === 'Orchestrator' && orchStore.isRunning"

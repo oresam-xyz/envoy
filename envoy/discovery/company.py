@@ -78,23 +78,23 @@ def resolve_company(
     3. Create new record, trigger enrichment stubs
 
     TTL behaviour:
-    - last_refreshed is None  → never enriched; return as-is (not treated as stale)
+    - last_refreshed is None  → never enriched; treated as stale, re-enriched in-place
     - age <= TTL              → fresh; return as-is
-    - age > TTL               → stale; return as-is, log WARNING (refresh is Phase 2.2)
+    - age > TTL               → stale; re-enriched in-place before returning
     """
     # 1. Domain lookup
     if domain:
         row = db.get_company_by_domain(domain)
         if row:
             company = _row_to_company(row)
-            return _check_ttl(company, config)
+            return _check_ttl(company, config, db, skip_enrichment)
 
     # 2. Normalised name lookup
     normalised = normalise_company_name(company_name)
     row = db.get_company_by_normalised_name(normalised)
     if row:
         company = _row_to_company(row)
-        return _check_ttl(company, config)
+        return _check_ttl(company, config, db, skip_enrichment)
 
     # 3. Not found — create new record
     new_company = Company(name=company_name, domain=domain)
@@ -117,23 +117,38 @@ def resolve_company(
     return new_company
 
 
-def _check_ttl(company: Company, config: AppConfig) -> Company:
-    """Return the company, logging a warning if the cache is stale."""
-    if company.last_refreshed is None:
-        # Never enriched — not treated as stale
-        return company
+def _check_ttl(
+    company: Company,
+    config: AppConfig,
+    db: "DatabaseTracker",
+    skip_enrichment: bool = False,
+) -> Company:
+    """Re-enrich the company if its cache is stale or was never fetched.
 
+    ``last_refreshed is None`` is treated as stale so companies that existed
+    before the enrichment providers were enabled are backfilled automatically
+    the next time they appear in a discovery run.
+    """
+    if _is_stale(company, config):
+        reason = "never enriched" if company.last_refreshed is None else "TTL expired"
+        logger.info(
+            "Company %r cache stale (%s) — re-enriching",
+            company.name,
+            reason,
+            extra={"phase": "enrichment", "action": "stale_company_refresh"},
+        )
+        if not skip_enrichment:
+            _run_enrichment(company, config, db)
+    return company
+
+
+def _is_stale(company: Company, config: AppConfig) -> bool:
+    """Return True if the company needs enrichment."""
+    if company.last_refreshed is None:
+        return True
     ttl_days = config.discovery.company_cache_ttl_days
     age = datetime.now(timezone.utc) - company.last_refreshed
-    if age > timedelta(days=ttl_days):
-        logger.warning(
-            "Company cache stale for %r (age=%s, ttl=%dd) — background refresh pending (Phase 2.2)",
-            company.name,
-            age,
-            ttl_days,
-            extra={"phase": "discovery", "action": "stale_company_cache"},
-        )
-    return company
+    return age > timedelta(days=ttl_days)
 
 
 def _row_to_company(row: object) -> Company:
@@ -213,80 +228,25 @@ def _run_enrichment(
     company_data["normalised_name"] = normalise_company_name(company.name)
     db.upsert_company(company_data)
 
+    # Record each provider run in enrichment history
+    if company.id is not None:
+        for result in results:
+            signals_found = None
+            if result.success and isinstance(company.risk_signals, list):
+                signals_found = len(company.risk_signals)
+            db.log_enrichment_run(
+                company_id=company.id,
+                provider=result.provider,
+                success=result.success,
+                signals_found=signals_found,
+                fields_updated=result.fields_updated or None,
+                error=result.error,
+                duration_ms=result.duration_ms,
+            )
+
     logger.info(
-        "Enrichment complete for new company %r: %d provider(s) ran",
+        "Enrichment complete for company %r: %d provider(s) ran",
         company.name,
         len(results),
         extra={"phase": "enrichment", "action": "new_company_enriched"},
     )
-
-
-# ---------------------------------------------------------------------------
-# Enrichment stubs — preserved for backward compatibility
-# Phase 2.2a: all delegation is handled by _run_enrichment() above.
-# ---------------------------------------------------------------------------
-
-
-def enrich_glassdoor(company: Company) -> None:
-    """
-    Scrape Glassdoor for rating, CEO approval, and review count.
-
-    Phase 2.2a: implemented via GlassdoorProvider — called through _run_enrichment().
-    Call EnrichmentRunner directly for on-demand single-provider enrichment.
-
-    Fields populated:
-        company.glassdoor_rating
-        company.glassdoor_ceo_approval
-        company.glassdoor_review_count
-        company.interview_difficulty
-        company.interview_experience
-    """
-
-
-def enrich_layoffs(company: Company) -> None:
-    """
-    Check layoffs.fyi for recent layoff events.
-
-    Phase 2.2a: implemented via LayoffsFyiProvider — called through _run_enrichment().
-
-    Fields populated:
-        company.layoff_flag
-        company.layoff_date
-        company.layoff_size
-    """
-
-
-def enrich_crunchbase(company: Company) -> None:
-    """TODO Phase 2.2b: Fetch funding data from Crunchbase API.
-
-    Fields populated when implemented:
-        company.funding_stage
-        company.total_raised
-        company.last_funding_date
-        company.investors
-        company.valuation_estimate
-    """
-
-
-def enrich_levels(company: Company) -> None:
-    """
-    Fetch engineering salary percentiles from levels.fyi.
-
-    Phase 2.2a: implemented via LevelsFyiProvider — called through _run_enrichment().
-
-    Fields populated:
-        company.eng_salary_p25
-        company.eng_salary_p50
-        company.eng_salary_p75
-        company.equity_typical
-        company.bonus_typical
-    """
-
-
-def enrich_blind(company: Company) -> None:
-    """TODO Phase 2.2b: Scrape Blind for rating and sentiment summary.
-
-    Fields populated when implemented:
-        company.blind_rating
-        company.blind_sentiment_summary
-    """

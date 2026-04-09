@@ -42,6 +42,18 @@ VALID_CATEGORIES = frozenset(
 )
 
 # ---------------------------------------------------------------------------
+# Sender domains that are always automated_ack — job board alert / digest
+# emails that are never recruiter outreach and should never require attention.
+# ---------------------------------------------------------------------------
+
+_SILENT_SENDER_DOMAINS: frozenset[str] = frozenset(
+    {
+        "jobalerts.pnet.co.za",   # PNet "Our recommendation" + digest emails
+        "match.indeed.com",       # Indeed job match notifications
+    }
+)
+
+# ---------------------------------------------------------------------------
 # Keyword table: (category, base_confidence, subject_keywords, body_keywords)
 #
 # A match is triggered if ANY keyword from either list is found.
@@ -217,6 +229,10 @@ class EmailClassifier:
         confidence < 0.7 (or no keyword match found). Returns
         ``("unknown", 0.0)`` when both stages fail.
         """
+        sender = (email.get("sender") or "").lower()
+        if any(domain in sender for domain in _SILENT_SENDER_DOMAINS):
+            return "automated_ack", 1.0
+
         result = self._keyword_classify(email)
 
         if result is not None and result[1] >= 0.7:

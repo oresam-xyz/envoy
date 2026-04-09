@@ -19,7 +19,7 @@ dependency in core infrastructure.
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Complete    | —        |
-| 2.2c  | Company Enrichment History           | Pending     | Normal   |
+| 2.2c  | Company Enrichment History           | Complete    | —        |
 | 2.3   | Discovery Adapters                   | Complete    | —        |
 | 2.3f  | Contract Role Classification at Discovery | Complete | —      |
 | 2.3a  | Automated Job Board Research         | Pending     | Low      |
@@ -28,6 +28,7 @@ dependency in core infrastructure.
 | 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Removed     | —        |
 | 2.4   | RAG Search — Vector Embeddings       | Pending     | Normal   |
+| 2.4a  | RAG — Daily Digest Report (Overview) | Pending     | Normal   |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
 | 3d    | ATS Block Detection + Dashboard Retry | Pending    | Normal   |
@@ -66,7 +67,7 @@ dependency in core infrastructure.
 | 7f.6  | Market — Score Distribution of Discovered Jobs | Complete | —  |
 | 7f.7  | Scoring — Disqualifier Hit Rate      | Complete    | —        |
 | 7f.8  | Scoring — Score Band vs. Application Rate | Complete | —      |
-| 8     | Proactive Outreach                   | Pending     | Normal   |
+| 8     | Proactive Outreach                   | Ignored     | —        |
 | 11a   | Inbound Outreach — Detection + Classification | Pending | Normal |
 | 11b   | Inbound Outreach — Draft Reply Generation | Pending | Normal  |
 | 11c   | Inbound Outreach — Agency Entity + Enrichment | Pending | Normal |
@@ -74,7 +75,7 @@ dependency in core infrastructure.
 | 11e   | Inbound Outreach — Candidate Portal  | Pending     | Low      |
 | 9     | Self-Improvement (LLM Feedback Loop) | Pending     | Low      |
 | 10a   | Application Timing Optimisation      | Pending     | Low      |
-| 10b   | Cover Letter Generation              | Pending     | Low      |
+| 10b   | Cover Letter Generation              | Complete    | —        |
 | 10c   | Referral Detection                   | Pending     | Low      |
 | 10d   | Rejection Pattern Analysis           | Pending     | Low      |
 | 10e   | Company Blacklist / Whitelist        | Pending     | Low      |
@@ -83,7 +84,10 @@ dependency in core infrastructure.
 | 10h   | Offer Comparison Dashboard           | Pending     | Low      |
 | 10i   | Stale Listing Detection              | Pending     | Low      |
 | 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
+| RQ    | Review Queue — Human-in-the-loop UI  | Complete    | —        |
 | OZ    | OfferZen Visibility Monitor          | Complete    | —        |
+| WF    | Wellfound Discovery Adapter          | Complete    | —        |
+| DC    | Data Controls — Backup + Delete      | Complete    | —        |
 
 Always check this table before starting work. Do not implement ahead of the
 current phase without being explicitly asked.
@@ -100,7 +104,7 @@ context from planning discussions is never lost.
 ```
 config.yaml              ← non-secret runtime settings
 credentials store        ← encrypted secrets (~/.envoy/credentials.enc)
-SQLite database          ← jobs, applications, status_history, companies, learned_answers, …
+SQLite database          ← ~/.envoy/tracker.db (the one and only DB — no other database files)
 ────────────────────────────────────────────────────────────────────
 envoy/
   discovery/
@@ -124,7 +128,8 @@ envoy/
       executive_placements.py ← Executive Placements SA — httpx POST (Level 1)
       hire_resolve.py    ← Hire Resolve SA — WP REST API (Level 1)
       emerge.py          ← e-Merge IT SA — WordPress category pages (Level 1)
-      hn_who_is_hiring.py← stub — not yet implemented
+      hn_who_is_hiring.py← HN "Who is Hiring?" — Algolia API (Level 1)
+      wellfound.py       ← Wellfound startups — Playwright + ContactLookupProvider (Level 2)
   enrichment/
     base.py              ← BaseEnrichmentProvider, EnrichmentResult
     runner.py            ← EnrichmentRunner
@@ -485,6 +490,92 @@ OfferZen is a reverse-recruitment platform where candidates are visible to compa
 
 **Key dependencies:** `BrowserManager` (authenticated Chrome profile), `GmailClient` (TA email).
 **Credentials:** OfferZen login stored in persistent Chrome profile — no separate credential entry.
+
+### Wellfound Discovery Adapter (Phase WF)
+
+Wellfound (formerly AngelList Talent) is a startup-focused job board. All discovery uses Playwright
+(persistent Chrome profile via BrowserManager) because the site is a React SPA — plain httpx returns
+a 1.7 KB JavaScript shell.
+
+**Bot detection:** None on listing/search pages. DataDome only on the native apply flow
+(`?autoOpenApplication=true`) — which the adapter never touches. Sessions are stable across
+Chrome restarts.
+
+**Discovery flow:**
+1. `CandidateProfile.roles` → search terms
+2. Each term resolved to a Wellfound role slug via: DB cache → `_STATIC_SLUG_MAP` → normalised
+   URL probe → Playwright autocomplete search
+3. Paginate `/role/r/{slug}?page=N` (remote only, configurable) — Playwright + BeautifulSoup
+4. Extract job title, company slug, salary, remote flag, date per listing
+5. `ContactLookupProvider` run per unique company (5-step chain: hint → website → GitHub → DDG → pattern)
+6. If confidence ≥ `min_contact_confidence` (0.70): `apply_url = "mailto:{email}"` → feeds `EmailATSAdapter`
+7. If no confident email: `apply_url` = Wellfound job page — stored/enriched/scored but not auto-submitted
+
+**Slug resolution:**
+- `wellfound_role_slugs` DB table caches `search_term → slug` — Playwright search only runs once per unique term
+- `_STATIC_SLUG_MAP` covers ~40 common SWE/BA/PM role titles statically
+- Unknown slugs: normalised candidate (lowercase+hyphens) is URL-probed; falls back to autocomplete search
+
+**URL patterns:**
+- Remote listings: `https://wellfound.com/role/r/{slug}?page=N`
+- All listings: `https://wellfound.com/role/{slug}?page=N`
+- Job page: `https://wellfound.com/company/{slug}/jobs/{numeric-id}-{title-slug}`
+
+**`external_id`:** `wellfound_{numeric-job-id}` — extracted from the numeric prefix of the job URL slug.
+
+**Config (`discovery.wellfound`):**
+- `remote_only: bool = True` — use `/role/r/` (remote jobs only)
+- `max_pages: int = 3` — pages per slug (~25–30 jobs/page)
+- `min_contact_confidence: float = 0.70` — minimum confidence for mailto: apply URL
+
+**Key dependencies:** `BrowserManager` (Playwright CDP), `ContactLookupProvider` (5-step email chain),
+`CandidateProfile.roles` (search terms), `wellfound_role_slugs` DB table.
+**Credentials:** Wellfound login via persistent Chrome profile — no separate credential entry needed.
+**Adapter:** `envoy/discovery/adapters/wellfound.py` (`name = "wellfound"`).
+
+### Review Queue — Human-in-the-loop UI (Phase RQ)
+
+General-purpose review queue for any item that requires candidate approval before
+an action is taken. Currently used for HN outreach drafts; designed to also handle
+inbound reply drafts (Phase 11b) and any future draft-then-approve flows.
+
+**What it does:** Items land in `review_queue` with a `type`, a `payload_original`
+(the LLM-generated content), and an optional `payload_edited` (candidate edits).
+The candidate reviews, optionally edits, then approves or rejects. Approval triggers
+a type-specific action (e.g. send email via GmailClient for `outreach_draft`).
+
+**How it works:**
+- `review_queue` + `outreach_log` tables (added in `apply_review_queue_migration()`)
+- `GET/PUT/POST /api/review` routes in `dashboard/api/routes/review.py`
+- `ReviewView.vue` — dashboard view at `/review`, linked in navbar with badge count
+- Badge = `blocked_count + needs_attention + reviewCount` (overview store)
+- HN outreach drafter (`envoy/discovery/adapters/hn_drafter.py`) populates the queue
+  during the orchestrator's `hn_outreach_drafts` stage
+
+**Key dependencies:** `DatabaseTracker.create_review_item()`, `GmailClient` (for send on approve).
+**Files:** `dashboard/api/routes/review.py`, `dashboard/frontend/src/views/ReviewView.vue`,
+`envoy/discovery/adapters/hn_drafter.py`.
+
+### Data Controls — Backup + Delete (Phase DC)
+
+Dashboard Settings Danger Zone providing scoped delete operations and a full DB backup.
+No new DB tables — operates on existing schema.
+
+**What it does:** Four delete categories (`candidate`, `jobs`, `system`, `all`) plus a hot
+SQLite backup download. Each deletes a well-defined slice of the DB with proper FK ordering.
+Nuclear reset (`all`) requires `{"confirm": "RESET"}` in the request body.
+
+**How it works:**
+- `DELETE /api/settings/data/{category}` in `dashboard/api/routes/settings.py`
+- `GET /api/settings/backup` — uses sqlite3 backup API to stream a hot snapshot (safe under WAL mode)
+- Frontend: Danger Zone section at the bottom of SettingsView.vue — magenta bordered, inline confirms,
+  nuke requires typing "RESET" into an input before the button enables
+- Delete order within each category respects FK constraints; cascades handle `status_history`
+  (from `applications`) and `llm_score_cache` (from `jobs`) automatically
+- System reset reseeds settings from `config.yaml` after deleting the `settings` table
+
+**Key dependency:** Data Controls Registry in this file — every new table must be registered there.
+**Files:** `dashboard/api/routes/settings.py`, `dashboard/frontend/src/views/SettingsView.vue`.
 
 ### Workday ATS Adapter (Phase 3e)
 Workday is the dominant ATS at enterprise companies — banks, telecoms, large
@@ -1386,6 +1477,53 @@ safe to interrupt and resume (skip rows where `vec_jobs.job_id` already exists).
 on the deployment machine before shipping — pre-built wheels exist for Linux
 x86_64 and macOS arm64 but may not cover all configurations.
 
+### RAG — Daily Digest Report (Phase 2.4a)
+
+A daily natural-language summary of pipeline activity, surfaced as a new panel
+in the Overview dashboard. Generated once per day via an LLM pass over the
+previous 24 hours of DB activity, cached in SQLite so the dashboard just reads
+the latest cached report rather than hitting the LLM on every page load.
+
+**What it does:** Produces a short prose paragraph (3–6 sentences) plus a
+bullet list of notable events — new high-scoring jobs discovered, applications
+submitted/blocked, emails received, and any anomalies (score distribution
+shifts, adapter failures, ghosting thresholds crossed). Reads like a morning
+briefing, not a raw data dump.
+
+**How it works:**
+- `envoy/reporting/daily_digest.py` — `DailyDigestGenerator.generate()` queries
+  the DB for the rolling 24-hour window (jobs, applications, email_log, companies)
+  and renders a structured context block for the LLM
+- LLM prompt instructs the model to act as a concise analyst: summarise the day,
+  call out anything unusual, keep it under 200 words
+- Output stored in a new `daily_reports` table keyed on `report_date` (ISO date)
+- A new systemd timer (`envoy-digest.timer`) fires at 07:00 daily, invoking
+  `python -m envoy.reporting.daily_digest`
+- `GET /api/overview` gains a `daily_digest` field — returns the most recent
+  cached report (today's if already generated, otherwise yesterday's)
+- Overview dashboard renders the digest in a `DailyDigest.vue` panel below the
+  KPI row — monospace font, collapsible, with a timestamp and "Regenerate" button
+  (`POST /api/reports/digest/regenerate`) for on-demand refresh
+
+**Regenerate endpoint:** forces a new LLM call regardless of the cached date —
+useful after a large batch run mid-day. Rate-limited to one call per hour.
+
+**Schema:**
+```sql
+CREATE TABLE daily_reports (
+    id INTEGER PRIMARY KEY,
+    report_date TEXT UNIQUE,      -- ISO date, e.g. "2026-04-08"
+    generated_at TIMESTAMP,
+    digest_text TEXT NOT NULL,    -- LLM output, plain text
+    context_json TEXT             -- raw query results fed to LLM (audit)
+);
+```
+
+**Key dependencies:** `envoy/llm/client.py`, `envoy/database/tracker.py`,
+`dashboard/api/routes/overview.py`, `OverviewView.vue`.
+**Depends on:** Phase 2.4 (sqlite-vec infra optional — digest works without
+embeddings, but Phase 2.4a ships after 2.4 since they share the reporting module).
+
 ### Ghosting signal (Phase 2.2b.1)
 Ghosting is tracked at the **company** level so it applies to all future
 listings from that company automatically.
@@ -1756,6 +1894,48 @@ following defences are mandatory in all email-processing LLM calls (Phase 5b,
 7. **Human approval gate** — draft replies never send automatically. Always
    candidate-approved before sending. This is both a UX requirement and an
    injection defence.
+
+---
+
+## Data Controls Registry
+
+**Rule: every table added in `migration.py` must be registered here before the feature is
+considered complete.** This registry is the source of truth for:
+- `DELETE /api/settings/data/{category}` — which tables each category wipes
+- `GET /api/settings/backup` — scope of the DB snapshot
+- Dashboard Danger Zone — description copy shown to the user
+
+When adding a new table: pick a category, note FK dependencies that affect delete order,
+and update the matching `_delete_*` helper in `dashboard/api/routes/settings.py`.
+
+| Table / Resource           | Category  | Delete order | Notes                                                        |
+|----------------------------|-----------|:------------:|--------------------------------------------------------------|
+| `run_events`               | job-app   | 1            | FK → orchestrator_runs (no cascade) — delete before parent  |
+| `email_log`                | job-app   | 2            | FK → applications (no cascade)                              |
+| `outreach_log`             | job-app   | 3            | FK → review_queue (no cascade)                              |
+| `review_queue`             | job-app   | 4            | Referenced by outreach_log                                  |
+| `blocked_questions`        | job-app   | 5            | FK → applications + jobs (no cascade)                       |
+| `applications`             | job-app   | 6            | FK → jobs; status_history cascades automatically            |
+| `jobs`                     | job-app   | 7            | llm_score_cache cascades automatically                      |
+| `companies`                | job-app   | 8            | Referenced by jobs.company_id                               |
+| `orchestrator_runs`        | job-app   | 9            | run_events already gone (step 1)                            |
+| `wellfound_role_slugs`         | job-app   | 10           | Standalone discovery cache                                  |
+| `company_enrichment_history`   | job-app   | 11           | FK → companies (no cascade) — delete after companies        |
+| `candidate_profile`        | candidate | —            | Single-row profile JSON                                     |
+| `portfolio_items`          | candidate | —            | Standalone                                                  |
+| `learned_answers`          | candidate | —            | Answer bank; standalone                                     |
+| `blocked_questions`        | candidate | —            | Also deleted in job-app; second pass is a no-op             |
+| `settings`                 | system    | —            | Reseeded from config.yaml after delete                      |
+| `llm_score_cache`          | system    | —            | Re-generated on demand (also cascades from jobs)            |
+| `location_compat_cache`    | system    | —            | Re-generated on demand                                      |
+| `exchange_rates`           | system    | —            | Re-fetched on demand                                        |
+| `salary_floor_conversions` | system    | —            | Re-computed on demand                                       |
+
+**Categories at a glance:**
+- `candidate` — profile, portfolio, answer bank, story bank (Phase 3c when added)
+- `job-app` — discovered jobs, applications, email log, companies, pipeline history, caches
+- `system` — settings + LLM/enrichment caches (no job or profile data)
+- `all` — nuclear; runs all three in order, requires `{"confirm": "RESET"}` in request body
 
 ---
 
@@ -2159,6 +2339,11 @@ db.update_application_status(app_id, "rejected", notes=str(error)[:500])
 
 For bot-block failures specifically, raise `ATSBlockedError` from `envoy/ats/base.py`
 and let `ApplicationRunner` handle the state transition to `ats_blocked`.
+
+**If this adapter adds a new DB table** — register it in the **Data Controls Registry**
+before marking the feature complete (see that section above). Pick a category, note FK
+dependencies, and update the matching `_delete_*` helper in
+`dashboard/api/routes/settings.py`.
 
 ---
 

@@ -39,7 +39,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
@@ -174,10 +174,11 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
                 if not job_id:
                     continue
 
-                title_tag = div.find("h2")
-                if not title_tag:
+                # Title: <strong> tag (previously <h2>)
+                strong = div.find("strong")
+                if not strong:
                     continue
-                title = title_tag.get_text(strip=True)
+                title = strong.get_text(strip=True)
                 if not title:
                     continue
 
@@ -188,11 +189,24 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
                     href = detail_anchor.get("href", "")
                     detail_url = (_BASE_URL + href) if href.startswith("/") else href or None
 
-                # Paragraphs in order: location, date, snippet
-                paragraphs = div.find_all("p")
-                location_text = paragraphs[0].get_text(strip=True) if len(paragraphs) > 0 else None
-                date_raw = paragraphs[1].get_text(strip=True) if len(paragraphs) > 1 else None
-                snippet = paragraphs[2].get_text(strip=True) if len(paragraphs) > 2 else ""
+                # Location: first non-empty text node after the <strong> tag
+                location_text: str | None = None
+                found_strong = False
+                for child in div.children:
+                    if child is strong:
+                        found_strong = True
+                        continue
+                    if found_strong and isinstance(child, NavigableString):
+                        text = child.strip()
+                        if text and text != "-":
+                            location_text = text
+                            break
+
+                # Date: <span> with inline color style (e.g. "2 days ago")
+                date_span = div.find("span", style=lambda s: s and "color" in s)
+                date_raw = date_span.get_text(strip=True) if date_span else None
+
+                snippet = ""
 
                 entries.append(
                     {

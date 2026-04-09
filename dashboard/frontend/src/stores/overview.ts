@@ -8,6 +8,7 @@ export const useOverviewStore = defineStore('overview', () => {
   let timer: ReturnType<typeof setInterval> | null = null
 
   const blockedCount = computed(() => data.value?.blocked_count ?? 0)
+  const reviewCount = computed(() => data.value?.review_count ?? 0)
 
   async function fetch() {
     loading.value = true
@@ -33,5 +34,5 @@ export const useOverviewStore = defineStore('overview', () => {
     }
   }
 
-  return { data, loading, blockedCount, fetch, startPolling, stopPolling }
+  return { data, loading, blockedCount, reviewCount, fetch, startPolling, stopPolling }
 })

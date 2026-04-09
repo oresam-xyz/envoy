@@ -30,6 +30,8 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "offerzen_cooldown":  ("⏳", "OfferZen Cooldown",   False),
     # Application runner — no ATS adapter matched apply_url
     "unknown_ats":        ("🔧", "Unknown ATS",         False),
+    # Review queue — item needs candidate attention before sending
+    "review_needed":      ("👀", "Review Needed",       False),
 }
 
 # Silent categories — never post

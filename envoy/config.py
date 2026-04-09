@@ -34,6 +34,10 @@ class CandidateConfig(BaseModel):
 class LimitsConfig(BaseModel):
     max_applications_per_day: Annotated[int, Field(ge=0, le=500)] = 20
     min_match_score: Annotated[float, Field(ge=0.0, le=1.0)] = 0.6
+    max_per_company: Annotated[int, Field(ge=0, le=50)] = 1
+    # 0 = no per-company limit; recruiter sources always exempt
+    submission_delay_min_seconds: Annotated[int, Field(ge=0, le=300)] = 45
+    submission_delay_max_seconds: Annotated[int, Field(ge=0, le=600)] = 90
 
 
 class PollingConfig(BaseModel):
@@ -92,6 +96,12 @@ class HNWhoIsHiringConfig(BaseModel):
     months_back: int = Field(default=1, ge=0, le=6)
 
 
+class WellfoundConfig(BaseModel):
+    remote_only: bool = True                                  # /role/r/ vs /role/
+    max_pages: int = Field(default=3, ge=1)                   # pages per slug
+    min_contact_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+
+
 class DiscoverySourcesConfig(BaseModel):
     """Enabled/disabled flags for each discovery source.
 
@@ -110,6 +120,7 @@ class DiscoverySourcesConfig(BaseModel):
     executive_placements: bool = False
     emerge: bool = False
     hire_resolve: bool = False
+    wellfound: bool = False   # Playwright required — persistent Chrome session
 
 
 class IPRotationConfig(BaseModel):
@@ -137,32 +148,15 @@ class DiscoveryConfig(BaseModel):
     emerge: EmergeConfig = Field(default_factory=EmergeConfig)
     hire_resolve: HireResolveConfig = Field(default_factory=HireResolveConfig)
     hn_who_is_hiring: HNWhoIsHiringConfig = Field(default_factory=HNWhoIsHiringConfig)
-
-
-class GlassdoorEnrichmentConfig(BaseModel):
-    use_playwright: bool = False
-    timeout_seconds: Annotated[int, Field(ge=1)] = 15
-    max_retries: Annotated[int, Field(ge=1)] = 3
+    wellfound: WellfoundConfig = Field(default_factory=WellfoundConfig)
 
 
 class EnrichmentProvidersConfig(BaseModel):
-    """Per-provider enable/disable flags.
-
-    Web search (DDG + LLM) is the sole active provider for SA companies.
-    The legacy providers (layoffs_fyi, levels_fyi, glassdoor) are disabled —
-    they return no data for South African companies. Code is retained dormant
-    for potential future use on global job boards.
-    """
-
-    layoffs_fyi: bool = False
-    levels_fyi: bool = False
-    glassdoor: bool = False
     web_search: bool = True    # DuckDuckGo news + LLM signal extraction
 
 
 class EnrichmentConfig(BaseModel):
     providers: EnrichmentProvidersConfig = Field(default_factory=EnrichmentProvidersConfig)
-    glassdoor: GlassdoorEnrichmentConfig = Field(default_factory=GlassdoorEnrichmentConfig)
 
 
 class ScoringWeightsConfig(BaseModel):
@@ -248,6 +242,9 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     # Limits
     cfg.limits.max_applications_per_day    = get("limits.max_applications_per_day",    cfg.limits.max_applications_per_day)
     cfg.limits.min_match_score             = get("limits.min_match_score",             cfg.limits.min_match_score)
+    cfg.limits.max_per_company             = get("limits.max_per_company",             cfg.limits.max_per_company)
+    cfg.limits.submission_delay_min_seconds = get("limits.submission_delay_min_seconds", cfg.limits.submission_delay_min_seconds)
+    cfg.limits.submission_delay_max_seconds = get("limits.submission_delay_max_seconds", cfg.limits.submission_delay_max_seconds)
 
     # Source toggles
     s = cfg.discovery.sources

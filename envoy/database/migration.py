@@ -593,6 +593,58 @@ def apply_tags_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_review_queue_migration(db_path)
+
+
+def apply_review_queue_migration(db_path: Path) -> None:
+    """Add review_queue and outreach_log tables — Phase 12 (Unified Review Queue).
+
+    review_queue: general-purpose human-in-the-loop queue for any item type
+        (outreach_draft, outreach_contact, inbound_reply, interview_slot).
+    outreach_log: tracks proactive outreach attempts (parallel to email_log).
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS review_queue (
+                id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                type              TEXT NOT NULL,
+                entity_id         INTEGER,
+                entity_table      TEXT,
+                payload_original  TEXT NOT NULL,
+                payload_edited    TEXT,
+                reason            TEXT,
+                confidence        REAL,
+                status            TEXT NOT NULL DEFAULT 'pending',
+                created_at        TEXT NOT NULL,
+                resolved_at       TEXT,
+                resolution_notes  TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS outreach_log (
+                id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+                source              TEXT NOT NULL,
+                company_name        TEXT,
+                contact_email       TEXT,
+                contact_name        TEXT,
+                contact_source      TEXT,
+                contact_confidence  REAL,
+                subject             TEXT,
+                body                TEXT,
+                status              TEXT NOT NULL DEFAULT 'draft',
+                review_queue_id     INTEGER REFERENCES review_queue(id),
+                sent_at             TEXT,
+                raw_json            TEXT,
+                created_at          TEXT NOT NULL
+            );
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
     apply_orchestrator_migration(db_path)
 
 
@@ -633,6 +685,67 @@ def apply_orchestrator_migration(db_path: Path) -> None:
         """)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_run_events_run_id ON run_events(run_id)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_wellfound_migration(db_path)
+
+
+def apply_wellfound_migration(db_path: Path) -> None:
+    """Add wellfound_role_slugs cache table — Wellfound discovery adapter.
+
+    Idempotent: safe to call on any existing database.
+
+    wellfound_role_slugs caches search_term → Wellfound role slug mappings
+    so the Playwright autocomplete search only runs once per unique term.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS wellfound_role_slugs (
+                search_term TEXT PRIMARY KEY,
+                slug        TEXT NOT NULL,
+                cached_at   TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_enrichment_history_migration(db_path)
+
+
+def apply_enrichment_history_migration(db_path: Path) -> None:
+    """Add company_enrichment_history table — Phase 2.2c.
+
+    Records every enrichment attempt per company so we can distinguish
+    "never fetched" (no rows) from "fetched, found nothing" (success=1, signals=0)
+    and audit re-enrichment cadence.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS company_enrichment_history (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                company_id      INTEGER NOT NULL REFERENCES companies(id),
+                provider        TEXT NOT NULL,
+                success         INTEGER NOT NULL DEFAULT 0,
+                signals_found   INTEGER,
+                fields_updated  TEXT,
+                error           TEXT,
+                duration_ms     INTEGER,
+                ran_at          TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_enrichment_history_company "
+            "ON company_enrichment_history(company_id, ran_at)"
         )
         conn.commit()
     finally:

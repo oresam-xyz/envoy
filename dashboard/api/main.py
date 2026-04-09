@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from envoy.config import load_config, load_config_from_db
 from envoy.database.migration import apply_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
-from .routes import applications, companies, emails, jobs, orchestrator as orchestrator_router, overview, profile, settings as settings_router
+from .routes import applications, companies, emails, jobs, orchestrator as orchestrator_router, overview, profile, review as review_router, settings as settings_router
 from .routes.profile import portfolio_router
 
 
@@ -55,6 +55,7 @@ app.include_router(profile.router,           prefix="/api/profile")
 app.include_router(portfolio_router,         prefix="/api/portfolio")
 app.include_router(settings_router.router,   prefix="/api/settings")
 app.include_router(emails.router,            prefix="/api/emails")
+app.include_router(review_router.router,     prefix="/api/review")
 app.include_router(orchestrator_router.router, prefix="/api/orchestrator")
 
 # Serve built Vue SPA — must come after all API routes

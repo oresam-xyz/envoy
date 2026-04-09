@@ -41,6 +41,11 @@ _TIMEOUT = 15.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
 
+# Generic Greenhouse URL path segments that get misidentified as board slugs.
+# boards.greenhouse.io/job-boards/jobs/<id> — "job-boards" is a path prefix used
+# by some companies, not a public API-accessible board slug.
+_INVALID_SLUGS: frozenset[str] = frozenset({"job-boards", "job-boards.eu"})
+
 
 @register
 class GreenhouseAdapter(BaseDiscoveryAdapter):
@@ -72,6 +77,13 @@ class GreenhouseAdapter(BaseDiscoveryAdapter):
 
         jobs: list[Job] = []
         for entry in tokens:
+            if entry["board_token"] in _INVALID_SLUGS:
+                logger.debug(
+                    "Greenhouse slug=%r skipped (known-invalid slug)",
+                    entry["board_token"],
+                    extra={"phase": "discovery", "action": "slug_skip"},
+                )
+                continue
             slug_jobs = self._fetch_slug(entry["board_token"], entry["name"])
             jobs.extend(slug_jobs)
             logger.info(

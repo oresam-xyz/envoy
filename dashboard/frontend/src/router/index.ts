@@ -12,6 +12,7 @@ const router = createRouter({
     { path: '/orchestrator', component: () => import('../views/OrchestratorView.vue') },
     { path: '/profile',  component: () => import('../views/ProfileView.vue') },
     { path: '/settings', component: () => import('../views/SettingsView.vue') },
+    { path: '/review',   component: () => import('../views/ReviewView.vue') },
   ],
 })
 

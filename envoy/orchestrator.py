@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import random
 import signal
 import sqlite3
 import threading
@@ -51,8 +52,10 @@ from envoy.email.notifier import DiscordNotifier
 from envoy.database.migration import apply_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
+from envoy.enrichment.providers.contact_lookup import run_hn_contact_lookup
 from envoy.llm.client import LLMClient
 from envoy.logging_setup import setup_logging
+from envoy.discovery.adapters.hn_drafter import run_hn_outreach_drafts
 from envoy.scoring.rescore import rescore_stale
 
 if TYPE_CHECKING:
@@ -310,6 +313,24 @@ class Orchestrator:
                 scoring_summary = {"rescored": 0, "disqualified": 0}
                 logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
 
+            # HN outreach — contact lookup then draft generation
+            if self._llm is not None:
+                self._tracker.start_stage("hn_contact_lookup")
+                try:
+                    run_hn_contact_lookup(self._db, self._llm)
+                except Exception as exc:
+                    self._tracker.add_error("hn_contact_lookup", str(exc))
+                    logger.exception("HN contact lookup failed", extra={"phase": "orchestrator", "action": "hn_contact_lookup_error"})
+
+                self._tracker.start_stage("hn_outreach_drafts")
+                try:
+                    _profile_for_outreach = load_profile(self._db)
+                    if _profile_for_outreach is not None:
+                        run_hn_outreach_drafts(self._db, self._llm, _profile_for_outreach)
+                except Exception as exc:
+                    self._tracker.add_error("hn_outreach_drafts", str(exc))
+                    logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})
+
             candidate = load_profile(self._db)
             if candidate is None:
                 logger.warning(
@@ -442,7 +463,10 @@ class Orchestrator:
         needs_input = 0
         failed = 0
 
-        for job in jobs:
+        delay_min = self._config.limits.submission_delay_min_seconds
+        delay_max = self._config.limits.submission_delay_max_seconds
+
+        for i, job in enumerate(jobs):
             job_id = job["id"]
             try:
                 self._db.create_application(job_id)
@@ -466,6 +490,15 @@ class Orchestrator:
                     extra={"phase": "orchestrator", "action": "apply_error"},
                 )
                 failed += 1
+
+            # Pace submissions — skip delay after the last job
+            if delay_max > 0 and i < len(jobs) - 1:
+                delay = random.uniform(delay_min, delay_max)
+                logger.debug(
+                    "Submission delay %.1fs", delay,
+                    extra={"phase": "orchestrator", "action": "submission_delay"},
+                )
+                time.sleep(delay)
 
         return applied, needs_input, failed
 

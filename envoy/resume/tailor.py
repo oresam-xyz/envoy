@@ -10,12 +10,88 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.resume.tailor")
+
+# Keywords that identify a project as belonging to a given domain.
+# Projects are pre-filtered before the LLM sees them, so the model
+# never has to reason about why a Discord bot is irrelevant to an ML job.
+_DOMAIN_KEYWORDS: dict[str, list[str]] = {
+    "ai_ml": [
+        "pytorch", "tensorflow", "keras", "sklearn", "scikit",
+        "transformers", "llm", "rag", "embedding", "vector", "nlp",
+        "ollama", "mistral", "nomic", "gpt", "bert", "diffusion",
+        "machine learning", "deep learning", "neural", "model training",
+        "flash attention", "bpe", "tokeniz", "agent", "mcp",
+    ],
+    "backend": [
+        "spring boot", "fastapi", "flask", "django", "express", "node",
+        "rest", "graphql", "kafka", "rabbitmq", "grpc", "postgresql",
+        "mysql", "mongodb", "redis", "sqlite", "aws", "gcp", "azure",
+        "docker", "kubernetes", "microservice", "api", "server",
+        "java", "golang", "go ", "rust", "c++", "distributed",
+        "database", "cache", "caching", "http", "websocket",
+    ],
+    "frontend": [
+        "react", "vue", "angular", "svelte", "next", "nuxt",
+        "typescript", "javascript", "css", "html", "tailwind",
+        "remotion", "phaser", "bevy", "tauri", "electron",
+    ],
+    "data": [
+        "pandas", "spark", "airflow", "dbt", "etl", "pipeline",
+        "warehouse", "bigquery", "redshift", "snowflake", "tableau",
+        "matplotlib", "seaborn", "jupyter",
+    ],
+}
+
+_JOB_DOMAIN_SIGNALS: dict[str, list[str]] = {
+    "ai_ml": [
+        "machine learning", "ml ", " ai ", "artificial intelligence",
+        "deep learning", "llm", "nlp", "data science", "neural",
+        "model training", "computer vision", "generative",
+    ],
+    "backend": [
+        "backend", "back-end", "api", "microservice", "java", "python",
+        "golang", "rust", "spring", "node", "platform engineer", "sre",
+        "devops", "infrastructure", "cloud engineer",
+    ],
+    "frontend": [
+        "frontend", "front-end", "react", "vue", "angular", "ui engineer",
+        "web developer", "javascript", "typescript",
+    ],
+    "data": [
+        "data engineer", "data analyst", "analytics engineer",
+        "etl", "pipeline engineer", "bi developer",
+    ],
+}
+
+
+def _detect_job_domain(job: dict) -> str | None:
+    """Detect the primary domain of a job from its title and description."""
+    text = f"{job.get('title', '')} {job.get('description', '')}".lower()
+    for domain, signals in _JOB_DOMAIN_SIGNALS.items():
+        if any(s in text for s in signals):
+            return domain
+    return None
+
+
+def _project_matches_domain(item: dict, domain: str) -> bool:
+    """Return True if the project's tech stack contains domain keywords.
+
+    Intentionally checks tech_stack only — not description — so that incidental
+    mentions of words like 'server', 'api', or 'http' in a project narrative
+    don't cause false positives.
+    """
+    tech = item.get("tech_stack") or []
+    if isinstance(tech, str):
+        tech = [tech]
+    tech_str = " ".join(tech).lower()
+    return any(kw in tech_str for kw in _DOMAIN_KEYWORDS.get(domain, []))
 
 
 def select_projects(
@@ -31,9 +107,34 @@ def select_projects(
     if not portfolio_items:
         return []
 
+    # Pre-filter by job domain so the LLM never reasons about irrelevant projects.
+    domain = _detect_job_domain(job)
+    if domain and domain in _DOMAIN_KEYWORDS:
+        domain_keywords = _DOMAIN_KEYWORDS[domain]
+        def _relevance_score(item: dict) -> int:
+            tech = item.get("tech_stack") or []
+            if isinstance(tech, str):
+                tech = [tech]
+            tech_str = " ".join(tech).lower()
+            score = sum(1 for kw in domain_keywords if kw in tech_str)
+            score += 2 if item.get("favorite") else 0
+            return score
+
+        domain_items = [it for it in portfolio_items if _project_matches_domain(it, domain)]
+        # Sort so most domain-relevant (by keyword count) appear first — helps LLM choose well
+        domain_items.sort(key=_relevance_score, reverse=True)
+        candidates = domain_items if domain_items else portfolio_items
+        logger.debug(
+            "select_projects: domain=%s, %d/%d projects pass pre-filter (top: %s)",
+            domain, len(candidates), len(portfolio_items),
+            [c.get("title") for c in candidates[:5]],
+        )
+    else:
+        candidates = portfolio_items
+
     lines = []
-    for idx, item in enumerate(portfolio_items):
-        tech = item.get("tech_stack") or ""
+    for idx, item in enumerate(candidates):
+        tech = item.get("tech_stack") or []
         if isinstance(tech, list):
             tech = ", ".join(tech)
         favourite = " [FAVOURITE]" if item.get("favorite") else ""
@@ -53,13 +154,20 @@ def select_projects(
         f"Job description excerpt:\n{job_desc}\n\n"
         f"Portfolio projects (numbered 0..{len(portfolio_items) - 1}):\n"
         f"{projects_text}\n\n"
-        "Select the indices of the ≤3 projects MOST relevant to this specific job.\n"
-        "Use SEMANTIC relevance — consider the domain, problem space, and skills "
-        "required by the job, not just keyword overlap.\n"
-        "Example: if the job is about AI/LLM products, prefer projects involving "
-        "language models, RAG, or AI research over projects that merely happen to use Python.\n"
-        "Prefer FAVOURITE-marked projects on ties.\n"
-        "Return fewer than 3 indices if fewer are genuinely relevant."
+        "STEP 1 — Identify the job's primary domain from: ai_ml, backend, frontend, data, devops, other.\n\n"
+        "STEP 2 — For each project, decide if its primary purpose is directly in that domain:\n"
+        "- ai_ml domain: project must involve model training, transformers, embeddings, RAG, "
+        "LLM inference, or agent architectures. Projects that are games, Discord bots, promo "
+        "videos, TypeScript/DDD exercises, CLI utilities, or general CRUD apps are NOT relevant "
+        "for ai_ml jobs — do NOT select them even if they use Python or TypeScript.\n"
+        "- backend domain: project must involve APIs, databases, distributed systems, or server logic.\n"
+        "- frontend domain: project must involve UI, component libraries, or interactive rendering.\n"
+        "If a project is a game, Discord bot, promotional video, or general-purpose tool "
+        "unrelated to the job domain, do NOT select it — even if it uses the same language.\n\n"
+        "STEP 3 — Select the indices of the ≤3 MOST relevant projects. "
+        "Prefer FAVOURITE-marked projects on ties. "
+        "Return fewer than 3 if fewer are genuinely relevant.\n\n"
+        "Return JSON only: {\"selected_indices\": [...]}"
     )
 
     schema = {"selected_indices": [0]}
@@ -71,7 +179,7 @@ def select_projects(
             return []
         indices = [
             i for i in indices
-            if isinstance(i, int) and 0 <= i < len(portfolio_items)
+            if isinstance(i, int) and 0 <= i < len(candidates)
         ]
         indices = indices[:3]
     except Exception:
@@ -80,7 +188,7 @@ def select_projects(
 
     render_items = []
     for i in indices:
-        item = portfolio_items[i]
+        item = candidates[i]
         year = ""
         if item.get("start_date"):
             year = str(item["start_date"])[:4]
@@ -122,7 +230,18 @@ def tailor(
         "- Do NOT mention any company name\n"
         "- Do NOT invent skills or experience not present in the original\n"
         "- Use keywords from the job description where genuinely applicable\n"
-        "- Maintain the candidate's voice"
+        "- Maintain the candidate's voice\n"
+        "- CRITICAL: Do NOT adopt the job title as the candidate's current identity. "
+        "The candidate is APPLYING for this role, not already in it. Do not open with "
+        "'Experienced [Job Title]' or write as if they already hold this position.\n"
+        "- CRITICAL: Do NOT lift phrases from the job description to describe the candidate. "
+        "Specific examples that are WRONG: writing 'mentors junior developers' when this is "
+        "not evidenced in the candidate's experience; writing 'designs ML models' as if the "
+        "candidate already does this at that level; writing 'stays updated on AI advancements' "
+        "which is a JD responsibility, not a candidate trait.\n"
+        "- Base seniority language on the candidate's actual background, not the target role title.\n"
+        "- BANNED WORDS — do not use any of these: passionate, excited, thrilled, eager, "
+        "dynamic, synergy, leverage, spearheaded, delighted."
     )
     try:
         summary_result = llm.complete_structured(summary_prompt, {"summary": "string"})
@@ -130,6 +249,22 @@ def tailor(
             result["summary"] = summary_result["summary"]
     except Exception:
         logger.warning("Failed to rewrite summary, keeping original", exc_info=True)
+
+    job_text = f"{job_title} {job.get('description', '')}".lower()
+
+    job_domain = _detect_job_domain(job)
+
+    def _bullet_relevance(bullet: str) -> int:
+        """Score a bullet by JD word overlap + domain keyword presence."""
+        b = bullet.lower()
+        job_words = set(re.findall(r'\b\w{4,}\b', job_text))
+        bullet_words = set(re.findall(r'\b\w{4,}\b', b))
+        score = len(job_words & bullet_words)
+        # Domain keyword boost: a bullet containing ai_ml/backend terms for the right domain
+        # gets +3 per keyword — ensures e.g. "agentic AI" leads for ML roles
+        if job_domain:
+            score += sum(3 for kw in _DOMAIN_KEYWORDS.get(job_domain, []) if kw in b)
+        return score
 
     # LLM calls 2..n: per experience entry, rewrite and reorder bullets
     for entry in result.get("experience", []):
@@ -150,8 +285,13 @@ def tailor(
             "1. Every output bullet must map directly to one of the numbered source bullets above.\n"
             "2. Do NOT add bullets that have no corresponding source bullet.\n"
             "3. Do NOT add technologies, tools, or responsibilities not mentioned in the source.\n"
-            "4. Keep all facts, metrics, and numbers exactly as written.\n"
-            "5. Output at most 6 bullets.\n\n"
+            "4. Keep all facts, metrics, and numbers exactly as written — do NOT invent "
+            "percentages, quantities, or outcomes not present in the source.\n"
+            "5. If there are 6 or fewer source bullets, include ALL of them — do not drop any.\n"
+            "6. If there are more than 6 source bullets, output at most 6, dropping the least relevant.\n"
+            "7. Order bullets by relevance to this specific job — most relevant first.\n"
+            "8. Do NOT alter proper nouns: company names, product names, and tool names must "
+            "appear exactly as written in the source bullets.\n\n"
             "Return a JSON object: {\"bullets\": [\"...\", \"...\"]}"
         )
         try:
@@ -164,6 +304,18 @@ def tailor(
             else:
                 new_bullets = bullets_result.get("bullets")
             if isinstance(new_bullets, list) and new_bullets:
+                # Enforce: if LLM dropped bullets it shouldn't have, restore originals
+                if len(bullets) <= 6 and len(new_bullets) < len(bullets):
+                    logger.debug(
+                        "LLM dropped %d/%d bullets for %s — restoring missing ones",
+                        len(bullets) - len(new_bullets), len(bullets), entry.get("company"),
+                    )
+                    seen = {b.strip().lower() for b in new_bullets}
+                    for orig in bullets:
+                        if orig.strip().lower() not in seen:
+                            new_bullets.append(orig)
+                # Python-level sort by JD relevance — more reliable than model ordering
+                new_bullets.sort(key=_bullet_relevance, reverse=True)
                 entry["bullets"] = new_bullets[:6]
         except Exception:
             logger.warning(

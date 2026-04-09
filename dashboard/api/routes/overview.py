@@ -187,6 +187,13 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     except Exception:
         needs_attention = 0
 
+    try:
+        review_count = conn.execute(
+            "SELECT COUNT(*) FROM review_queue WHERE status = 'pending'"
+        ).fetchone()[0]
+    except Exception:
+        review_count = 0
+
     responses = interviews + offers  # backwards compat
     response_rate = round(responses / applied, 4) if applied else 0.0
 
@@ -529,6 +536,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "response_rate": response_rate,
         "blocked_count": blocked_count,
         "needs_attention": needs_attention,
+        "review_count": review_count,
         "profile_warnings": profile_warnings,
         # market intelligence panels
         "funnel_over_time": funnel_over_time,

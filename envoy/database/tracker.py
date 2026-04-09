@@ -12,12 +12,13 @@ Default database location: ~/.envoy/tracker.db
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-_DEFAULT_DB = Path.home() / ".envoy" / "tracker.db"
+_DEFAULT_DB = Path(os.environ.get("ENVOY_DB_PATH", str(Path.home() / ".envoy" / "tracker.db")))
 
 ApplicationStatus = str  # "discovered" | "applied" | "rejected" | "responded" | "interviewing" | "offer"
 VALID_STATUSES = {"discovered", "applied", "rejected", "responded", "interviewing", "offer"}
@@ -535,6 +536,104 @@ class DatabaseTracker:
             (normalised_name,),
         ).fetchone()
 
+    # ------------------------------------------------------------------
+    # Company enrichment history — Phase 2.2c
+    # ------------------------------------------------------------------
+
+    def log_enrichment_run(
+        self,
+        company_id: int,
+        provider: str,
+        success: bool,
+        signals_found: int | None = None,
+        fields_updated: list[str] | None = None,
+        error: str | None = None,
+        duration_ms: int | None = None,
+    ) -> None:
+        """Append one row to company_enrichment_history for a completed provider run."""
+        self._conn.execute(
+            """
+            INSERT INTO company_enrichment_history
+                (company_id, provider, success, signals_found, fields_updated, error, duration_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                company_id,
+                provider,
+                int(success),
+                signals_found,
+                json.dumps(fields_updated) if fields_updated is not None else None,
+                error,
+                duration_ms,
+            ),
+        )
+        self._conn.commit()
+
+    def get_enrichment_history(self, company_id: int) -> list[sqlite3.Row]:
+        """Return all enrichment history rows for a company, newest first."""
+        return self._conn.execute(
+            "SELECT * FROM company_enrichment_history "
+            "WHERE company_id = ? ORDER BY ran_at DESC",
+            (company_id,),
+        ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Wellfound slug cache
+    # ------------------------------------------------------------------
+
+    def get_wellfound_slug(self, search_term: str) -> str | None:
+        """Return the cached Wellfound role slug for a search term, or None."""
+        try:
+            row = self._conn.execute(
+                "SELECT slug FROM wellfound_role_slugs WHERE search_term = ?",
+                (search_term.lower(),),
+            ).fetchone()
+            return row["slug"] if row else None
+        except Exception:
+            return None
+
+    def set_wellfound_slug(self, search_term: str, slug: str) -> None:
+        """Cache a Wellfound role slug for a search term."""
+        try:
+            self._conn.execute(
+                """INSERT INTO wellfound_role_slugs (search_term, slug, cached_at)
+                   VALUES (?, ?, datetime('now'))
+                   ON CONFLICT(search_term) DO UPDATE SET slug = excluded.slug,
+                       cached_at = datetime('now')""",
+                (search_term.lower(), slug),
+            )
+            self._conn.commit()
+        except Exception:
+            pass
+
+    def get_companies_needing_contact(self, source: str) -> list[sqlite3.Row]:
+        """Companies with ≥1 job from the given source but no recruiter_email set."""
+        return self._conn.execute(
+            """
+            SELECT DISTINCT c.*
+            FROM companies c
+            JOIN jobs j ON j.company_id = c.id
+            WHERE j.source = ?
+              AND (c.recruiter_email IS NULL OR c.recruiter_email = '')
+            """,
+            (source,),
+        ).fetchall()
+
+    def get_hn_job_raw(self, company_id: int) -> dict:
+        """Return raw_json dict from the most recent HN job for this company."""
+        import json
+        row = self._conn.execute(
+            """
+            SELECT raw_json FROM jobs
+            WHERE source = 'hn_who_is_hiring' AND company_id = ?
+            ORDER BY discovered_at DESC LIMIT 1
+            """,
+            (company_id,),
+        ).fetchone()
+        if row and row["raw_json"]:
+            return json.loads(row["raw_json"])
+        return {}
+
     def get_job_by_dedup_hash(self, dedup_hash: str) -> sqlite3.Row | None:
         """Return the job row matching dedup_hash, or None."""
         return self._conn.execute(
@@ -567,16 +666,18 @@ class DatabaseTracker:
         If scored_at=True, also writes the current timestamp to scored_at.
         score_candidate_hash records which candidate state produced this score.
         """
+        is_disqualified = 1 if disqualify_reason else 0
         if scored_at:
             self._conn.execute(
                 "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=?, "
-                "scored_at=datetime('now'), score_candidate_hash=? WHERE id=?",
-                (score, json.dumps(score_breakdown), status, disqualify_reason, score_candidate_hash, job_id),
+                "disqualified=?, scored_at=datetime('now'), score_candidate_hash=? WHERE id=?",
+                (score, json.dumps(score_breakdown), status, disqualify_reason,
+                 is_disqualified, score_candidate_hash, job_id),
             )
         else:
             self._conn.execute(
-                "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=? WHERE id=?",
-                (score, json.dumps(score_breakdown), status, disqualify_reason, job_id),
+                "UPDATE jobs SET score=?, score_breakdown=?, status=?, disqualify_reason=?, disqualified=? WHERE id=?",
+                (score, json.dumps(score_breakdown), status, disqualify_reason, is_disqualified, job_id),
             )
         self._conn.commit()
 
@@ -937,8 +1038,11 @@ class DatabaseTracker:
         _add("scoring.weights.client_type",           config.scoring.weights.client_type)
 
         # Limits
-        _add("limits.max_applications_per_day", config.limits.max_applications_per_day)
-        _add("limits.min_match_score",          config.limits.min_match_score)
+        _add("limits.max_applications_per_day",    config.limits.max_applications_per_day)
+        _add("limits.min_match_score",             config.limits.min_match_score)
+        _add("limits.max_per_company",             config.limits.max_per_company)
+        _add("limits.submission_delay_min_seconds", config.limits.submission_delay_min_seconds)
+        _add("limits.submission_delay_max_seconds", config.limits.submission_delay_max_seconds)
 
         # Source toggles
         _add("discovery.sources.remotive",            config.discovery.sources.remotive)
@@ -1015,6 +1119,13 @@ class DatabaseTracker:
     # Phase 6: Orchestrator queries
     # ------------------------------------------------------------------
 
+    # Recruiter sources where "company" is the agency name, not the actual client.
+    # These are exempt from the per-company cap and best-per-company dedup.
+    _RECRUITER_SOURCES = (
+        "hire_resolve", "executive_placements", "emerge",
+        "hire_resolve_alert", "executiveplacements_alert",
+    )
+
     def get_applicable_jobs(self, limit: int) -> list[sqlite3.Row]:
         """Return jobs eligible for application, ordered by score DESC.
 
@@ -1022,14 +1133,25 @@ class DatabaseTracker:
         - score >= limits.min_match_score (from settings, default 0.6)
         - status != 'disqualified'
         - no existing application row in any state for this job_id
+        - per-company cap: max limits.max_per_company submitted/awaiting applications
+          per company name in the last 30 days (0 = no cap; recruiter sources exempt)
+        - best-per-company: for direct employers, only the highest-scoring unapplied
+          job per company is eligible (next-best becomes eligible once top is applied)
         """
-        row = self._conn.execute(
+        score_row = self._conn.execute(
             "SELECT value FROM settings WHERE key = 'limits.min_match_score'"
         ).fetchone()
-        min_score: float = json.loads(row["value"]) if row else 0.6
+        min_score: float = json.loads(score_row["value"]) if score_row else 0.6
+
+        cap_row = self._conn.execute(
+            "SELECT value FROM settings WHERE key = 'limits.max_per_company'"
+        ).fetchone()
+        max_per_company: int = json.loads(cap_row["value"]) if cap_row else 1
+
+        rp = ",".join("?" * len(self._RECRUITER_SOURCES))  # recruiter placeholders
 
         return self._conn.execute(
-            """
+            f"""
             SELECT j.*
             FROM jobs j
             WHERE j.score >= ?
@@ -1038,10 +1160,40 @@ class DatabaseTracker:
               AND NOT EXISTS (
                   SELECT 1 FROM applications a WHERE a.job_id = j.id
               )
+              AND (
+                  ? = 0
+                  OR j.source IN ({rp})
+                  OR j.company IS NULL
+                  OR (
+                      SELECT COUNT(*) FROM applications a2
+                      JOIN jobs j2 ON a2.job_id = j2.id
+                      WHERE j2.company = j.company
+                        AND a2.state IN ('submitted', 'awaiting_approval')
+                        AND a2.last_updated >= datetime('now', '-30 days')
+                  ) < ?
+              )
+              AND (
+                  j.source IN ({rp})
+                  OR j.company IS NULL
+                  OR NOT EXISTS (
+                      SELECT 1 FROM jobs j3
+                      WHERE j3.company = j.company
+                        AND j3.score > j.score
+                        AND j3.status != 'disqualified'
+                        AND j3.canonical_job_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM applications a3 WHERE a3.job_id = j3.id)
+                        AND j3.source NOT IN ({rp})
+                  )
+              )
             ORDER BY j.score DESC, j.discovered_at DESC
             LIMIT ?
             """,
-            (min_score, limit),
+            (
+                min_score,
+                max_per_company, *self._RECRUITER_SOURCES, max_per_company,  # per-company cap clause
+                *self._RECRUITER_SOURCES, *self._RECRUITER_SOURCES,           # best-per-company clause
+                limit,
+            ),
         ).fetchall()
 
     def get_submitted_today(self) -> int:
@@ -1313,12 +1465,168 @@ class DatabaseTracker:
             "FROM orchestrator_runs ORDER BY started_at DESC LIMIT 20"
         ).fetchall()
 
+        parsed_current = _parse(current)
+
+        # Live stats: count jobs actually written to DB since this run started
+        live_stats: dict | None = None
+        if parsed_current:
+            run_start = parsed_current.get("started_at")
+            if run_start:
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM jobs WHERE discovered_at >= ?",
+                    (run_start,),
+                ).fetchone()
+                if row:
+                    live_stats = {
+                        "discovered": row["cnt"],
+                        "new": row["cnt"],
+                    }
+
         return {
             "is_running": current is not None,
-            "current": _parse(current),
+            "current": parsed_current,
             "last_completed": _parse(last_done),
             "recent_runs": [_parse(dict(r)) for r in recent],
+            "live_stats": live_stats,
         }
+
+    # ── Review queue ──────────────────────────────────────────────────────────
+
+    def create_review_item(
+        self,
+        type: str,
+        payload_original: dict,
+        *,
+        entity_id: int | None = None,
+        entity_table: str | None = None,
+        reason: str | None = None,
+        confidence: float | None = None,
+    ) -> int:
+        """Insert a new pending review item; return its id."""
+        from datetime import datetime, timezone
+        cur = self._conn.execute(
+            """INSERT INTO review_queue
+               (type, entity_id, entity_table, payload_original, reason, confidence, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (
+                type,
+                entity_id,
+                entity_table,
+                json.dumps(payload_original),
+                reason,
+                confidence,
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        self._conn.commit()
+        return cur.lastrowid  # type: ignore[return-value]
+
+    def get_review_item(self, review_id: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM review_queue WHERE id = ?", (review_id,)
+        ).fetchone()
+
+    def get_pending_review_items(self, type: str | None = None) -> list[sqlite3.Row]:
+        if type:
+            return self._conn.execute(
+                "SELECT * FROM review_queue WHERE status = 'pending' AND type = ?"
+                " ORDER BY created_at ASC",
+                (type,),
+            ).fetchall()
+        return self._conn.execute(
+            "SELECT * FROM review_queue WHERE status = 'pending' ORDER BY created_at ASC"
+        ).fetchall()
+
+    def count_pending_review_items(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM review_queue WHERE status = 'pending'"
+        ).fetchone()
+        return row[0] if row else 0
+
+    def update_review_payload_edited(self, review_id: int, payload_edited: dict) -> None:
+        self._conn.execute(
+            "UPDATE review_queue SET payload_edited = ? WHERE id = ?",
+            (json.dumps(payload_edited), review_id),
+        )
+        self._conn.commit()
+
+    def resolve_review_item(
+        self,
+        review_id: int,
+        status: str,
+        notes: str | None = None,
+    ) -> None:
+        from datetime import datetime, timezone
+        self._conn.execute(
+            "UPDATE review_queue SET status = ?, resolved_at = ?, resolution_notes = ? WHERE id = ?",
+            (status, datetime.now(timezone.utc).isoformat(), notes, review_id),
+        )
+        self._conn.commit()
+
+    # ── Outreach log ──────────────────────────────────────────────────────────
+
+    def create_outreach(
+        self,
+        source: str,
+        company_name: str | None,
+        contact_email: str | None,
+        contact_name: str | None,
+        contact_source: str | None,
+        contact_confidence: float | None,
+        subject: str | None,
+        body: str | None,
+        raw_json: str,
+    ) -> int:
+        from datetime import datetime, timezone
+        cur = self._conn.execute(
+            """INSERT INTO outreach_log
+               (source, company_name, contact_email, contact_name, contact_source,
+                contact_confidence, subject, body, raw_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                source, company_name, contact_email, contact_name, contact_source,
+                contact_confidence, subject, body, raw_json,
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        self._conn.commit()
+        return cur.lastrowid  # type: ignore[return-value]
+
+    def update_outreach_status(
+        self,
+        outreach_id: int,
+        status: str,
+        *,
+        review_queue_id: int | None = None,
+        sent_at: str | None = None,
+    ) -> None:
+        self._conn.execute(
+            """UPDATE outreach_log
+               SET status = ?,
+                   review_queue_id = COALESCE(?, review_queue_id),
+                   sent_at = COALESCE(?, sent_at)
+               WHERE id = ?""",
+            (status, review_queue_id, sent_at, outreach_id),
+        )
+        self._conn.commit()
+
+    def get_outreach_log(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        if status:
+            return self._conn.execute(
+                "SELECT * FROM outreach_log WHERE status = ?"
+                " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                (status, limit, offset),
+            ).fetchall()
+        return self._conn.execute(
+            "SELECT * FROM outreach_log ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        ).fetchall()
 
     def get_companies_with_board_token(self, ats_type: str) -> list[dict]:
         """Return [{name, board_token}] for all companies with a stored board token.

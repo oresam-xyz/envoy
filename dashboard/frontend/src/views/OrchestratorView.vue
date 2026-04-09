@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
 
 interface StageTimings {
   [stage: string]: { duration_seconds: number }
@@ -78,8 +78,8 @@ const STAGES = [
     label: 'APPLYING',
     icon: '▶',
     desc: 'Submit applications up to daily limit',
-    statKeys: ['applied', 'needs_input', 'apply_failed'],
-    statLabels: ['submitted', 'blocked', 'failed'],
+    statKeys: ['applied', 'apply_failed'],
+    statLabels: ['submitted', 'failed'],
   },
   {
     id: 'email',
@@ -127,8 +127,9 @@ const resetting = ref(false)
 const eventLog = ref<RunEvent[]>([])
 // Live counters accumulated from events during an active run
 const liveStats = ref<Record<string, any>>({})
-// Auto-scroll flag: true = follow tail, false = user has scrolled up
-const autoScroll = ref(true)
+// Auto-scroll flag: false on load so history renders from the top;
+// enabled automatically when a new run starts (stage_change event)
+const autoScroll = ref(false)
 
 let statusInterval: ReturnType<typeof setInterval> | null = null
 let eventSource: EventSource | null = null
@@ -140,8 +141,19 @@ async function fetchStatus() {
     const res = await fetch('/api/orchestrator/status')
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const text = await res.text()
-    status.value = JSON.parse(text)
+    const data = JSON.parse(text)
+    status.value = data
     fetchError.value = null
+    // Seed liveStats from DB-backed counts so the discovery card stays accurate
+    // even when SSE events were missed (page load mid-run, reconnect, etc.)
+    if (data.is_running && data.live_stats) {
+      liveStats.value = {
+        ...liveStats.value,
+        discovered: data.live_stats.discovered ?? liveStats.value.discovered,
+        new: data.live_stats.new ?? liveStats.value.new,
+        duplicates: data.live_stats.duplicates ?? liveStats.value.duplicates,
+      }
+    }
   } catch (e: any) {
     const msg = e.message ?? String(e)
     fetchError.value = msg.startsWith('JSON') ? 'Backend returned non-JSON — try refreshing' : msg
@@ -257,7 +269,17 @@ function applyEvent(event: RunEvent) {
   const p = event.payload
   switch (event.type) {
     case 'stage_change':
+      // New run starting — switch to tail mode so the user follows live output
+      autoScroll.value = true
       if (p.stage === 'discovery') liveStats.value = {}
+      break
+    case 'discovery_progress':
+      liveStats.value = {
+        ...liveStats.value,
+        new: p.new ?? liveStats.value.new,
+        duplicates: p.duplicates ?? liveStats.value.duplicates,
+        filtered: p.filtered ?? liveStats.value.filtered,
+      }
       break
     case 'adapter_complete':
       liveStats.value = {
@@ -296,18 +318,28 @@ function connectEventStream() {
   const es = new EventSource('/api/orchestrator/stream')
   eventSource = es
 
+  // Buffer incoming events and flush once per animation frame to avoid
+  // hammering Vue reactivity during high-volume catch-up bursts
+  let pending: RunEvent[] = []
+  let rafId: number | null = null
+
+  function flush() {
+    rafId = null
+    if (!pending.length) return
+    const batch = pending.splice(0)
+    eventLog.value = [...eventLog.value, ...batch].slice(-600)
+    batch.forEach(applyEvent)
+    if (autoScroll.value) {
+      nextTick(() => {
+        if (terminalEl.value) terminalEl.value.scrollTop = 0
+      })
+    }
+  }
+
   es.onmessage = (e) => {
     try {
-      const event: RunEvent = JSON.parse(e.data)
-      // Append (newest last) — terminal reads top-to-bottom
-      eventLog.value = [...eventLog.value, event].slice(-600)
-      applyEvent(event)
-      // Auto-scroll to bottom when following tail
-      if (autoScroll.value) {
-        nextTick(() => {
-          if (terminalEl.value) terminalEl.value.scrollTop = terminalEl.value.scrollHeight
-        })
-      }
+      pending.push(JSON.parse(e.data) as RunEvent)
+      if (rafId === null) rafId = requestAnimationFrame(flush)
     } catch { /* ignore malformed */ }
   }
 
@@ -420,14 +452,16 @@ function stageErrors(stageId: string): RunError[] {
   return src?.errors?.filter(e => e.stage === stageId) ?? []
 }
 
-function parseUtc(iso: string): Date {
+function parseUtc(iso: string | null | undefined): Date {
+  if (!iso || typeof iso !== 'string') return new Date(0)
   // SQLite datetime('now') returns UTC without 'Z' — append it so JS doesn't
   // misinterpret as local time. Strings that already carry tz info are untouched.
   const s = (iso.endsWith('Z') || iso.includes('+') || iso.includes('-', 10)) ? iso : iso + 'Z'
   return new Date(s)
 }
 
-function elapsedSince(iso: string): string {
+function elapsedSince(iso: string | null | undefined): string {
+  if (!iso) return '—'
   const diff = Math.floor((Date.now() - parseUtc(iso).getTime()) / 1000)
   if (diff < 60) return `${diff}s ago`
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
@@ -435,7 +469,7 @@ function elapsedSince(iso: string): string {
 }
 
 function runDuration(run: OrchestratorRun): string | null {
-  if (!run.completed_at) return null
+  if (!run.completed_at || !run.started_at) return null
   const s = Math.floor((parseUtc(run.completed_at).getTime() - parseUtc(run.started_at).getTime()) / 1000)
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`
 }
@@ -701,7 +735,7 @@ function logTimestamp(iso: string): string {
       </div>
       <div class="grid grid-cols-3 sm:grid-cols-6 gap-3">
         <div
-          v-for="[label, key] in [['Fetched','discovered'],['New','new'],['Scored','rescored'],['Applied','applied'],['Blocked','needs_input'],['Emails','emails_processed']]"
+          v-for="[label, key] in [['Fetched','discovered'],['New','new'],['Scored','rescored'],['Applied','applied'],['Emails','emails_processed']]"
           :key="label"
           class="text-center"
         >
@@ -728,7 +762,7 @@ function logTimestamp(iso: string): string {
         <!-- Auto-scroll toggle -->
         <button
           v-if="eventLog.length"
-          @click="autoScroll = !autoScroll; autoScroll && terminalEl && (terminalEl.scrollTop = terminalEl.scrollHeight)"
+          @click="autoScroll = !autoScroll; autoScroll && terminalEl && (terminalEl.scrollTop = 0)"
           class="text-[10px] font-mono px-2 py-0.5 rounded border transition-colors"
           :class="autoScroll
             ? 'border-cyber-cyan/40 text-cyber-cyan bg-cyber-cyan/5'
@@ -741,7 +775,7 @@ function logTimestamp(iso: string): string {
         ref="terminalEl"
         class="overflow-y-auto font-mono text-[11px] leading-[1.6]"
         style="height: 480px; scrollbar-width: thin; scrollbar-color: #0e4f5a transparent;"
-        @scroll="autoScroll = terminalEl ? terminalEl.scrollTop + terminalEl.clientHeight >= terminalEl.scrollHeight - 20 : true"
+        @scroll="autoScroll = terminalEl ? terminalEl.scrollTop <= 20 : true"
       >
         <div v-if="!terminalLines.length" class="px-5 py-6 text-gray-600 text-center">
           {{ status?.is_running ? 'Waiting for log output…' : 'Run the orchestrator to see live logs here.' }}

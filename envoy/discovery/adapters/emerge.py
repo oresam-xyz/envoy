@@ -263,12 +263,26 @@ def _parse_detail_page(html_text: str, url: str, category: str) -> Job | None:
         return None
 
     # ── Description ─────────────────────────────────────────────────────────
-    # WordPress content is in .entry-content or .post-content
-    content_div = soup.select_one(".entry-content, .post-content, .job-description")
+    # WordPress content is in .entry-content or .post-content.
+    # When the site uses the Elementor page builder, content is rendered by the
+    # "Post Content" widget (.elementor-widget-theme-post-content), which wraps
+    # .elementor-widget-container with the actual post body.
+    content_div = soup.select_one(
+        ".entry-content, .post-content, .job-description, "
+        ".elementor-widget-theme-post-content .elementor-widget-container"
+    )
     if content_div:
         description = content_div.get_text(separator=" ", strip=True)
     else:
         description = ""
+
+    if not description:
+        logger.warning(
+            "e-Merge: empty description for %s — skipping (will retry next run)",
+            url,
+            extra={"phase": "discovery", "action": "empty_description"},
+        )
+        return None
 
     # ── Posted date ─────────────────────────────────────────────────────────
     posted_at = _parse_posted_date(soup)
