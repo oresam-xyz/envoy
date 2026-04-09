@@ -1,6 +1,7 @@
 """Import all adapter modules to trigger @register side-effects."""
 
 from envoy.discovery.adapters import (  # noqa: F401
+    arc_dev,
     careerjunction,
     emerge,
     executive_placements,
@@ -8,17 +9,23 @@ from envoy.discovery.adapters import (  # noqa: F401
     greenhouse,
     hire_resolve,
     hn_who_is_hiring,
+    indeed,
+    jobicy,
     lever,
     mock_board,
     peopleperhour,
     pnet,
     remotive,
     smartrecruiters,
+    truelancer,
     twine,
     wellfound,
+    weworkremotely,
+    working_nomads,
 )
 
 __all__ = [
+    "arc_dev",
     "remotive",
     "hn_who_is_hiring",
     "greenhouse",
@@ -30,8 +37,13 @@ __all__ = [
     "executive_placements",
     "emerge",
     "hire_resolve",
+    "indeed",
     "wellfound",
     "peopleperhour",
     "freelancer",
+    "truelancer",
     "twine",
+    "jobicy",
+    "weworkremotely",
+    "working_nomads",
 ]

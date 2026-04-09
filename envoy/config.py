@@ -50,6 +50,13 @@ class EmailConfig(BaseModel):
     # Stub values — used by Phase 5 email monitor
     dedicated_inbox: str = ""
     forward_to: str = ""
+    # Alert adapter toggles (Phase 5e) — overridable via dashboard settings
+    alert_adapters_careerjunction_alert: bool = True
+    alert_adapters_executiveplacements_alert: bool = True
+    alert_adapters_fiverr_alert: bool = True
+    # Classifier settings — overridable via dashboard settings
+    classifier_confidence_threshold: float = 0.7
+    classifier_llm_fallback: bool = True
 
 
 class SmartRecruitersConfig(BaseModel):
@@ -93,8 +100,8 @@ class HireResolveConfig(BaseModel):
 
 
 class PeoplePerHourConfig(BaseModel):
-    max_pages: int = Field(default=3, ge=1)   # pages per search term (~20 jobs/page)
-    max_jobs: int = Field(default=60, ge=1)   # cap per search term
+    max_pages: int = Field(default=3, ge=1)   # pages per category (~20 jobs/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per category
 
 
 class FreelancerConfig(BaseModel):
@@ -105,6 +112,16 @@ class FreelancerConfig(BaseModel):
 class TwineConfig(BaseModel):
     max_pages: int = Field(default=3, ge=1)   # pages per role slug (~20 listings/page)
     max_jobs: int = Field(default=60, ge=1)   # cap per role slug
+
+
+class TruelancerConfig(BaseModel):
+    max_pages: int = Field(default=3, ge=1)   # pages per skill slug (~15 projects/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per skill slug
+
+
+class IndeedConfig(BaseModel):
+    max_pages: int = Field(default=3, ge=1)   # pages per search term (~15 results/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per search term
 
 
 class HNWhoIsHiringConfig(BaseModel):
@@ -139,6 +156,12 @@ class DiscoverySourcesConfig(BaseModel):
     peopleperhour: bool = False  # PPH freelance marketplace — Level 1 httpx scraping
     freelancer: bool = False     # Freelancer.com marketplace — Level 1 REST API, manual-approve only
     twine: bool = False          # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
+    truelancer: bool = False     # Truelancer freelance marketplace — Level 1 public JSON API, manual-approve only
+    jobicy: bool = False         # Jobicy remote job board — Level 1 public JSON API
+    weworkremotely: bool = False  # We Work Remotely RSS feed — Level 1 httpx, no credentials
+    working_nomads: bool = False  # Working Nomads remote job board — Level 1 public JSON API
+    arc_dev: bool = False        # Arc.dev remote developer marketplace — Level 1 httpx, __NEXT_DATA__
+    indeed: bool = False         # Indeed ZA — Level 2 Playwright, manual-approve only
 
 
 class IPRotationConfig(BaseModel):
@@ -170,6 +193,8 @@ class DiscoveryConfig(BaseModel):
     peopleperhour: PeoplePerHourConfig = Field(default_factory=PeoplePerHourConfig)
     freelancer: FreelancerConfig = Field(default_factory=FreelancerConfig)
     twine: TwineConfig = Field(default_factory=TwineConfig)
+    truelancer: TruelancerConfig = Field(default_factory=TruelancerConfig)
+    indeed: IndeedConfig = Field(default_factory=IndeedConfig)
 
 
 class EnrichmentProvidersConfig(BaseModel):
@@ -283,6 +308,19 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.peopleperhour        = get("discovery.sources.peopleperhour",        s.peopleperhour)
     s.freelancer           = get("discovery.sources.freelancer",           s.freelancer)
     s.twine                = get("discovery.sources.twine",                s.twine)
+    s.truelancer           = get("discovery.sources.truelancer",           s.truelancer)
+    s.jobicy               = get("discovery.sources.jobicy",               s.jobicy)
+    s.weworkremotely       = get("discovery.sources.weworkremotely",       s.weworkremotely)
+    s.working_nomads       = get("discovery.sources.working_nomads",       s.working_nomads)
+    s.arc_dev              = get("discovery.sources.arc_dev",              s.arc_dev)
+    s.indeed               = get("discovery.sources.indeed",               s.indeed)
+
+    # Email alert adapter toggles + classifier settings
+    cfg.email.alert_adapters_careerjunction_alert    = get("email.alert_adapters.careerjunction_alert",    cfg.email.alert_adapters_careerjunction_alert)
+    cfg.email.alert_adapters_executiveplacements_alert = get("email.alert_adapters.executiveplacements_alert", cfg.email.alert_adapters_executiveplacements_alert)
+    cfg.email.alert_adapters_fiverr_alert            = get("email.alert_adapters.fiverr_alert",            cfg.email.alert_adapters_fiverr_alert)
+    cfg.email.classifier_confidence_threshold        = get("email.classifier.confidence_threshold",        cfg.email.classifier_confidence_threshold)
+    cfg.email.classifier_llm_fallback                = get("email.classifier.llm_fallback",                cfg.email.classifier_llm_fallback)
 
     return cfg
 

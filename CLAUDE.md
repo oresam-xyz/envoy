@@ -90,6 +90,7 @@ dependency in core infrastructure.
 | WF    | Wellfound Discovery Adapter          | Complete    | —        |
 | FL    | Freelancer.com Discovery + ATS Adapter | Complete  | —        |
 | TW    | Twine.net Discovery + ATS Adapter      | Complete  | —        |
+| TL    | Truelancer Discovery + ATS Adapter     | Complete  | —        |
 | DC    | Data Controls — Backup + Delete      | Complete    | —        |
 
 Always check this table before starting work. Do not implement ahead of the
@@ -671,6 +672,31 @@ real ATS domain are classified by existing rules (Greenhouse/Lever/etc. as norma
 **Key dependencies:** `httpx`, `envoy/scoring/llm_fit.py` (competition injection),
 `CandidateProfile.roles` (search terms → slug mapping).
 **Files:** `envoy/discovery/adapters/twine.py`, `envoy/ats/twine.py`.
+
+### Truelancer Discovery + ATS Adapter (Phase TL)
+
+Truelancer (truelancer.com) is a global freelance marketplace with a fully public REST API — no authentication, no browser required (Level 1 httpx). Smaller market than Freelancer.com; competition thresholds calibrated accordingly.
+
+**Discovery flow:**
+1. `CandidateProfile.roles` keywords → Truelancer skill slugs via static `_SKILL_SLUG_MAP` (text slugs, not numeric IDs)
+2. `GET https://api.truelancer.com/api/v1/projects?skillName={slug}&listType=skill&page=N` — ~15 results/page, paginated via `next_page_url`
+3. Filter: `addon_private == 1` (skip), `status != 2` (skip inactive)
+4. Dedup across skill slugs by `external_id = "truelancer_{id}"`
+5. Detail pass: `GET /api/v1/projects/{id}` → `job["description"]` (full text vs ~163-char truncated listing)
+
+**Competition signals (`job.raw`):** `bid_count` (total_proposals), `project_age_hours`, `budget_type` ("fixed"/"hourly").
+
+**Hard score caps (`_apply_hard_score_caps`):**
+- `bid_count >= 20 AND age >= 168h` → cap at 0.20 (dead project)
+- `bid_count >= 20` → deduct 0.15 (saturated)
+- `bid_count >= 10` → deduct 0.10 (competitive)
+
+**Key constraint:** Never auto-submits — bids cost Truelancer credits. All applications land in `awaiting_approval`. `TruelancerATSAdapter.submit()` raises `NotImplementedError`.
+
+**Job fields:** `company_name=None` (client identity hidden), `remote=True`, `role_type="contract"`, `currency` from API (usually USD).
+
+**Config (`discovery.truelancer`):** `max_pages: 3`, `max_jobs: 60`.
+**Files:** `envoy/discovery/adapters/truelancer.py`, `envoy/ats/truelancer.py`.
 
 ### Review Queue — Human-in-the-loop UI (Phase RQ)
 
@@ -2011,6 +2037,12 @@ shifts toward longer specs (e.g. firmware/embedded roles).
   3. `dashboard/api/routes/settings.py` — `_SOURCE_KEYS` tuple: add `"<name>"`
   4. `dashboard/frontend/src/types/index.ts` — `DiscoverySources` interface: add `<name>: boolean`
   5. `dashboard/frontend/src/views/SettingsView.vue` — `_defaultSources` object and `sourceList` array: add `{ key: '<name>', label: '<Display Name>' }`
+- **New email alert adapter checklist** — when adding a job alert adapter (subclass of `BaseJobAlertAdapter`), **five** files must all be updated together or the dashboard toggle will be silently ignored at runtime. The adapter `name` attribute is the key (e.g. `"careerjunction_alert"`):
+  1. `envoy/config.py` — `EmailConfig`: add `alert_adapters_<name>: bool = True`; `load_config_from_db()`: add `cfg.email.alert_adapters_<name> = get("email.alert_adapters.<name>", cfg.email.alert_adapters_<name>)`
+  2. `envoy/database/tracker.py` — `seed_settings_from_config()`: add `_add("email.alert_adapters.<name>", config.email.alert_adapters_<name>)`
+  3. `dashboard/api/routes/settings.py` — `_ALERT_ADAPTER_KEYS` tuple: add `"<name>"`
+  4. `dashboard/frontend/src/types/index.ts` — `EmailAlertAdapters` interface: add `<name>: boolean`
+  5. `dashboard/frontend/src/views/SettingsView.vue` — `email.alert_adapters` form state and `emailAlertAdapterList` array: add `{ key: '<name>', label: '<Display Name>' }`
 
 ### Prompt Injection — Email Processing
 Email content is untrusted external input fed directly to the LLM. The

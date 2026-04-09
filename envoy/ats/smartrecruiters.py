@@ -52,7 +52,7 @@ import logging
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
-from envoy.ats.base import ATSAdapter, ATSBlockedError
+from envoy.ats.base import ATSAdapter, ATSBlockedError, ATSSessionExpiredError
 from envoy.ats.schemas import (
     FormQuestion,
     FormSpec,
@@ -89,6 +89,23 @@ _STANDARD_QUESTIONS: list[FormQuestion] = [
     FormQuestion(name="web.portfolio",label="Portfolio",   field_type="input_text", required=False),
     FormQuestion(name="resume",       label="Resume",      field_type="input_file", required=True),
 ]
+
+_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
+_LOGIN_TITLE_SIGNALS = ("log in", "sign in", "login")
+
+
+async def _check_sr_page_ok(page: object) -> None:
+    """Raise ATSSessionExpiredError if the page is a login redirect."""
+    current = getattr(page, "url", "").lower()
+    if any(s in current for s in _LOGIN_URL_SIGNALS):
+        raise ATSSessionExpiredError(
+            "smartrecruiters", f"SmartRecruiters: redirected to login page — {page.url}"  # type: ignore[attr-defined]
+        )
+    title = (await page.title()).lower()  # type: ignore[attr-defined]
+    if any(t in title for t in _LOGIN_TITLE_SIGNALS):
+        raise ATSSessionExpiredError(
+            "smartrecruiters", f"SmartRecruiters: login page detected — title={title!r}"
+        )
 
 
 class SmartRecruitersATSAdapter(ATSAdapter):
@@ -129,6 +146,7 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         page = await self._browser.get_page()
         try:
             await page.goto(apply_url, wait_until="domcontentloaded", timeout=30_000)
+            await _check_sr_page_ok(page)
 
             # Wait for Angular app to inject __OC_CONTEXT__
             try:

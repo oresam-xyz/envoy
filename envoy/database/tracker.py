@@ -1060,6 +1060,19 @@ class DatabaseTracker:
         _add("discovery.sources.peopleperhour",       config.discovery.sources.peopleperhour)
         _add("discovery.sources.freelancer",          config.discovery.sources.freelancer)
         _add("discovery.sources.twine",               config.discovery.sources.twine)
+        _add("discovery.sources.truelancer",          config.discovery.sources.truelancer)
+        _add("discovery.sources.jobicy",              config.discovery.sources.jobicy)
+        _add("discovery.sources.weworkremotely",      config.discovery.sources.weworkremotely)
+        _add("discovery.sources.working_nomads",      config.discovery.sources.working_nomads)
+        _add("discovery.sources.arc_dev",             config.discovery.sources.arc_dev)
+        _add("discovery.sources.indeed",              config.discovery.sources.indeed)
+
+        # Email alert adapter toggles + classifier settings
+        _add("email.alert_adapters.careerjunction_alert",    config.email.alert_adapters_careerjunction_alert)
+        _add("email.alert_adapters.executiveplacements_alert", config.email.alert_adapters_executiveplacements_alert)
+        _add("email.alert_adapters.fiverr_alert",            config.email.alert_adapters_fiverr_alert)
+        _add("email.classifier.confidence_threshold",        config.email.classifier_confidence_threshold)
+        _add("email.classifier.llm_fallback",                config.email.classifier_llm_fallback)
 
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",

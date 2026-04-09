@@ -229,6 +229,28 @@ async def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
     }
 
 
+@router.delete("/{job_id}")
+async def delete_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
+    conn = db._conn
+    # email_log has no cascade from applications — delete manually first
+    conn.execute(
+        "DELETE FROM email_log WHERE application_id IN (SELECT id FROM applications WHERE job_id = ?)",
+        (job_id,),
+    )
+    # blocked_questions references both jobs and applications
+    conn.execute("DELETE FROM blocked_questions WHERE job_id = ?", (job_id,))
+    # applications (→ status_history cascades automatically)
+    conn.execute("DELETE FROM applications WHERE job_id = ?", (job_id,))
+    # canonical_job_id is a self-referential FK on jobs — nullify before delete
+    conn.execute("UPDATE jobs SET canonical_job_id = NULL WHERE canonical_job_id = ?", (job_id,))
+    # jobs (→ llm_score_cache cascades automatically)
+    cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"deleted": job_id}
+
+
 def _company_row_to_dict(row, *, job_count: int | None) -> dict[str, Any]:
     from datetime import datetime, timezone, timedelta
 

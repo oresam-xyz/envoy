@@ -1,0 +1,25 @@
+[Unit]
+Description=Envoy Job Agent — Dashboard API
+Documentation=FastAPI backend for the Envoy dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/projects/job-agent
+ExecStart=%h/Documents/projects/job-agent/.venv/bin/uvicorn dashboard.api.main:app --port 8000
+Restart=on-failure
+RestartSec=5
+
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.envoy/env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=envoy-dashboard
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

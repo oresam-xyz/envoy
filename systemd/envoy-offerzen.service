@@ -1,0 +1,20 @@
+[Unit]
+Description=Envoy Job Agent — OfferZen visibility monitor
+Documentation=Polls OfferZen profile state and auto-reapplies when cooldown ends
+After=network.target envoy-dashboard.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/projects/job-agent
+ExecStart=%h/Documents/projects/job-agent/.venv/bin/python -m envoy.platforms.offerzen
+
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HSA_OVERRIDE_GFX_VERSION=10.3.0
+EnvironmentFile=%h/.envoy/env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=envoy-offerzen
+
+NoNewPrivileges=true

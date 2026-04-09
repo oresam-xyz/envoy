@@ -4,6 +4,9 @@ import type {
   QueueItem, QueueItemKind,
   ReviewItem, BlockedApplication, PendingApprovalApp, EmailLog,
 } from '../types/index'
+import { useOverviewStore } from '../stores/overview'
+
+const overviewStore = useOverviewStore()
 
 // ── Raw data stores (one per source) ─────────────────────────────
 const reviewItems  = ref<ReviewItem[]>([])
@@ -27,6 +30,7 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   outreach_draft:  'Outreach Draft',
   inbound_reply:   'Inbound Reply',
   interview_slot:  'Interview Slot',
+  session_expired: 'Session Expired',
   blocked_app:     'Blocked',
   pending_approval:'Pending Approval',
   attention_email: 'Email',
@@ -36,16 +40,23 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
   outreach_draft:   'outreach_draft',
   inbound_reply:    'inbound_reply',
   interview_slot:   'interview_slot',
+  session_expired:  'session_expired',
 }
 
 function mapReviewItem(r: ReviewItem): QueueItem {
   const p = r.payload_original as Record<string, unknown>
   const kind = REVIEW_KIND_MAP[r.type] ?? 'outreach_draft'
+  const title = r.type === 'session_expired'
+    ? String(p?.board ?? 'Unknown board')
+    : (p?.company_name as string ?? `#${r.entity_id}`)
+  const subtitle = r.type === 'session_expired'
+    ? 'Session expired — re-login required'
+    : (p?.to as string ?? '')
   return {
     key:       `review_${r.id}`,
     kind,
-    title:     (p?.company_name as string) ?? `#${r.entity_id}`,
-    subtitle:  (p?.to as string ?? ''),
+    title,
+    subtitle,
     timestamp: r.created_at,
     badge:     KIND_BADGE[kind],
     data:      r,
@@ -92,6 +103,7 @@ function mapEmailLog(e: EmailLog): QueueItem {
 const KIND_PRIORITY: Record<QueueItemKind, number> = {
   pending_approval: 0,
   blocked_app:      1,
+  session_expired:  1,
   attention_email:  2,
   outreach_draft:   3,
   inbound_reply:    3,
@@ -276,6 +288,7 @@ async function approveReview() {
     showToast('Approved — email sent')
     closePanel()
     await fetchReviewItems()
+    overviewStore.fetch()
   } catch (e: unknown) {
     showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
   } finally {
@@ -297,6 +310,7 @@ async function rejectReview() {
     showToast('Rejected')
     closePanel()
     await fetchReviewItems()
+    overviewStore.fetch()
   } catch (e: unknown) {
     showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
   } finally {
@@ -328,6 +342,7 @@ async function resolveBlocked() {
       : `Saved · ${result.remaining_blocked} question(s) remaining`)
     if (result.remaining_blocked === 0) closePanel()
     await fetchBlocked()
+    if (result.remaining_blocked === 0) overviewStore.fetch()
   } catch (e: unknown) {
     showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
   } finally {
@@ -345,6 +360,7 @@ async function approvePending(item: QueueItem) {
     showToast('Marked as applied')
     closePanel()
     await fetchBlocked()
+    overviewStore.fetch()
   } catch (e: unknown) {
     showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
   } finally {
@@ -365,6 +381,7 @@ async function rejectPending(item: QueueItem) {
     showToast('Rejected')
     closePanel()
     await fetchBlocked()
+    overviewStore.fetch()
   } catch (e: unknown) {
     showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
   } finally {
@@ -379,12 +396,14 @@ async function dismissEmail(item: QueueItem) {
   emailItems.value = emailItems.value.filter(x => x.id !== e.id)
   if (selected.value?.key === item.key) closePanel()
   showToast('Dismissed')
+  overviewStore.fetch()
 }
 
 // ── Display helpers ───────────────────────────────────────────────
 const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   pending_approval: 'color:#e040fb;border-color:rgba(224,64,251,0.4)',
   blocked_app:      'color:#ffab00;border-color:rgba(255,171,0,0.4)',
+  session_expired:  'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   attention_email:  'color:#e040fb;border-color:rgba(224,64,251,0.25)',
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
@@ -758,6 +777,32 @@ onMounted(fetchAll)
             </div>
           </template>
 
+          <!-- ── session_expired ─────────────────────────────────── -->
+          <template v-else-if="selected.kind === 'session_expired'">
+            <div>
+              <div class="font-cyber" style="color:#ffab00;">🔑 Session Expired</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ (asReview(selected).payload_original as any).board }}
+              </div>
+            </div>
+            <div>
+              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
+                The persistent Chrome session for
+                <strong style="color:#fff;">{{ (asReview(selected).payload_original as any).board }}</strong>
+                has expired. Log in again in the Chrome window, then mark this resolved.
+              </p>
+            </div>
+            <div v-if="(asReview(selected).payload_original as any).board_url">
+              <a
+                :href="(asReview(selected).payload_original as any).board_url"
+                target="_blank"
+                rel="noopener"
+                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors"
+                style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
+              >Open {{ (asReview(selected).payload_original as any).board }} ↗</a>
+            </div>
+          </template>
+
         </div><!-- /panel body -->
 
         <!-- Panel actions -->
@@ -818,8 +863,18 @@ onMounted(fetchAll)
             >DISMISS</button>
           </template>
 
+          <!-- session_expired action -->
+          <template v-else-if="selected.kind === 'session_expired' && asReview(selected).status === 'pending'">
+            <button
+              @click="approveReview"
+              :disabled="actionPending"
+              class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+              style="background:rgba(255,171,0,0.1);color:#ffab00;border:1px solid rgba(255,171,0,0.4);"
+            >{{ actionPending ? '…' : 'MARK RESOLVED' }}</button>
+          </template>
+
           <!-- resolved review item -->
-          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot'].includes(selected.kind)">
+          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired'].includes(selected.kind)">
             <span
               class="text-xs font-mono uppercase tracking-widest"
               :class="asReview(selected).status === 'approved' ? 'text-cyber-green' : 'text-gray-500'"

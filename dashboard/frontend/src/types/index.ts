@@ -310,7 +310,7 @@ export interface ScoringWeights {
 
 export interface ReviewItem {
   id: number
-  type: 'outreach_draft' | 'inbound_reply' | 'interview_slot'
+  type: 'outreach_draft' | 'inbound_reply' | 'interview_slot' | 'session_expired'
   entity_id: number | null
   entity_table: string | null
   payload_original: Record<string, unknown>
@@ -334,6 +334,7 @@ export type QueueItemKind =
   | 'outreach_draft'   // ReviewItem.type === 'outreach_draft'
   | 'inbound_reply'    // ReviewItem.type === 'inbound_reply'
   | 'interview_slot'   // ReviewItem.type === 'interview_slot'
+  | 'session_expired'  // ReviewItem.type === 'session_expired'
   | 'blocked_app'      // BlockedApplication (state: needs_input)
   | 'pending_approval' // PendingApprovalApp (state: awaiting_approval)
   | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)
@@ -363,6 +364,26 @@ export interface DiscoverySources {
   peopleperhour: boolean
   freelancer: boolean
   twine: boolean
+  truelancer: boolean
+  weworkremotely: boolean
+  jobicy: boolean
+  working_nomads: boolean
+  arc_dev: boolean
+  indeed: boolean
+}
+
+export interface EmailAlertAdapters {
+  careerjunction_alert: boolean
+  executiveplacements_alert: boolean
+  fiverr_alert: boolean
+}
+
+export interface EmailSettings {
+  alert_adapters: EmailAlertAdapters
+  classifier: {
+    confidence_threshold: number
+    llm_fallback: boolean
+  }
 }
 
 export interface Settings {
@@ -383,4 +404,5 @@ export interface Settings {
   discovery?: {
     sources: DiscoverySources
   }
+  email?: EmailSettings
 }

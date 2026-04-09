@@ -1,0 +1,25 @@
+[Unit]
+Description=Envoy Job Agent — Orchestrator (discovery daemon)
+Documentation=Discovery, enrichment, PPH/HN notifications loop. Scoring and applying run as separate timer units.
+After=network.target envoy-dashboard.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documents/projects/job-agent
+ExecStart=%h/Documents/projects/job-agent/.venv/bin/python -m envoy.orchestrator --daemon
+Restart=on-failure
+RestartSec=30
+
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HSA_OVERRIDE_GFX_VERSION=10.3.0
+EnvironmentFile=%h/.envoy/env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=envoy-orchestrator
+
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

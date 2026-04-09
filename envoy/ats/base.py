@@ -32,6 +32,19 @@ class ATSBlockedError(Exception):
     """
 
 
+class ATSSessionExpiredError(ATSBlockedError):
+    """Raised when the adapter detects a login-page redirect.
+
+    Subclasses ATSBlockedError so callers that only catch the base class
+    still handle it. Carries ``board`` so ApplicationRunner can create a
+    targeted, deduped review queue item.
+    """
+
+    def __init__(self, board: str, message: str) -> None:
+        super().__init__(message)
+        self.board = board
+
+
 class ATSAdapter(ABC):
     """Base class for all ATS adapters."""
 

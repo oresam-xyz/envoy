@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.discovery.schemas import Job
+    from envoy.llm.client import LLMClient
 
 _ALERT_REGISTRY: dict[str, type[BaseJobAlertAdapter]] = {}
 
@@ -43,6 +44,13 @@ class BaseJobAlertAdapter(ABC):
         Return None if parsing fails (e.g. unexpected email format). The caller
         will fall through to normal email classification rather than dropping the
         message silently.
+        """
+
+    def set_llm_client(self, llm: "LLMClient | None") -> None:  # noqa: ARG002
+        """Inject an LLM client after instantiation.
+
+        Override in subclasses that need LLM access (e.g. spam filtering).
+        The default is a no-op so adapters that don't need LLM are unaffected.
         """
 
     def parse_all(self, headers: dict[str, str], body: str) -> "list[Job]":
@@ -73,6 +81,16 @@ def register_alert(cls: type[BaseJobAlertAdapter]) -> type[BaseJobAlertAdapter]:
     return cls
 
 
-def get_alert_adapters() -> list[BaseJobAlertAdapter]:
-    """Return instantiated instances of all registered alert adapters."""
-    return [cls() for cls in _ALERT_REGISTRY.values()]
+def get_alert_adapters(
+    enabled: dict[str, bool] | None = None,
+) -> list[BaseJobAlertAdapter]:
+    """Return instantiated instances of registered alert adapters.
+
+    Pass *enabled* to filter by name — adapters whose name maps to ``False``
+    are excluded.  ``None`` (default) returns all adapters unchanged.
+    """
+    return [
+        cls()
+        for name, cls in _ALERT_REGISTRY.items()
+        if enabled is None or enabled.get(name, True)
+    ]

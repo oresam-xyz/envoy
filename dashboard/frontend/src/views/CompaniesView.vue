@@ -5,7 +5,6 @@ import type { Company } from '../types'
 import SidePanel from '../components/SidePanel.vue'
 
 const search = ref('')
-const minRating = ref<number | null>(null)
 const page = ref(1)
 
 const companies = ref<Company[]>([])
@@ -39,7 +38,6 @@ async function loadCompanies() {
   loading.value = true
   const params = new URLSearchParams({ page: String(page.value), per_page: String(PER_PAGE) })
   if (search.value) params.set('search', search.value)
-  if (minRating.value !== null) params.set('min_rating', String(minRating.value))
   try {
     const res = await fetch(`/api/companies?${params}`)
     const data = await res.json()
@@ -67,7 +65,6 @@ watch(search, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => { page.value = 1; loadCompanies() }, 350)
 })
-watch([minRating], () => { page.value = 1; loadCompanies() })
 watch(page, loadCompanies)
 onMounted(loadCompanies)
 </script>
@@ -84,19 +81,6 @@ onMounted(loadCompanies)
           v-model="search"
           type="text"
           placeholder="Name / domain…"
-          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono placeholder:text-gray-700"
-        />
-      </div>
-
-      <div class="space-y-1">
-        <label class="text-xs text-gray-500 font-cyber tracking-wide">Min Glassdoor rating</label>
-        <input
-          v-model.number="minRating"
-          type="number"
-          min="1"
-          max="5"
-          step="0.1"
-          placeholder="e.g. 3.5"
           class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono placeholder:text-gray-700"
         />
       </div>
@@ -226,25 +210,6 @@ onMounted(loadCompanies)
           </div>
           <div v-else class="text-xs text-gray-700 font-mono">
             Not yet enriched
-          </div>
-        </div>
-
-        <!-- Headcount + Layoffs -->
-        <div class="space-y-1">
-          <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-1">Workforce</h4>
-          <div class="text-xs font-cyber tracking-wide">
-            <span v-if="selectedCompany.headcount_trend && selectedCompany.headcount_trend !== 'unknown'"
-              :class="{
-                'text-cyber-green': selectedCompany.headcount_trend === 'growing',
-                'text-gray-400': selectedCompany.headcount_trend === 'stable',
-                'text-cyber-magenta': selectedCompany.headcount_trend === 'shrinking',
-              }"
-            >{{ selectedCompany.headcount_trend }}</span>
-            <span v-else class="text-gray-600">headcount unknown</span>
-          </div>
-          <div v-if="selectedCompany.layoff_flag" class="text-xs text-cyber-magenta font-mono">
-            Layoff recorded{{ selectedCompany.layoff_date ? ` · ${fmtDate(selectedCompany.layoff_date)}` : '' }}
-            <span v-if="selectedCompany.layoff_size"> · {{ selectedCompany.layoff_size }} employees</span>
           </div>
         </div>
 

@@ -4,8 +4,13 @@ PeoplePerHour (PPH) discovery adapter.
 Scrapes freelance project listings from peopleperhour.com — no credentials,
 no browser required (Level 1 — pure httpx, server-side rendered).
 
+NOTE: PPH's ?search= parameter is non-functional — all keyword queries return
+the same latest-listing feed regardless of the search term.  The adapter
+therefore ignores CandidateProfile.roles entirely and scrapes a fixed set of
+relevant tech subcategory pages instead.
+
 Two-pass approach:
-  1. Search results page (/freelance-jobs?search={term}&sort=latest&location=remote)
+  1. Category pages (/freelance-jobs/{subcat}?sort=latest&location=remote&page=N)
      → collect job detail URLs + basic metadata (~20 per page)
   2. Per-job detail page → full description, GBP budget, experience level, tags
 
@@ -22,8 +27,8 @@ Enable via config:
     sources:
       peopleperhour: true
     peopleperhour:
-      max_pages: 3   # pages per search term (~20 jobs/page)
-      max_jobs: 60   # cap per search term
+      max_pages: 3   # pages per category (~20 jobs/page)
+      max_jobs: 60   # cap per category
 """
 
 from __future__ import annotations
@@ -32,7 +37,6 @@ import logging
 import re
 import time
 from datetime import datetime, timezone, timedelta
-from urllib.parse import quote_plus
 
 import httpx
 from bs4 import BeautifulSoup
@@ -46,6 +50,16 @@ logger = logging.getLogger("envoy.discovery.adapters.peopleperhour")
 
 _BASE_URL = "https://www.peopleperhour.com"
 _SEARCH_URL = f"{_BASE_URL}/freelance-jobs"
+
+# PPH tech subcategories that produce relevant listings.
+# The ?search= param is non-functional — scrape categories instead.
+_TECH_CATEGORIES = [
+    "technology-programming/programming-coding",
+    "technology-programming/data-science-analysis",
+    "technology-programming/website-development",
+    "technology-programming/databases",
+    "technology-programming/mobile-app-development",
+]
 _TIMEOUT = 20.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
@@ -178,35 +192,20 @@ class PeoplePerHourAdapter(BaseDiscoveryAdapter):
     def requires_credentials(self) -> bool:
         return False
 
-    def _get_search_terms(self) -> list[str]:
-        if self._db is not None:
-            from envoy.candidate.profile import load_profile
-            profile = load_profile(self._db)
-            if profile and profile.roles:
-                return list(profile.roles)
-        logger.warning(
-            "PeoplePerHour: no search terms available (profile missing or empty roles) — skipping",
-            extra={"phase": "discovery", "action": "fetch_skip"},
-        )
-        return []
-
     def fetch(self) -> list[Job]:
         pph_cfg = self._config.discovery.peopleperhour
-        search_terms = self._get_search_terms()
-        if not search_terms:
-            return []
 
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
-        for i, term in enumerate(search_terms, 1):
+        for i, category in enumerate(_TECH_CATEGORIES, 1):
             logger.info(
-                "PeoplePerHour: searching '%s' (%d/%d)",
-                term, i, len(search_terms),
-                extra={"phase": "discovery", "action": "term_search"},
+                "PeoplePerHour: scraping category '%s' (%d/%d)",
+                category, i, len(_TECH_CATEGORIES),
+                extra={"phase": "discovery", "action": "category_scrape"},
             )
-            term_jobs = self._fetch_term(term, pph_cfg.max_pages, pph_cfg.max_jobs)
-            for job in term_jobs:
+            cat_jobs = self._fetch_category(category, pph_cfg.max_pages, pph_cfg.max_jobs)
+            for job in cat_jobs:
                 if job.external_id not in seen_ids:
                     seen_ids.add(job.external_id)
                     jobs.append(job)
@@ -222,17 +221,17 @@ class PeoplePerHourAdapter(BaseDiscoveryAdapter):
     # Internal
     # ------------------------------------------------------------------
 
-    def _fetch_term(self, term: str, max_pages: int, max_jobs: int) -> list[Job]:
+    def _fetch_category(self, category: str, max_pages: int, max_jobs: int) -> list[Job]:
         stub_list: list[dict] = []
+        category_url = f"{_SEARCH_URL}/{category}"
 
         for page in range(1, max_pages + 1):
             params = {
-                "search": term,
                 "sort": "latest",
                 "location": "remote",
                 "page": str(page),
             }
-            html = self._get_page(_SEARCH_URL, params)
+            html = self._get_page(category_url, params)
             if html is None:
                 break
 

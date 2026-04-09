@@ -1,0 +1,20 @@
+[Unit]
+Description=Envoy Job Agent — Email Monitor (Gmail polling)
+Documentation=Polls Gmail inbox for employer responses, fires Discord notifications
+After=network.target envoy-dashboard.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/projects/job-agent
+ExecStart=%h/Documents/projects/job-agent/.venv/bin/python -m envoy.email.run
+
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=%h/.envoy/env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=envoy-email-monitor
+
+NoNewPrivileges=true
+PrivateTmp=true

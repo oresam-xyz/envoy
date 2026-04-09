@@ -22,6 +22,7 @@ from envoy.email.gmail_client import GmailClient, GmailClientError
 from envoy.email.notifier import DiscordNotifier
 
 if TYPE_CHECKING:
+    from envoy.config import AppConfig
     from envoy.credentials.store import CredentialsStore
     from envoy.database.tracker import DatabaseTracker
     from envoy.discovery.handler import DiscoveryHandler
@@ -118,6 +119,7 @@ class EmailMonitor:
         candidate_email: str,
         llm_client: "LLMClient | None" = None,
         discovery_handler: "DiscoveryHandler | None" = None,
+        config: "AppConfig | None" = None,
     ) -> None:
         if not _is_gmail_address(candidate_email):
             raise EmailMonitorError(
@@ -143,14 +145,30 @@ class EmailMonitor:
 
         self._db = db
         self._candidate_email = candidate_email
-        self._classifier = EmailClassifier(llm_client)
+
+        _threshold = config.email.classifier_confidence_threshold if config else 0.7
+        _llm_fallback = config.email.classifier_llm_fallback if config else True
+        self._classifier = EmailClassifier(
+            llm_client,
+            confidence_threshold=_threshold,
+            llm_fallback=_llm_fallback,
+        )
         self._notifier = DiscordNotifier(credentials_store.get("discord_webhook_url"))
         self._discovery_handler = discovery_handler
 
-        # Trigger @register_alert side-effects and load all registered adapters
+        # Trigger @register_alert side-effects and load registered adapters
         import envoy.email.adapters  # noqa: F401
         from envoy.email.adapters.base import get_alert_adapters
-        self._alert_adapters: list[BaseJobAlertAdapter] = get_alert_adapters()
+        _enabled_adapters: dict[str, bool] | None = None
+        if config is not None:
+            _enabled_adapters = {
+                "careerjunction_alert":    config.email.alert_adapters_careerjunction_alert,
+                "executiveplacements_alert": config.email.alert_adapters_executiveplacements_alert,
+                "fiverr_alert":            config.email.alert_adapters_fiverr_alert,
+            }
+        self._alert_adapters: list[BaseJobAlertAdapter] = get_alert_adapters(_enabled_adapters)
+        for _adapter in self._alert_adapters:
+            _adapter.set_llm_client(llm_client)
 
     # ------------------------------------------------------------------
     # Public API
@@ -290,8 +308,9 @@ class EmailMonitor:
         category, confidence = self._classifier.classify(parsed)
         self._db.update_email_log_category(message_id, category)
 
+        threshold = self._classifier._confidence_threshold
         if app_id is not None:
-            if confidence >= 0.7:
+            if confidence >= threshold:
                 self._db.update_application_email_status(
                     app_id=app_id,
                     gmail_thread_id=parsed["thread_id"] or None,
@@ -313,7 +332,7 @@ class EmailMonitor:
 
         # Notify regardless of linkage — fires for interview_invite, offer, etc.
         # Linked emails get job context; unlinked get empty strings.
-        if confidence >= 0.7:
+        if confidence >= threshold:
             title, company = (self._get_job_info(app_id) if app_id is not None else ("", ""))
             self._notifier.notify(category, parsed["subject"], title, company)
 

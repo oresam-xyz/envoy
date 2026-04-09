@@ -47,6 +47,10 @@ discovery:
     peopleperhour: false         # PPH freelance marketplace — Level 1 scraping, proposal generation
     freelancer: false            # Freelancer.com marketplace — Level 1 REST API, manual-approve only
     twine: false                 # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
+    truelancer: false            # Truelancer freelance marketplace — Level 1 public JSON API, manual-approve only
+    weworkremotely: true         # We Work Remotely RSS feed — Level 1, high-quality remote jobs
+    indeed: false                # Indeed ZA — Level 2 Playwright, manual-approve only
+    working_nomads: false        # Working Nomads remote job board — Level 1 public JSON API
   smartrecruiters:
     location: ""            # e.g. "South Africa" — passed as ?location= param
     results_wanted: 100     # per candidate role; max 100 per API page
@@ -88,6 +92,12 @@ discovery:
   twine:
     max_pages: 3            # pages per role slug (~20 listings/page = 60 max)
     max_jobs: 60            # cap per role slug
+  truelancer:
+    max_pages: 3            # pages per skill slug (~15 projects/page = 45 max)
+    max_jobs: 60            # cap per skill slug
+  indeed:
+    max_pages: 3            # pages per search term (~15 results/page = 45 max)
+    max_jobs: 60            # cap per search term
 enrichment:
   providers:
     web_search: true          # DuckDuckGo news + LLM signal extraction — Phase 2.2a.2

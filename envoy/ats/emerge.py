@@ -14,7 +14,7 @@ import json
 import logging
 from typing import Any
 
-from envoy.ats.base import ATSAdapter, ATSBlockedError
+from envoy.ats.base import ATSAdapter, ATSBlockedError, ATSSessionExpiredError
 from envoy.ats.schemas import FormSpec
 
 logger = logging.getLogger("envoy.ats.emerge")
@@ -87,8 +87,21 @@ class EmergeATSAdapter(ATSAdapter):
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 
+_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
+_LOGIN_TITLE_SIGNALS = ("log in", "sign in", "login")
+
+
 async def _assert_not_blocked(page: Any) -> None:
+    current = page.url.lower()
+    if any(s in current for s in _LOGIN_URL_SIGNALS):
+        raise ATSSessionExpiredError(
+            "emerge", f"e-Merge: redirected to login page — {page.url}"
+        )
     title = (await page.title()).lower()
+    if any(t in title for t in _LOGIN_TITLE_SIGNALS):
+        raise ATSSessionExpiredError(
+            "emerge", f"e-Merge: login page detected — title={title!r}"
+        )
     if any(t in title for t in ("404", "not found", "error", "blocked")):
         raise ATSBlockedError(f"e-Merge: unexpected page title '{title}' at {page.url}")
 

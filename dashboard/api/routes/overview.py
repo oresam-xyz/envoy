@@ -191,7 +191,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "SELECT COUNT(*) FROM applications WHERE state = 'rejected'"
     ).fetchone()[0]
     blocked_count = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE state = 'needs_input'"
+        "SELECT COUNT(*) FROM applications WHERE state IN ('needs_input', 'awaiting_approval')"
     ).fetchone()[0]
 
     # needs_attention: unactioned emails that require candidate review

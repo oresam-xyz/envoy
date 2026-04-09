@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from envoy.ats.base import ATSSessionExpiredError
 from envoy.ats.resolver import AnswerResolver
 from envoy.ats.schemas import FilledForm
 
@@ -37,6 +38,14 @@ if TYPE_CHECKING:
     from envoy.database.tracker import DatabaseTracker
 
 logger = logging.getLogger("envoy.application.runner")
+
+_BOARD_URLS: dict[str, str] = {
+    "careerjunction":  "https://www.careerjunction.co.za",
+    "emerge":          "https://e-merge.co.za",
+    "smartrecruiters": "https://jobs.smartrecruiters.com",
+    "pnet":            "https://www.pnet.co.za",
+    "wellfound":       "https://wellfound.com",
+}
 
 
 class ApplicationRunner:
@@ -63,6 +72,9 @@ class ApplicationRunner:
         """
         try:
             return self._run_inner(job_id)
+        except ATSSessionExpiredError as exc:
+            self._handle_session_expired(job_id, exc)
+            return "failed"
         except Exception:
             logger.exception("ApplicationRunner failed for job_id=%s", job_id)
             return "failed"
@@ -264,6 +276,36 @@ class ApplicationRunner:
         finally:
             if _temp_pdf_path is not None:
                 _temp_pdf_path.unlink(missing_ok=True)
+
+    def _handle_session_expired(self, job_id: int, exc: ATSSessionExpiredError) -> None:
+        """Create a deduped review queue item for a session-expiry event."""
+        existing = self._db.get_pending_review_items(type="session_expired")
+        for item in existing:
+            p = item["payload_original"]
+            payload = json.loads(p) if isinstance(p, str) else p
+            if payload.get("board") == exc.board:
+                logger.warning(
+                    "Session expired for board=%s (review item already pending)", exc.board
+                )
+                return
+
+        self._db.create_review_item(
+            type="session_expired",
+            payload_original={
+                "board":     exc.board,
+                "board_url": _BOARD_URLS.get(exc.board, ""),
+                "message":   str(exc),
+            },
+            reason=f"Chrome session expired — {exc.board}",
+        )
+        if self._notifier is not None:
+            self._notifier.notify("session_expired", str(exc), "", "")
+        logger.warning(
+            "Session expired for board=%s job_id=%s",
+            exc.board,
+            job_id,
+            extra={"phase": "runner", "job_id": job_id},
+        )
 
     def _find_adapter(self, apply_url: str) -> "ATSAdapter | None":
         return next((a for a in self._adapters if a.detect(apply_url)), None)

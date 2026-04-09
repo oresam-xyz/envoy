@@ -2,19 +2,19 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import Toast from '../components/Toast.vue'
 import { useToast } from '../composables/useToast'
-import type { Settings, DiscoverySources } from '../types'
+import type { Settings, DiscoverySources, EmailAlertAdapters } from '../types'
 
 const { show: showToast } = useToast()
 
 // ------------------------------------------------------------------
 // Tab navigation
 // ------------------------------------------------------------------
-type SettingsTab = 'scoring' | 'application' | 'discovery' | 'credentials' | 'data'
-const activeTab = ref<SettingsTab>('scoring')
+type SettingsTab = 'application' | 'discovery' | 'email' | 'credentials' | 'data'
+const activeTab = ref<SettingsTab>('application')
 const tabs: { id: SettingsTab; label: string }[] = [
-  { id: 'scoring',     label: 'Scoring' },
   { id: 'application', label: 'Application' },
   { id: 'discovery',   label: 'Discovery' },
+  { id: 'email',       label: 'Email' },
   { id: 'credentials', label: 'Credentials' },
   { id: 'data',        label: 'Data' },
 ]
@@ -26,27 +26,13 @@ const _defaultSources: DiscoverySources = {
   remotive: false, hn_who_is_hiring: false, greenhouse: false,
   lever: false, smartrecruiters: false,
   careerjunction: false, pnet: false, executive_placements: false,
-  emerge: false, hire_resolve: false, wellfound: false, peopleperhour: false, freelancer: false, twine: false,
+  emerge: false, hire_resolve: false, wellfound: false, peopleperhour: false, freelancer: false, twine: false, truelancer: false,
+  weworkremotely: false, jobicy: false, working_nomads: false,
+  arc_dev: false,
+  indeed: false,
 }
 
-const form = reactive<Settings>({
-  scoring: {
-    company_job_blend: 0.5,
-    weights: {
-      stability: 0.35,
-      culture: 0.35,
-      compensation: 0.20,
-      funding: 0.10,
-      salary: 0.40,
-      recency: 0.35,
-      remote: 0.25,
-      rate_vs_market: 0.40,
-      contract_length_score: 0.20,
-      extension_likelihood: 0.20,
-      ir35_penalty: 0.15,
-      client_type: 0.05,
-    },
-  },
+const form = reactive<Omit<Settings, 'scoring'>>({
   limits: {
     max_applications_per_day: 20,
     min_match_score: 0.6,
@@ -59,6 +45,17 @@ const form = reactive<Settings>({
   },
   discovery: {
     sources: { ..._defaultSources },
+  },
+  email: {
+    alert_adapters: {
+      careerjunction_alert: true,
+      executiveplacements_alert: true,
+      fiverr_alert: true,
+    } as EmailAlertAdapters,
+    classifier: {
+      confidence_threshold: 0.7,
+      llm_fallback: true,
+    },
   },
 })
 
@@ -200,11 +197,23 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'peopleperhour',       label: 'PeoplePerHour' },
   { key: 'freelancer',          label: 'Freelancer.com' },
   { key: 'twine',               label: 'Twine' },
+  { key: 'truelancer',          label: 'Truelancer' },
+  { key: 'jobicy',              label: 'Jobicy' },
+  { key: 'weworkremotely',      label: 'We Work Remotely' },
+  { key: 'working_nomads',      label: 'Working Nomads' },
+  { key: 'arc_dev',             label: 'Arc.dev' },
+  { key: 'indeed',              label: 'Indeed ZA' },
 ]
 
 const allSourcesEnabled = computed(() =>
   sourceList.every(({ key }) => form.discovery!.sources[key])
 )
+
+const emailAlertAdapterList: { key: keyof EmailAlertAdapters; label: string }[] = [
+  { key: 'careerjunction_alert',      label: 'Career Junction Alerts' },
+  { key: 'executiveplacements_alert', label: 'Executive Placements Alerts' },
+  { key: 'fiverr_alert',              label: 'Fiverr Inquiries' },
+]
 
 function toggleAllSources() {
   const enable = !allSourcesEnabled.value
@@ -214,67 +223,26 @@ function toggleAllSources() {
 }
 
 // ------------------------------------------------------------------
-// Weight key groups
-// ------------------------------------------------------------------
-const companyWeightKeys = ['stability', 'culture', 'compensation', 'funding'] as const
-const jobWeightKeys = ['salary', 'recency', 'remote'] as const
-const contractWeightKeys = ['rate_vs_market', 'contract_length_score', 'extension_likelihood', 'ir35_penalty', 'client_type'] as const
-
-const contractWeightLabels: Record<string, string> = {
-  rate_vs_market: 'Rate vs Market',
-  contract_length_score: 'Contract Length',
-  extension_likelihood: 'Extension Likelihood',
-  ir35_penalty: 'IR35 Penalty',
-  client_type: 'Client Type',
-}
-
-// Three-tier labels: [low, mid, high] per signal
-const _weightScale: Record<string, [string, string, string]> = {
-  stability:             ['Startup OK',      'Balanced',       'Job security'],
-  culture:               ['Culture flex',    'Some fit',       'Strong culture'],
-  compensation:          ['Pay flexible',    'Fair pay',       'Top pay'],
-  funding:               ['Bootstrap OK',    'Some funding',   'Well funded'],
-  salary:                ['Floor flexible',  'Near floor',     'Must meet floor'],
-  recency:               ['Old posts OK',    'Somewhat fresh', 'Fresh only'],
-  remote:                ['Office OK',       'Flexible',       'Remote first'],
-  rate_vs_market:        ['Below mkt OK',   'Market rate',    'Above market'],
-  contract_length_score: ['Short term OK',   'Medium term',    'Longer term'],
-  extension_likelihood:  ['Fixed term OK',   'Prefer extend',  'Must extend'],
-  ir35_penalty:          ['IR35 OK',         'Prefer outside', 'Outside IR35'],
-  client_type:           ['Agency OK',       'No preference',  'Direct client'],
-}
-
-function weightHint(key: string, value: number): string {
-  const scale = _weightScale[key]
-  if (!scale) return ''
-  if (value < 0.33) return scale[0]
-  if (value > 0.66) return scale[2]
-  return scale[1]
-}
-
-function setWeight(key: string, value: number) {
-  ;(form.scoring.weights as Record<string, number>)[key] = value
-}
-
-// ------------------------------------------------------------------
 // Load / Save
 // ------------------------------------------------------------------
 async function loadSettings() {
   const res = await fetch('/api/settings')
   if (!res.ok) return
   const data: Settings = await res.json()
-  // Patch individual fields — never replace form.scoring.weights wholesale
-  // so keys absent from the API response keep their initialized defaults.
-  if (data.scoring.company_job_blend !== undefined)
-    form.scoring.company_job_blend = data.scoring.company_job_blend
-  if (data.scoring.weights)
-    Object.assign(form.scoring.weights, data.scoring.weights)
   Object.assign(form.limits, data.limits)
   Object.assign(form.application, {
     referral_source: data.application?.referral_source ?? '',
   })
   if (data.discovery?.sources) {
     Object.assign(form.discovery!.sources, data.discovery.sources)
+  }
+  if (data.email) {
+    if (data.email.alert_adapters) {
+      Object.assign(form.email!.alert_adapters, data.email.alert_adapters)
+    }
+    if (data.email.classifier) {
+      Object.assign(form.email!.classifier, data.email.classifier)
+    }
   }
 }
 
@@ -328,80 +296,9 @@ onMounted(() => { loadSettings(); loadCredentials() })
       </div>
 
       <!-- ============================================================ -->
-      <!-- Tab: Scoring -->
-      <!-- ============================================================ -->
-      <div v-if="activeTab === 'scoring'" class="space-y-8">
-        <p class="text-xs text-gray-500">
-          Slide each dial to express how much it matters. The LLM uses these preferences to rank jobs.
-        </p>
-
-        <!-- Company signals -->
-        <div>
-          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Company Signals</h3>
-          <div v-for="key in companyWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
-            <label class="w-28 text-sm text-gray-300 capitalize font-cyber tracking-wide">{{ key }}</label>
-            <input
-              type="range" min="0" max="1" step="0.05"
-              :value="form.scoring.weights[key]"
-              @input="setWeight(key, parseFloat(($event.target as HTMLInputElement).value))"
-              class="flex-1 accent-cyber-cyan"
-            />
-            <span class="w-28 text-xs text-cyber-cyan font-mono text-right">{{ weightHint(key, form.scoring.weights[key] ?? 0) }}</span>
-          </div>
-        </div>
-
-        <!-- Job signals -->
-        <div>
-          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Job Signals</h3>
-          <div v-for="key in jobWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
-            <label class="w-28 text-sm text-gray-300 capitalize font-cyber tracking-wide">{{ key }}</label>
-            <input
-              type="range" min="0" max="1" step="0.05"
-              :value="form.scoring.weights[key]"
-              @input="setWeight(key, parseFloat(($event.target as HTMLInputElement).value))"
-              class="flex-1 accent-cyber-cyan"
-            />
-            <span class="w-28 text-xs text-cyber-cyan font-mono text-right">{{ weightHint(key, form.scoring.weights[key] ?? 0) }}</span>
-          </div>
-        </div>
-
-        <!-- Contract signals -->
-        <div>
-          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Contract Signals</h3>
-          <div v-for="key in contractWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
-            <label class="w-28 text-sm text-gray-300 font-cyber tracking-wide">{{ contractWeightLabels[key] }}</label>
-            <input
-              type="range" min="0" max="1" step="0.05"
-              :value="form.scoring.weights[key]"
-              @input="setWeight(key, parseFloat(($event.target as HTMLInputElement).value))"
-              class="flex-1 accent-cyber-cyan"
-            />
-            <span class="w-28 text-xs text-cyber-cyan font-mono text-right">{{ weightHint(key, form.scoring.weights[key] ?? 0) }}</span>
-          </div>
-        </div>
-
-        <!-- Blend -->
-        <div>
-          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Company quality vs Role fit</h3>
-          <div class="flex items-center gap-4">
-            <span class="text-xs text-gray-500 w-28 font-cyber tracking-wide">Role fit first</span>
-            <input
-              type="range" min="0" max="1" step="0.05"
-              :value="form.scoring.company_job_blend"
-              @input="form.scoring.company_job_blend = parseFloat(($event.target as HTMLInputElement).value)"
-              class="flex-1 accent-cyber-cyan"
-            />
-            <span class="text-xs text-gray-500 w-28 text-right font-cyber tracking-wide">Company first</span>
-          </div>
-        </div>
-
-        <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
-      </div>
-
-      <!-- ============================================================ -->
       <!-- Tab: Application -->
       <!-- ============================================================ -->
-      <div v-else-if="activeTab === 'application'" class="space-y-8">
+      <div v-if="activeTab === 'application'" class="space-y-8">
 
         <!-- Limits -->
         <div>
@@ -500,6 +397,79 @@ onMounted(() => { loadSettings(); loadCredentials() })
             </button>
           </div>
         </div>
+        <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- Tab: Email -->
+      <!-- ============================================================ -->
+      <div v-else-if="activeTab === 'email'" class="space-y-8">
+        <p class="text-xs text-gray-500">
+          Control which job-alert email adapters are active and tune the classification engine.
+        </p>
+
+        <!-- Alert Adapters -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Alert Adapters</h3>
+          <p class="text-xs text-gray-600 mb-4">Disable an adapter to stop parsing that source's automated emails as job alerts (they'll fall through to normal classification instead).</p>
+          <div class="space-y-3">
+            <div v-for="{ key, label } in emailAlertAdapterList" :key="key" class="flex items-center justify-between">
+              <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
+              <button
+                type="button"
+                class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
+                :class="form.email!.alert_adapters[key] ? 'bg-cyber-cyan' : 'bg-gray-700'"
+                @click="form.email!.alert_adapters[key] = !form.email!.alert_adapters[key]"
+              >
+                <span
+                  class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                  :class="form.email!.alert_adapters[key] ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Classifier -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Classifier</h3>
+          <div class="space-y-5">
+            <!-- Confidence threshold slider -->
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="text-sm text-gray-300 font-cyber tracking-wide">Confidence Threshold</label>
+                <span class="text-cyber-cyan font-mono text-sm">{{ form.email!.classifier.confidence_threshold.toFixed(2) }}</span>
+              </div>
+              <input
+                type="range" min="0.5" max="0.9" step="0.05"
+                :value="form.email!.classifier.confidence_threshold"
+                @input="form.email!.classifier.confidence_threshold = parseFloat(($event.target as HTMLInputElement).value)"
+                class="w-full accent-cyber-cyan"
+              />
+              <p class="text-xs text-gray-600 mt-1">Minimum confidence for a classification to update application state and trigger notifications. Below this, the result is logged but no state change occurs.</p>
+            </div>
+
+            <!-- LLM fallback toggle -->
+            <div class="flex items-center justify-between">
+              <div>
+                <span class="text-sm text-gray-300 font-cyber tracking-wide">LLM Fallback</span>
+                <p class="text-xs text-gray-600 mt-0.5">When disabled, only keyword heuristics are used — faster but less accurate on ambiguous emails.</p>
+              </div>
+              <button
+                type="button"
+                class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none ml-4"
+                :class="form.email!.classifier.llm_fallback ? 'bg-cyber-cyan' : 'bg-gray-700'"
+                @click="form.email!.classifier.llm_fallback = !form.email!.classifier.llm_fallback"
+              >
+                <span
+                  class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                  :class="form.email!.classifier.llm_fallback ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+
         <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
       </div>
 

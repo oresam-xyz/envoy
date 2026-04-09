@@ -15,7 +15,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING
 
-from envoy.ats.base import ATSAdapter, ATSBlockedError
+from envoy.ats.base import ATSAdapter, ATSBlockedError, ATSSessionExpiredError
 from envoy.ats.schemas import FormSpec
 
 if TYPE_CHECKING:
@@ -91,14 +91,26 @@ def _extract_job_id(apply_url: str) -> str:
     return m.group(1) if m else "unknown"
 
 
+_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
+_LOGIN_TITLE_SIGNALS = ("log in", "sign in", "login")
+
+
 async def _check_page_ok(page, apply_url: str) -> None:
-    """Raise ATSBlockedError if the page landed on an error or block page."""
+    """Raise ATSSessionExpiredError or ATSBlockedError on unexpected pages."""
     current = page.url.lower()
+    if any(s in current for s in _LOGIN_URL_SIGNALS):
+        raise ATSSessionExpiredError(
+            "careerjunction", f"CareerJunction: redirected to login page — {page.url}"
+        )
+    title = (await page.title()).lower()
+    if any(t in title for t in _LOGIN_TITLE_SIGNALS):
+        raise ATSSessionExpiredError(
+            "careerjunction", f"CareerJunction: login page detected — title={title!r}"
+        )
     if _ERROR_URL_FRAGMENT in current:
         raise ATSBlockedError(
             f"CareerJunction: listing unavailable or expired — {apply_url}"
         )
-    title = (await page.title()).lower()
     if "blocked" in title or "access denied" in title or "something went wrong" in title:
         raise ATSBlockedError(
             f"CareerJunction: page blocked — title={title!r} url={page.url}"

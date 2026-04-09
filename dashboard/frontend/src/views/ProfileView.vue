@@ -9,7 +9,7 @@ const API = ''
 // ------------------------------------------------------------------
 // Tab state
 // ------------------------------------------------------------------
-const activeTab = ref<'about' | 'portfolio' | 'resume'>('about')
+const activeTab = ref<'about' | 'portfolio' | 'resume' | 'scoring'>('about')
 
 // ------------------------------------------------------------------
 // Toast
@@ -585,12 +585,92 @@ function formatDateRange(item: PortfolioItem): string {
 }
 
 // ------------------------------------------------------------------
+// Scoring weights (stored in /api/settings, logically a candidate preference)
+// ------------------------------------------------------------------
+const scoringForm = reactive({
+  company_job_blend: 0.5,
+  weights: {
+    stability: 0.35,
+    culture: 0.35,
+    compensation: 0.20,
+    funding: 0.10,
+    salary: 0.40,
+    recency: 0.35,
+    remote: 0.25,
+    rate_vs_market: 0.40,
+    contract_length_score: 0.20,
+    extension_likelihood: 0.20,
+    ir35_penalty: 0.15,
+    client_type: 0.05,
+  } as Record<string, number>,
+})
+
+const companyWeightKeys = ['stability', 'culture', 'compensation', 'funding'] as const
+const jobWeightKeys = ['salary', 'recency', 'remote'] as const
+const contractWeightKeys = ['rate_vs_market', 'contract_length_score', 'extension_likelihood', 'ir35_penalty', 'client_type'] as const
+
+const contractWeightLabels: Record<string, string> = {
+  rate_vs_market: 'Rate vs Market',
+  contract_length_score: 'Contract Length',
+  extension_likelihood: 'Extension Likelihood',
+  ir35_penalty: 'IR35 Penalty',
+  client_type: 'Client Type',
+}
+
+const _weightScale: Record<string, [string, string, string]> = {
+  stability:             ['Startup OK',      'Balanced',       'Job security'],
+  culture:               ['Culture flex',    'Some fit',       'Strong culture'],
+  compensation:          ['Pay flexible',    'Fair pay',       'Top pay'],
+  funding:               ['Bootstrap OK',    'Some funding',   'Well funded'],
+  salary:                ['Floor flexible',  'Near floor',     'Must meet floor'],
+  recency:               ['Old posts OK',    'Somewhat fresh', 'Fresh only'],
+  remote:                ['Office OK',       'Flexible',       'Remote first'],
+  rate_vs_market:        ['Below mkt OK',    'Market rate',    'Above market'],
+  contract_length_score: ['Short term OK',   'Medium term',    'Longer term'],
+  extension_likelihood:  ['Fixed term OK',   'Prefer extend',  'Must extend'],
+  ir35_penalty:          ['IR35 OK',         'Prefer outside', 'Outside IR35'],
+  client_type:           ['Agency OK',       'No preference',  'Direct client'],
+}
+
+function weightHint(key: string, value: number): string {
+  const scale = _weightScale[key]
+  if (!scale) return ''
+  if (value < 0.33) return scale[0]
+  if (value > 0.66) return scale[2]
+  return scale[1]
+}
+
+async function loadScoringSettings() {
+  const res = await fetch(`${API}/api/settings`)
+  if (!res.ok) return
+  const data = await res.json()
+  if (data.scoring?.company_job_blend !== undefined)
+    scoringForm.company_job_blend = data.scoring.company_job_blend
+  if (data.scoring?.weights)
+    Object.assign(scoringForm.weights, data.scoring.weights)
+}
+
+async function saveScoringSettings() {
+  const res = await fetch(`${API}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scoring: scoringForm }),
+  })
+  if (res.ok) {
+    showToast('Scoring preferences saved', 'success')
+  } else {
+    showToast('Failed to save scoring preferences', 'error')
+  }
+}
+
+// ------------------------------------------------------------------
 // Init
 // ------------------------------------------------------------------
 onMounted(async () => {
   await loadProfile()
   await loadPortfolio()
   await loadResumeStructure()
+  await loadScoringSettings()
 })
 </script>
 
@@ -599,23 +679,19 @@ onMounted(async () => {
   <div class="flex flex-col h-full overflow-y-auto bg-gray-950 text-gray-100">
     <Toast />
 
-    <div class="max-w-3xl w-full mx-auto px-6 py-8">
+    <div class="max-w-2xl w-full mx-auto px-6 py-8">
       <!-- Page header -->
       <h1 class="text-2xl font-cyber font-bold text-cyber-cyan text-glow-cyan tracking-widest uppercase mb-6">Profile</h1>
 
       <!-- Tabs -->
-      <div class="flex gap-1 mb-8 border-b border-cyan-900/40">
+      <div class="tab-bar">
         <button
-          v-for="tab in [{ id: 'about', label: 'About' }, { id: 'portfolio', label: 'Portfolio' }, { id: 'resume', label: 'Resume' }]"
+          v-for="tab in [{ id: 'about', label: 'About' }, { id: 'portfolio', label: 'Portfolio' }, { id: 'resume', label: 'Resume' }, { id: 'scoring', label: 'Scoring' }]"
           :key="tab.id"
-          @click="activeTab = tab.id as 'about' | 'portfolio' | 'resume'"
-          class="px-4 py-2 text-sm font-cyber font-medium tracking-wide transition-colors border-b-2 -mb-px"
-          :class="activeTab === tab.id
-            ? 'border-cyber-cyan text-cyber-cyan'
-            : 'border-transparent text-gray-400 hover:text-gray-200'"
-        >
-          {{ tab.label }}
-        </button>
+          @click="activeTab = tab.id as 'about' | 'portfolio' | 'resume' | 'scoring'"
+          class="tab-btn"
+          :class="activeTab === tab.id ? 'tab-btn--active' : ''"
+        >{{ tab.label }}</button>
       </div>
 
       <!-- ============================================================ -->
@@ -1130,6 +1206,77 @@ onMounted(async () => {
         </template>
       </div><!-- end resume tab -->
 
+      <!-- ============================================================ -->
+      <!-- SCORING TAB -->
+      <!-- ============================================================ -->
+      <div v-if="activeTab === 'scoring'" class="space-y-8">
+        <p class="text-xs text-gray-500">
+          Adjust how much each signal matters when ranking jobs. These express your priorities — what you care about in a role and a company.
+        </p>
+
+        <!-- Company signals -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Company Signals</h3>
+          <div v-for="key in companyWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
+            <label class="w-28 text-sm text-gray-300 capitalize font-cyber tracking-wide">{{ key }}</label>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="scoringForm.weights[key]"
+              @input="scoringForm.weights[key] = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="w-28 text-xs text-cyber-cyan font-mono text-right">{{ weightHint(key, scoringForm.weights[key] ?? 0) }}</span>
+          </div>
+        </div>
+
+        <!-- Job signals -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Job Signals</h3>
+          <div v-for="key in jobWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
+            <label class="w-28 text-sm text-gray-300 capitalize font-cyber tracking-wide">{{ key }}</label>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="scoringForm.weights[key]"
+              @input="scoringForm.weights[key] = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="w-28 text-xs text-cyber-cyan font-mono text-right">{{ weightHint(key, scoringForm.weights[key] ?? 0) }}</span>
+          </div>
+        </div>
+
+        <!-- Contract signals -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Contract Signals</h3>
+          <div v-for="key in contractWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
+            <label class="w-28 text-sm text-gray-300 font-cyber tracking-wide">{{ contractWeightLabels[key] }}</label>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="scoringForm.weights[key]"
+              @input="scoringForm.weights[key] = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="w-28 text-xs text-cyber-cyan font-mono text-right">{{ weightHint(key, scoringForm.weights[key] ?? 0) }}</span>
+          </div>
+        </div>
+
+        <!-- Blend -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Company quality vs Role fit</h3>
+          <div class="flex items-center gap-4">
+            <span class="text-xs text-gray-500 w-28 font-cyber tracking-wide">Role fit first</span>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="scoringForm.company_job_blend"
+              @input="scoringForm.company_job_blend = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="text-xs text-gray-500 w-28 text-right font-cyber tracking-wide">Company first</span>
+          </div>
+        </div>
+
+        <button @click="saveScoringSettings" class="btn-primary w-full">Save Scoring Preferences</button>
+      </div><!-- end scoring tab -->
+
     </div><!-- end max-w-3xl -->
   </div><!-- end root -->
 
@@ -1210,6 +1357,36 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* ------------------------------------------------------------------ */
+/* Tab bar                                                             */
+/* ------------------------------------------------------------------ */
+.tab-bar {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.15);
+  margin-bottom: 2rem;
+}
+.tab-btn {
+  padding: 0.5rem 1.25rem;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #6b7280;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+  margin-bottom: -1px;
+}
+.tab-btn:hover { color: #9ca3af; }
+.tab-btn--active {
+  color: #00e5ff;
+  border-bottom-color: #00e5ff;
+}
+
 .input {
   background-color: #07070f;
   border: 1px solid rgba(8, 145, 178, 0.4);
@@ -1226,7 +1403,7 @@ onMounted(async () => {
   box-shadow: 0 0 0 1px #00e5ff;
 }
 .btn-primary {
-  padding: 0.375rem 1rem;
+  padding: 0.5rem 1rem;
   background-color: rgba(22, 78, 99, 0.3);
   border: 1px solid rgba(0, 229, 255, 0.6);
   color: #00e5ff;

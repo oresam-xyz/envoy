@@ -30,8 +30,12 @@ _CONTRACT_WEIGHT_KEYS = ("rate_vs_market", "contract_length_score", "extension_l
 _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
-    "wellfound", "peopleperhour", "freelancer", "twine",
+    "wellfound", "peopleperhour", "freelancer", "twine", "truelancer",
+    "weworkremotely", "jobicy", "working_nomads",
+    "arc_dev",
+    "indeed",
 )  # mock_board excluded — dev-only
+_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert")
 
 
 def _read_settings(db: DatabaseTracker) -> dict:
@@ -71,6 +75,13 @@ def _read_settings(db: DatabaseTracker) -> dict:
         },
         "discovery": {
             "sources": {k: get(f"discovery.sources.{k}", False) for k in _SOURCE_KEYS},
+        },
+        "email": {
+            "alert_adapters": {k: get(f"email.alert_adapters.{k}", True) for k in _ALERT_ADAPTER_KEYS},
+            "classifier": {
+                "confidence_threshold": get("email.classifier.confidence_threshold", 0.7),
+                "llm_fallback":         get("email.classifier.llm_fallback", True),
+            },
         },
     }
 
@@ -118,6 +129,20 @@ def _validate_settings(body: dict) -> list[str]:
     for key in _SOURCE_KEYS:
         if key in sources and not isinstance(sources[key], bool):
             errors.append(f"discovery.sources.{key} must be a boolean")
+
+    email = body.get("email", {})
+    alert_adapters = email.get("alert_adapters", {})
+    for key in _ALERT_ADAPTER_KEYS:
+        if key in alert_adapters and not isinstance(alert_adapters[key], bool):
+            errors.append(f"email.alert_adapters.{key} must be a boolean")
+    if "classifier" in email:
+        threshold = email["classifier"].get("confidence_threshold")
+        if threshold is not None:
+            if not isinstance(threshold, (int, float)) or not (0.0 <= threshold <= 1.0):
+                errors.append("email.classifier.confidence_threshold must be between 0.0 and 1.0")
+        llm_fallback = email["classifier"].get("llm_fallback")
+        if llm_fallback is not None and not isinstance(llm_fallback, bool):
+            errors.append("email.classifier.llm_fallback must be a boolean")
 
     return errors
 
@@ -195,6 +220,17 @@ async def put_settings(
     for key in _SOURCE_KEYS:
         if key in sources:
             db.set_setting(f"discovery.sources.{key}", bool(sources[key]))
+
+    email = body.get("email", {})
+    alert_adapters = email.get("alert_adapters", {})
+    for key in _ALERT_ADAPTER_KEYS:
+        if key in alert_adapters:
+            db.set_setting(f"email.alert_adapters.{key}", bool(alert_adapters[key]))
+    classifier = email.get("classifier", {})
+    if "confidence_threshold" in classifier:
+        db.set_setting("email.classifier.confidence_threshold", float(classifier["confidence_threshold"]))
+    if "llm_fallback" in classifier:
+        db.set_setting("email.classifier.llm_fallback", bool(classifier["llm_fallback"]))
 
     # Keep app-level config in sync so future in-process scoring uses new weights
     request.app.state.config = load_config_from_db(db)

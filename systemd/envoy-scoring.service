@@ -1,0 +1,20 @@
+[Unit]
+Description=Envoy Job Agent — Scoring stage
+Documentation=Rescores stale or hash-mismatched jobs via LLM. Runs as a oneshot timer.
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Documents/projects/job-agent
+ExecStart=%h/Documents/projects/job-agent/.venv/bin/python -m envoy.orchestrator --steps scoring
+
+Environment=HOME=%h
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HSA_OVERRIDE_GFX_VERSION=10.3.0
+EnvironmentFile=%h/.envoy/env
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=envoy-scoring
+
+NoNewPrivileges=true

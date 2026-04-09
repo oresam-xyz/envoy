@@ -191,6 +191,7 @@ async function openByJobId(jobId: number) {
   selectedApp.value = null
   detailTab.value = 'details'
   emailCount.value = 0
+  deleteConfirming.value = false
   try {
     const jobRes = await fetch(`/api/jobs/${jobId}`)
     selectedJob.value = await jobRes.json()
@@ -208,6 +209,25 @@ function closePanel() {
   panelOpen.value = false
   detailTab.value = 'details'
   emailCount.value = 0
+  deleteConfirming.value = false
+}
+
+const deleteConfirming = ref(false)
+
+async function deleteJob(jobId: number) {
+  if (!deleteConfirming.value) {
+    deleteConfirming.value = true
+    return
+  }
+  const res = await fetch(`/api/jobs/${jobId}`, { method: 'DELETE' })
+  if (!res.ok) {
+    deleteConfirming.value = false
+    return
+  }
+  closePanel()
+  jobs.value = jobs.value.filter(j => j.id !== jobId)
+  total.value = Math.max(0, total.value - 1)
+  store.fetch()
 }
 
 async function approveApp(id: number) {
@@ -253,7 +273,10 @@ onMounted(async () => {
   try {
     const res = await fetch('/api/settings')
     const s = await res.json()
-    if (s.limits?.min_match_score != null) qualifyingThreshold.value = s.limits.min_match_score
+    if (s.limits?.min_match_score != null) {
+      qualifyingThreshold.value = s.limits.min_match_score
+      minScore.value = s.limits.min_match_score
+    }
     if (s.discovery?.sources) {
       const entries: { value: string; label: string }[] = []
       for (const key of Object.keys(s.discovery.sources).sort()) {
@@ -511,7 +534,17 @@ onMounted(async () => {
       <div v-else-if="selectedJob" class="space-y-5 text-sm">
         <!-- Header -->
         <div>
-          <h3 class="text-lg font-cyber font-semibold text-gray-100 tracking-wide">{{ selectedJob.title }}</h3>
+          <div class="flex items-start justify-between gap-2">
+            <h3 class="text-lg font-cyber font-semibold text-gray-100 tracking-wide">{{ selectedJob.title }}</h3>
+            <button
+              class="shrink-0 px-2 py-1 text-xs rounded border font-cyber tracking-wide transition-colors"
+              :class="deleteConfirming
+                ? 'bg-cyber-magenta/20 border-cyber-magenta/60 text-cyber-magenta hover:bg-cyber-magenta/30'
+                : 'bg-transparent border-gray-700 text-gray-600 hover:border-cyber-magenta/50 hover:text-cyber-magenta'"
+              :title="deleteConfirming ? 'Click again to confirm deletion' : 'Delete this listing'"
+              @click="deleteJob(selectedJob!.id)"
+            >{{ deleteConfirming ? 'Confirm?' : '🗑' }}</button>
+          </div>
           <div class="text-gray-400 mt-1 font-cyber tracking-wide">
             {{ selectedJob.company_name }}
             <span v-if="selectedJob.location" class="mx-1 text-gray-700">·</span>

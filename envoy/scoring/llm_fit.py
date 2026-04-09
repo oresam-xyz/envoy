@@ -194,6 +194,42 @@ def _apply_hard_score_caps(score: float, job, candidate) -> float:
                 )
                 return discounted
 
+    # Truelancer: deterministic competition discount from proposal count.
+    if getattr(job, "source", None) == "truelancer":
+        raw = getattr(job, "raw", None) or {}
+        n = raw.get("bid_count", 0) or 0
+        age_h = raw.get("project_age_hours", 0) or 0
+
+        # Dead project (≥20 proposals AND ≥7 days old): hard cap at 0.20
+        if n >= 20 and age_h >= 168:
+            capped = round(max(0.10, min(score, 0.20)), 2)
+            if capped < score:
+                logger.debug(
+                    "Truelancer dead project (%d proposals, %.0fh): capping at %.2f",
+                    n, age_h, capped,
+                )
+                return capped
+
+        # Saturated (≥20 proposals): deduct 0.15
+        if n >= 20:
+            discounted = round(max(0.10, score - 0.15), 2)
+            if discounted < score:
+                logger.debug(
+                    "Truelancer saturation discount (%d proposals): %.2f → %.2f",
+                    n, score, discounted,
+                )
+                return discounted
+
+        # Competitive (10–19 proposals): deduct 0.10
+        if n >= 10:
+            discounted = round(max(0.10, score - 0.10), 2)
+            if discounted < score:
+                logger.debug(
+                    "Truelancer competition discount (%d proposals): %.2f → %.2f",
+                    n, score, discounted,
+                )
+                return discounted
+
     return score
 
 # Skip LLM if the description is shorter than this — nothing useful to read
@@ -272,6 +308,19 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
 
     Never raises. Returns safe defaults on any failure.
     """
+    # Fiverr inquiries that passed the spam filter always score 1.0 —
+    # any real client message is worth attending to immediately.
+    if getattr(job, "source", None) == "fiverr_alert":
+        return {
+            "role_type": "contract",
+            "day_rate": None,
+            "contract_length": None,
+            "inside_ir35": None,
+            "score": 1.0,
+            "reasoning": "fiverr_alert: pre-scored 1.0 (verified client inquiry)",
+            "skills": [],
+        }
+
     _FALLBACK = {
         "role_type": "unknown",
         "day_rate": None,
@@ -370,6 +419,25 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
                 + "\n".join(f"  - {p}" for p in twine_parts)
             )
 
+    # Truelancer competition signals (proposal count + project age, stored in job.raw)
+    truelancer_competition_block = ""
+    if getattr(job, "source", None) == "truelancer":
+        raw = getattr(job, "raw", None) or {}
+        tl_parts: list[str] = []
+        bid_count = raw.get("bid_count")
+        age_h = raw.get("project_age_hours")
+        if bid_count is not None:
+            label = "saturated" if bid_count >= 20 else ("competitive" if bid_count >= 10 else "low competition")
+            tl_parts.append(f"Total proposals: {bid_count} ({label})")
+        if age_h is not None:
+            age_label = f"{age_h:.0f}h" if age_h < 72 else f"{age_h / 24:.1f} days"
+            tl_parts.append(f"Project age: {age_label}")
+        if tl_parts:
+            truelancer_competition_block = (
+                "\nTRUELANCER COMPETITION DATA:\n"
+                + "\n".join(f"  - {p}" for p in tl_parts)
+            )
+
     salary_str = "not specified"
     if job.salary_min is not None or job.salary_max is not None:
         lo = job.salary_min or job.salary_max
@@ -397,7 +465,8 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         f"{location_line}\n"
         f"{company_lines}"
         f"{freelancer_competition_block}"
-        f"{twine_competition_block}\n\n"
+        f"{twine_competition_block}"
+        f"{truelancer_competition_block}\n\n"
         f"JOB: {job.title} at {job.company_name}\n"
         f"Location: {job.location or 'unspecified'} | Remote: {job.remote}\n"
         f"Salary: {salary_str}\n\n"
@@ -464,7 +533,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         # the LLM classify them as permanent because the description doesn't say "contract"
         inferred_role_type = (
             "contract"
-            if getattr(job, "source", None) in ("freelancer", "twine")
+            if getattr(job, "source", None) in ("freelancer", "twine", "truelancer")
             else result.get("role_type", "unknown")
         )
         return {
