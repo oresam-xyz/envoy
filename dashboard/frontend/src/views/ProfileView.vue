@@ -322,10 +322,21 @@ function browseResume() {
   const input = document.getElementById('resume-file-input') as HTMLInputElement
   input?.click()
 }
-function onResumeSelected(event: Event) {
+async function onResumeSelected(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
-  profileForm.resume_path = (file as any).path ?? file.name
+  // In a browser (non-Electron) file.path is undefined — upload to server to get absolute path
+  const formData = new FormData()
+  formData.append('file', file)
+  const res = await fetch(`${API}/api/profile/resume/upload`, { method: 'POST', body: formData })
+  if (res.ok) {
+    const data = await res.json()
+    profileForm.resume_path = data.path
+  } else {
+    let err: any = {}
+    try { err = await res.json() } catch { /* ignore */ }
+    showToast(`Failed to upload resume: ${err.detail ?? `HTTP ${res.status}`}`, 'error', 6000)
+  }
 }
 function browsePhoto() {
   const input = document.getElementById('photo-file-input') as HTMLInputElement
@@ -341,6 +352,24 @@ const extracting = ref(false)
 async function extractResume() {
   extracting.value = true
   try {
+    // Save the current resume_path to DB before extracting — extract reads from DB.
+    // Use the same null-coercion as saveProfile so required fields don't break.
+    const body: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(profileForm)) {
+      body[k] = (v === '' || v === undefined) ? null : v
+    }
+    for (const req of ['first_name', 'last_name', 'email']) {
+      if (!body[req]) body[req] = ''
+    }
+    const saveRes = await fetch(`${API}/api/profile`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!saveRes.ok) {
+      showToast('Could not save resume path before extraction', 'error', 6000)
+      return
+    }
     const res = await fetch(`${API}/api/profile/resume/extract`, { method: 'POST' })
     if (res.ok) {
       const data = await res.json()

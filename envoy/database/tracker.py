@@ -198,7 +198,7 @@ class DatabaseTracker:
                 salary_currency = excluded.salary_currency,
                 description     = excluded.description,
                 raw_json        = excluded.raw_json,
-                score           = excluded.score,
+                score           = COALESCE(excluded.score, jobs.score),
                 posted_at       = excluded.posted_at,
                 role_type       = excluded.role_type,
                 day_rate        = excluded.day_rate,

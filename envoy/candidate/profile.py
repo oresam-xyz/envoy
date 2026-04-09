@@ -175,7 +175,7 @@ def extract_resume_text(resume_path: str | None) -> str | None:
         with pdfplumber.open(resolved) as pdf:
             return "\n".join(_extract_page_text(page) for page in pdf.pages).strip() or None
     except Exception:
-        logger.debug("Failed to extract resume text from %s", resolved, exc_info=True)
+        logger.warning("Failed to extract resume text from %s", resolved, exc_info=True)
         return None
 
 

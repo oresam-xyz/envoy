@@ -210,11 +210,11 @@ class Orchestrator:
             LeverATSAdapter(),
             SmartRecruitersATSAdapter(self._browser),
             CareerJunctionATSAdapter(self._browser),
-            ExecutivePlacementsATSAdapter(self._browser, self._credentials_store),
-            PNetATSAdapter(self._browser),
+            ExecutivePlacementsATSAdapter(),
+            PNetATSAdapter(),
             EmergeATSAdapter(self._browser),
             HireResolveATSAdapter(),
-            EmailATSAdapter(_gmail),
+            EmailATSAdapter(),
         ]
 
         # Discord notifier — optional; skipped if webhook not configured

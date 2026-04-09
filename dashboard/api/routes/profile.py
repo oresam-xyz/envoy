@@ -20,7 +20,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile
 from pydantic import ValidationError
 
 from envoy.candidate.profile import (
@@ -310,6 +310,31 @@ async def get_resume_structure(db: DatabaseTracker = Depends(get_db)):
     if data is None:
         raise HTTPException(status_code=404, detail="No structured resume found. Run extraction first.")
     return data
+
+
+# ------------------------------------------------------------------
+# POST /api/profile/resume/upload
+# ------------------------------------------------------------------
+
+@router.post("/resume/upload")
+async def upload_resume(file: UploadFile):
+    """Save an uploaded PDF to ~/.envoy/resumes/ and return the absolute path.
+
+    Returns: {"path": "/absolute/path/to/file.pdf"}
+    """
+    import shutil
+
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=422, detail="Only PDF files are accepted")
+
+    dest_dir = Path.home() / ".envoy" / "resumes"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / file.filename
+
+    with dest.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    return {"path": str(dest.resolve())}
 
 
 # ------------------------------------------------------------------
