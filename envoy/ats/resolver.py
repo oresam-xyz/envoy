@@ -270,8 +270,12 @@ class AnswerResolver:
     def _level1_profile(self, question: FormQuestion, job: dict) -> Resolution | None:
         label_lower = question.label.lower()
 
-        # Special case: PPH bid amount — pre-fill from posted job budget
+        # Special case: PPH bid amount — pre-fill from posted job budget.
+        # Hourly listings store the hourly rate in salary_min/max which would
+        # produce an absurdly low bid (e.g. £15). Skip pre-fill for those.
         if "bid amount" in label_lower:
+            if job.get("salary_period") == "hourly":
+                return None  # don't use hourly rate as a project bid
             budget = job.get("salary_max") or job.get("salary_min")
             if budget:
                 return Resolution(answer=str(int(budget)), confidence=0.8, source="profile")

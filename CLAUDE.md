@@ -2,10 +2,12 @@
 
 ## Project Overview
 
-Autonomous job application agent. Discovers listings, enriches company data,
-scores opportunities, applies, monitors a dedicated inbox, and notifies the
-candidate of emails needing a response. Framework-agnostic — no Claude/MCP
-dependency in core infrastructure.
+Job application agent. Discovers listings, enriches company data, scores
+opportunities, and prepares applications (LLM grades JDs against the candidate
+profile, tailors the CV, and generates cover letters + answers) — but never
+submits automatically. All submissions are manual. Monitors a dedicated inbox
+and notifies the candidate of emails needing a response. Framework-agnostic —
+no Claude/MCP dependency in core infrastructure.
 
 ## Current Phase Status
 
@@ -840,11 +842,14 @@ User-typed answers are never stored raw. Before persisting to `learned_answers`:
 3. Both raw and normalized are stored (raw for audit, normalized for use).
 
 ### Application states
+
+All applications are manual-submit only. The runner prepares everything and
+holds at `awaiting_approval` — the candidate reviews and submits externally.
+
 ```
-pending → form_fetched → ready_to_submit → submitted          ← auto mode
-                │                │
-                │                └─► awaiting_approval ──── user approves ──► submitted   ← manual mode
-                │                                       └─── user rejects ──► rejected
+pending → form_fetched → ready_to_submit → awaiting_approval ── user submits externally ──► submitted
+                │                                          │
+                │                                          └─── user rejects ──► rejected
                 │
                 └─► needs_input  ←── user resolves ──► ready_to_submit
 
@@ -855,8 +860,8 @@ awaiting_approval ────────────────────�
                                                               │
                                               user unblocks ──► [resumes from prior state]
 ```
-Applications in `needs_input` are held. Nothing is submitted until all required questions resolved.
-In manual approve mode, applications in `awaiting_approval` are also held — see Phase 4g.
+Applications in `needs_input` are held until all required questions are resolved.
+Applications in `awaiting_approval` are held until the candidate submits manually.
 
 **ATS blocking** (`ats_blocked` state): any ATS adapter method (`get_form` or
 `submit`) may raise `ATSBlockedError` when it detects a bot-protection wall
@@ -994,8 +999,7 @@ Settings exposed in the dashboard UI:
 | Score weights (stability, culture, salary, recency, remote, funding) | Sliders |
 | Company/job score blend | Slider |
 | `min_match_score` application threshold | Slider |
-| `max_applications_per_day` | Number input |
-| `application_mode` (`auto` / `manual`) | Toggle |
+| `max_applications_per_day` | Number input (not enforced — all submissions are manual) |
 | Discovery source enable/disable (12 boards) | Toggles |
 
 ### IP rotation
@@ -1734,49 +1738,41 @@ field appear together, they are treated as a pair and formatted accordingly.
 save time using `phonenumbers.parse()` — reject invalid values early rather
 than failing silently at form-fill time.
 
-### Manual Approve Mode (Phase 4g)
-A global setting (`application_mode`: `auto` | `manual`, default `manual`) that
-controls whether `ApplicationRunner` submits automatically or holds for user
-approval.
+### Manual-only submission model (Phase 4g)
 
-**What it does:** In `manual` mode, once an application reaches `ready_to_submit`
-(form resolved, CV tailored, cover letter generated, answers prepared), the runner
-pauses and transitions the application to `awaiting_approval` instead of submitting.
-The candidate reviews everything in the dashboard and explicitly approves or rejects
-before any submission occurs.
+All submissions are manual. The `ApplicationRunner` never calls `submit()` on an
+ATS adapter to actually send an application — it prepares everything and stops at
+`awaiting_approval`. The candidate reviews the prepared application in the dashboard
+and submits it externally (copying answers, uploading the tailored CV, etc.).
 
-**How it works:**
-- `ApplicationRunner` checks `settings["application_mode"]` after the resolver pass
-- If `manual`: transition to `awaiting_approval`, fire a Discord notification, stop
-- If `auto`: proceed to `submit()` as before
-- `POST /api/applications/{id}/approve` → transitions `awaiting_approval → ready_to_submit`
-  and immediately re-queues the application for submission on the next runner cycle
-- `POST /api/applications/{id}/reject` → transitions `awaiting_approval → rejected`
-  with an optional `notes` field for the candidate's reason
+**What the runner does:**
+- Fetches the form spec (`get_form()`)
+- Resolves all answers via the 4-level priority chain
+- Tailors the CV and generates the cover letter
+- Transitions to `awaiting_approval` and fires a Discord notification (👀)
+- Stops — no `submit()` call
 
 **Dashboard approval panel:**
 The `awaiting_approval` queue surfaces in the Applications view (same panel as
 `needs_input` and `ats_blocked`) with a distinct "Pending Approval" badge.
 Clicking a row opens a full review panel showing:
-- Answer audit table (same as post-submission audit view from Phase 4e)
+- Answer audit table (field | value | source | confidence)
 - Tailored CV diff — highlights what changed from the base CV for this job
 - Cover letter text
 - Job description + company enrichment summary
-- **Approve** and **Reject** buttons
+- **Mark Submitted** and **Reject** buttons
+
+`POST /api/applications/{id}/approve` → transitions `awaiting_approval → submitted`
+(candidate has submitted externally).
+`POST /api/applications/{id}/reject` → transitions `awaiting_approval → rejected`
+with an optional `notes` field.
 
 **Discord notification:** fires when an application enters `awaiting_approval`
 (category: `awaiting_approval`, emoji: 👀) so the candidate knows there's
-something to review without having to poll the dashboard.
-
-**Switching modes mid-run:** changing `application_mode` from `auto` to `manual`
-does not affect already-submitted applications. Applications already in
-`awaiting_approval` are unaffected if the mode is switched back to `auto` — they
-still require explicit approval. Only new `ready_to_submit` transitions respect the
-current mode setting.
+something to review without polling the dashboard.
 
 **Key dependency:** Phase 4e (audit log) — the approval panel reuses the same
-`submitted_form_json` / `tailored_cv_json` infrastructure, just before submission
-rather than after.
+`submitted_form_json` / `tailored_cv_json` infrastructure.
 
 ### Interview prep kit (Phase 3c)
 When an application transitions to `interview_scheduled`, the agent generates

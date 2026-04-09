@@ -724,7 +724,7 @@ onMounted(fetchAll)
               <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-2">Answer Cheat-Sheet</div>
               <div class="space-y-2">
                 <div
-                  v-for="ans in pendingAppDetail.submitted_answers"
+                  v-for="ans in pendingAppDetail.submitted_answers.filter(a => !(a.name === 'proposal_text' && pendingAppDetail.cover_letter))"
                   :key="ans.name"
                   class="rounded p-2.5"
                   style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);"
