@@ -56,7 +56,7 @@ def _is_gmail_address(address: str) -> bool:
 
 
 def _extract_body(payload: dict) -> str:
-    """Walk the MIME tree and return the first usable text body."""
+    """Walk the MIME tree and return the first usable text body (tags stripped for HTML parts)."""
     mime_type = payload.get("mimeType", "")
 
     if mime_type == "text/plain":
@@ -79,6 +79,28 @@ def _extract_body(payload: dict) -> str:
     return ""
 
 
+def _extract_html_body(payload: dict) -> str:
+    """Walk the MIME tree and return the raw HTML body (tags preserved).
+
+    Used by alert adapters whose regex patterns require HTML structure.
+    Returns empty string if no HTML part exists.
+    """
+    mime_type = payload.get("mimeType", "")
+
+    if mime_type == "text/html":
+        data = (payload.get("body") or {}).get("data", "")
+        if data:
+            return base64.urlsafe_b64decode(data + "==").decode("utf-8", errors="replace")
+
+    if mime_type.startswith("multipart/"):
+        for part in payload.get("parts", []):
+            result = _extract_html_body(part)
+            if result:
+                return result
+
+    return ""
+
+
 def _parse_message(raw: dict) -> dict:
     """Extract structured fields from a raw Gmail API message dict."""
     headers = {
@@ -93,6 +115,7 @@ def _parse_message(raw: dict) -> dict:
     except Exception:
         received_at = received_at_raw
 
+    payload = raw.get("payload", {})
     return {
         "message_id": raw["id"],
         "thread_id": raw.get("threadId", ""),
@@ -100,7 +123,8 @@ def _parse_message(raw: dict) -> dict:
         "to": headers.get("to", ""),
         "subject": headers.get("subject", ""),
         "received_at": received_at,
-        "body": _extract_body(raw.get("payload", {})),
+        "body": _extract_body(payload),
+        "html_body": _extract_html_body(payload),
     }
 
 
@@ -275,7 +299,10 @@ class EmailMonitor:
                     "subject": parsed["subject"],
                     "received_at": parsed["received_at"],
                 }
-                jobs = adapter.parse_all(headers=_headers, body=parsed["body"])
+                # Pass raw HTML to parse_all() — alert adapter regexes require HTML
+                # structure (tags, attributes). Fall back to stripped text if no HTML part.
+                alert_body = parsed["html_body"] or parsed["body"]
+                jobs = adapter.parse_all(headers=_headers, body=alert_body)
                 if jobs:
                     if self._discovery_handler is not None:
                         self._discovery_handler.process(jobs, source=adapter.name)

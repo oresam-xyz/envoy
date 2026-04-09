@@ -4,14 +4,21 @@ LLM-powered portfolio enrichment utilities.
 extract_tech_stack() — infer a normalised tech stack list from a project
 description or README, used as a background task when a portfolio item is
 saved with a description but no tech_stack.
+
+generate_summary_batch() — generate a plain-text CV summary (1-2 sentences)
+for each item that lacks one, using the README as source. Loops per item until
+confidence >= 0.80 or 3 attempts are exhausted.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
+
+logger = logging.getLogger("envoy.portfolio.enrichment")
 
 
 def extract_tech_stack_batch(
@@ -90,6 +97,142 @@ _BLOCKLIST = frozenset(s.lower() for s in [
     "OpenAI-compatible API", "Open-Meteo API",
     "Pi", "Perlin Noise", "Mineflayer Bots", "Mineflayer",
 ])
+
+
+_SUMMARY_SCHEMA = {"summary": "string", "confidence": 0.0}
+
+_SUMMARY_PROMPT = """\
+You are writing project summaries for a software developer's CV.
+
+Given the project name and README excerpt below, write a 1-2 sentence plain-text \
+summary suitable for a CV. Requirements:
+- No markdown: no #, *, **, `, backticks, hyphens as bullets, or any other markdown syntax
+- No headers, no bullet lists — only flowing prose
+- State what the project does and the primary technology or domain
+- Professional tone; concise (40-180 characters ideal)
+- If the README is mostly setup instructions or boilerplate, focus on the purpose \
+described at the top
+
+Also rate your confidence that this summary meets all requirements (0.0 to 1.0). \
+Be critical: penalise yourself if any markdown leaked in, the summary is vague, \
+or it reads like a README heading rather than a CV description.
+
+Return JSON only: {{"summary": "...", "confidence": 0.0}}
+
+PROJECT: {name}
+README:
+{readme}
+"""
+
+_SUMMARY_RETRY_PROMPT = """\
+Your previous summary had issues: {feedback}
+
+Try again. Write a 1-2 sentence plain-text CV summary for the project below.
+No markdown whatsoever — plain prose only.
+Return JSON only: {{"summary": "...", "confidence": 0.0}}
+
+PROJECT: {name}
+README:
+{readme}
+"""
+
+_CONFIDENCE_THRESHOLD = 0.80
+_MAX_ATTEMPTS = 3
+
+
+def _grade_summary(summary: str) -> tuple[bool, str]:
+    """Quick deterministic pre-check before storing. Returns (ok, feedback)."""
+    issues = []
+    for char in ("#", "**", "*", "`", "##"):
+        if char in summary:
+            issues.append(f"contains markdown char {char!r}")
+    if len(summary) < 30:
+        issues.append("too short")
+    if len(summary) > 300:
+        issues.append("too long")
+    return (not issues), "; ".join(issues)
+
+
+def generate_summary_batch(
+    items: list[dict],
+    llm: "LLMClient",
+    max_chars_per_readme: int = 1500,
+) -> dict[int, str]:
+    """Generate plain-text CV summaries for portfolio items that lack one.
+
+    Each item dict must have 'id' (int), 'title' (str), and 'description' (str, README).
+    Items with a non-empty 'summary' field are skipped.
+
+    Loops per item until LLM confidence >= 0.80 or 3 attempts exhausted.
+    Returns {item_id: summary_text} for items that produced a usable result.
+    """
+    out: dict[int, str] = {}
+
+    for item in items:
+        item_id = item.get("id")
+        if not item_id:
+            continue
+        if item.get("summary", "").strip():
+            continue  # already has one
+        readme = (item.get("description") or "").strip()[:max_chars_per_readme]
+        if not readme:
+            continue
+
+        name = item.get("title") or "Untitled"
+        best: str | None = None
+        best_conf: float = 0.0
+        feedback = ""
+
+        for attempt in range(_MAX_ATTEMPTS):
+            if attempt == 0:
+                prompt = _SUMMARY_PROMPT.format(name=name, readme=readme)
+            else:
+                prompt = _SUMMARY_RETRY_PROMPT.format(
+                    name=name, readme=readme, feedback=feedback
+                )
+
+            try:
+                raw = llm.complete_structured(prompt, _SUMMARY_SCHEMA)
+            except Exception:
+                logger.debug("LLM call failed for item %d attempt %d", item_id, attempt + 1)
+                break
+
+            summary = (raw.get("summary") or "").strip()
+            conf = float(raw.get("confidence") or 0.0)
+
+            ok, det_issues = _grade_summary(summary)
+            if not ok:
+                # Deterministic failure overrides LLM confidence
+                conf = min(conf, 0.5)
+                feedback = det_issues
+                logger.debug(
+                    "Item %d attempt %d: deterministic check failed (%s)",
+                    item_id, attempt + 1, det_issues,
+                )
+            else:
+                feedback = f"confidence only {conf:.2f} — be more specific or precise"
+
+            if summary and conf > best_conf:
+                best = summary
+                best_conf = conf
+
+            logger.debug(
+                "Item %d attempt %d: conf=%.2f summary=%r",
+                item_id, attempt + 1, conf, summary[:80],
+            )
+
+            if ok and conf >= _CONFIDENCE_THRESHOLD:
+                break
+
+        if best:
+            out[item_id] = best
+            if best_conf < _CONFIDENCE_THRESHOLD:
+                logger.warning(
+                    "Item %d: stored summary with best conf=%.2f (below threshold) after %d attempts",
+                    item_id, best_conf, _MAX_ATTEMPTS,
+                )
+
+    return out
 
 
 def extract_tech_stack(description: str, llm: "LLMClient") -> list[str]:

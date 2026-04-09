@@ -121,9 +121,9 @@ def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) 
 
 
 def _background_enrich_portfolios(db_path: Path, item_ids: list[int]) -> None:
-    """Background task: extract rich tech stacks from portfolio READMEs via LLM."""
+    """Background task: extract tech stacks and generate CV summaries from portfolio READMEs via LLM."""
     from envoy.llm.client import LLMClient
-    from envoy.portfolio.enrichment import extract_tech_stack_batch
+    from envoy.portfolio.enrichment import extract_tech_stack_batch, generate_summary_batch
 
     with DatabaseTracker(db_path) as db:
         all_items = db.get_portfolio_items()
@@ -143,6 +143,11 @@ def _background_enrich_portfolios(db_path: Path, item_ids: list[int]) -> None:
         all_new_skills: list[str] = []
 
         with LLMClient(base_url, model) as llm:
+            # Generate CV summaries for items that don't have one yet
+            summaries = generate_summary_batch(target_items, llm)
+            for item_id, summary in summaries.items():
+                db.upsert_portfolio_item({"id": item_id, "summary": summary})
+
             batch_size = 4
             for i in range(0, len(target_items), batch_size):
                 batch = target_items[i : i + batch_size]
@@ -551,3 +556,24 @@ async def update_portfolio_item(
 async def delete_portfolio_item(item_id: int, db: DatabaseTracker = Depends(get_db)):
     db.delete_portfolio_item(item_id)
     return {"deleted": True}
+
+
+# ------------------------------------------------------------------
+# POST /api/portfolio/enrich-summaries
+# Trigger LLM summary generation for all items that lack a summary.
+# ------------------------------------------------------------------
+
+@portfolio_router.post("/enrich-summaries")
+async def enrich_portfolio_summaries(
+    background_tasks: BackgroundTasks,
+    db: DatabaseTracker = Depends(get_db),
+):
+    rows = db.get_portfolio_items()
+    needs_summary = [
+        r["id"] for r in rows
+        if r.get("description") and not (r.get("summary") or "").strip()
+    ]
+    if not needs_summary:
+        return {"queued": 0}
+    background_tasks.add_task(_background_enrich_portfolios, _DEFAULT_DB, needs_summary)
+    return {"queued": len(needs_summary)}

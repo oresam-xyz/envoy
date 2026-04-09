@@ -357,6 +357,11 @@ def apply_settings_migration(db_path: Path) -> None:
         except sqlite3.OperationalError:
             pass  # already dropped or never existed
 
+        try:
+            conn.execute("ALTER TABLE portfolio_items ADD COLUMN summary TEXT")
+        except sqlite3.OperationalError:
+            pass  # already exists
+
         # Phase 4a.1: resume_structured_json on candidate_profile
         existing_profile_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(candidate_profile)")

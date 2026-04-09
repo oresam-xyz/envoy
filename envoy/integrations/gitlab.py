@@ -132,7 +132,7 @@ class GitLabClient:
         }
         description = project.get("description")
         if description:
-            result["description"] = description
+            result["summary"] = description
         return result
 
     def fetch_namespace_projects(self, namespace: str) -> tuple[list[dict], list[str]]:

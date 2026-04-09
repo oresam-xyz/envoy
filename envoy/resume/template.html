@@ -295,7 +295,9 @@
       {% if proj.url %}
       <div class="project-url"><a href="{{ proj.url }}">{{ proj.url }}</a></div>
       {% endif %}
-      {% if proj.description %}
+      {% if proj.summary %}
+      <div class="project-desc">{{ proj.summary }}</div>
+      {% elif proj.description %}
       <div class="project-desc">{{ proj.description }}</div>
       {% endif %}
     </div>
