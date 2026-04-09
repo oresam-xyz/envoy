@@ -227,7 +227,7 @@ onMounted(async () => {
   try {
     const res = await fetch('/api/settings')
     const s = await res.json()
-    if (s.min_match_score != null) qualifyingThreshold.value = s.min_match_score
+    if (s.limits?.min_match_score != null) qualifyingThreshold.value = s.limits.min_match_score
   } catch { /* use default */ }
 
   // Honour ?tab= query param (e.g. from Overview "View all" link)
@@ -329,7 +329,7 @@ onMounted(async () => {
       <!-- Tab bar -->
       <div class="flex gap-1 border-b border-cyan-900/40 px-4 pt-3 shrink-0 bg-gray-950/30">
         <button
-          v-for="tab in (['all', 'qualifying', 'discovered', 'applied', 'active'] as Tab[])"
+          v-for="tab in (['all', 'discovered', 'qualifying', 'applied', 'active'] as Tab[])"
           :key="tab"
           class="px-4 py-2 text-sm font-cyber font-medium tracking-wide border-b-2 transition-colors capitalize whitespace-nowrap"
           :class="activeTab === tab
