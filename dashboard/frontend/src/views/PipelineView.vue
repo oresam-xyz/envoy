@@ -258,22 +258,50 @@ onMounted(async () => {
 
       <div class="space-y-1">
         <label class="text-xs text-gray-500 font-cyber tracking-wide">Source</label>
-        <input
+        <select
           v-model="source"
-          type="text"
-          placeholder="e.g. remotive"
-          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono placeholder:text-gray-700"
-        />
+          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
+        >
+          <option value="">All</option>
+          <option value="careerjunction">Career Junction</option>
+          <option value="careerjunction_alert">Career Junction (Alert)</option>
+          <option value="executive_placements">Executive Placements</option>
+          <option value="executiveplacements_alert">Executive Placements (Alert)</option>
+          <option value="hire_resolve">Hire Resolve</option>
+          <option value="emerge">e-Merge IT</option>
+          <option value="pnet">PNet</option>
+          <option value="remotive">Remotive</option>
+          <option value="remoteok">RemoteOK</option>
+          <option value="hn_who_is_hiring">HN Who's Hiring</option>
+          <option value="greenhouse">Greenhouse</option>
+          <option value="lever">Lever</option>
+          <option value="smartrecruiters">SmartRecruiters</option>
+          <option value="wellfound">Wellfound</option>
+          <option value="peopleperhour">PeoplePerHour</option>
+          <option value="mock_board">Mock Board</option>
+        </select>
       </div>
 
       <div class="space-y-1">
         <label class="text-xs text-gray-500 font-cyber tracking-wide">ATS Type</label>
-        <input
+        <select
           v-model="atsType"
-          type="text"
-          placeholder="e.g. greenhouse"
-          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono placeholder:text-gray-700"
-        />
+          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
+        >
+          <option value="">All</option>
+          <option value="greenhouse">Greenhouse</option>
+          <option value="lever">Lever</option>
+          <option value="smartrecruiters">SmartRecruiters</option>
+          <option value="workday">Workday</option>
+          <option value="careerjunction">Career Junction</option>
+          <option value="executive_placements">Executive Placements</option>
+          <option value="hire_resolve">Hire Resolve</option>
+          <option value="emerge">e-Merge IT</option>
+          <option value="pnet">PNet</option>
+          <option value="email">Email</option>
+          <option value="peopleperhour">PeoplePerHour</option>
+          <option value="mock_board">Mock Board</option>
+        </select>
       </div>
 
       <div class="space-y-1">

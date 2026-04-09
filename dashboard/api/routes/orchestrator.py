@@ -16,8 +16,8 @@ router = APIRouter()
 _LOG_FILE = Path.home() / ".envoy" / "logs" / "agent.log"
 
 
-def _run_cycle_in_thread(db_path: Path) -> None:
-    """Run one orchestrator cycle in a background thread.
+def _run_cycle_in_thread(db_path: Path, steps: list[str] | None = None) -> None:
+    """Run one orchestrator cycle (or a subset of stages) in a background thread.
 
     Creates its own DatabaseTracker so it doesn't share the dashboard's
     connection (both use WAL mode — concurrent access is safe).
@@ -28,7 +28,7 @@ def _run_cycle_in_thread(db_path: Path) -> None:
 
     with DatabaseTracker(db_path) as db:
         config = load_config_from_db(db)
-        Orchestrator(config, db).run_once()
+        Orchestrator(config, db).run_once(steps=set(steps) if steps else None)
 
 
 @router.get("/status")
@@ -45,13 +45,22 @@ def get_status(db: DatabaseTracker = Depends(get_db)) -> dict:
         }
 
 
+_VALID_STEPS = frozenset({
+    "discovery", "scoring", "pph_notify",
+    "hn_contact_lookup", "hn_outreach_drafts",
+    "retry", "applying", "offerzen",
+})
+
+
 @router.post("/run")
 def trigger_run(
     background_tasks: BackgroundTasks,
+    steps: str | None = Query(default=None, description="Comma-separated stage names to run (omit for full cycle)"),
     db: DatabaseTracker = Depends(get_db),
 ) -> JSONResponse:
     """Trigger one orchestrator cycle in the background.
 
+    Pass ``?steps=scoring`` to run only specific stages.
     Returns 409 if a cycle is already running.
     """
     try:
@@ -64,8 +73,17 @@ def trigger_run(
     except Exception:
         pass  # table may not exist yet — allow the run
 
-    background_tasks.add_task(_run_cycle_in_thread, db.path)
-    return JSONResponse({"accepted": True}, status_code=202)
+    steps_list: list[str] | None = None
+    if steps:
+        steps_list = [s.strip() for s in steps.split(",") if s.strip() in _VALID_STEPS]
+        if not steps_list:
+            return JSONResponse(
+                {"accepted": False, "reason": "invalid_steps"},
+                status_code=422,
+            )
+
+    background_tasks.add_task(_run_cycle_in_thread, db.path, steps_list)
+    return JSONResponse({"accepted": True, "steps": steps_list}, status_code=202)
 
 
 @router.post("/reset")

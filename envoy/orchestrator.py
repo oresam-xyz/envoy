@@ -39,6 +39,8 @@ from envoy.ats.emerge import EmergeATSAdapter
 from envoy.ats.executive_placements import ExecutivePlacementsATSAdapter
 from envoy.ats.pnet import PNetATSAdapter
 from envoy.ats.hire_resolve import HireResolveATSAdapter
+from envoy.ats.peopleperhour import PeoplePerHourATSAdapter
+from envoy.ats.freelancer import FreelancerATSAdapter
 from envoy.ats.greenhouse import GreenhouseAdapter
 from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
@@ -85,14 +87,16 @@ class _OrchestratorTracker:
         conn.row_factory = sqlite3.Row
         return conn
 
-    def start_run(self) -> None:
+    def start_run(self, steps: set[str] | None = None) -> None:
         self._errors = []
         self._stage_timings = {}
         self._current_stage = None
         self._stage_start = None
+        steps_json = json.dumps(sorted(steps)) if steps else None
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO orchestrator_runs (started_at, status) VALUES (datetime('now'), 'running')"
+                "INSERT INTO orchestrator_runs (started_at, status, steps_json) VALUES (datetime('now'), 'running', ?)",
+                (steps_json,),
             )
             self._run_id = cur.lastrowid
         from envoy.events import EventEmitter, set_emitter
@@ -214,6 +218,8 @@ class Orchestrator:
             PNetATSAdapter(),
             EmergeATSAdapter(self._browser),
             HireResolveATSAdapter(),
+            PeoplePerHourATSAdapter(),
+            FreelancerATSAdapter(),
             EmailATSAdapter(),
         ]
 
@@ -257,10 +263,17 @@ class Orchestrator:
     # Public API
     # ------------------------------------------------------------------
 
-    def run_once(self) -> dict:
-        """Run one full cycle and return the summary dict."""
-        logger.info("Cycle start", extra={"phase": "orchestrator", "action": "cycle_start"})
-        summary = self._run_cycle()
+    def run_once(self, steps: set[str] | None = None) -> dict:
+        """Run one full cycle (or a subset of stages) and return the summary dict.
+
+        Pass ``steps`` to run only specific stages, e.g. ``{"scoring"}``.
+        ``None`` (default) runs all stages.
+        """
+        logger.info(
+            "Cycle start",
+            extra={"phase": "orchestrator", "action": "cycle_start", "steps": sorted(steps) if steps else "all"},
+        )
+        summary = self._run_cycle(steps=steps)
         logger.info(
             "Cycle complete",
             extra={"phase": "orchestrator", "action": "cycle_complete", **summary},
@@ -294,75 +307,91 @@ class Orchestrator:
     # Cycle
     # ------------------------------------------------------------------
 
-    def _run_cycle(self) -> dict:
-        self._tracker.start_run()
-        try:
-            self._tracker.start_stage("discovery")
-            try:
-                discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
-            except Exception as exc:
-                self._tracker.add_error("discovery", str(exc))
-                discovery_summary = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 1}
-                logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
+    def _run_cycle(self, steps: set[str] | None = None) -> dict:
+        """Run all (or a subset of) pipeline stages.
 
-            self._tracker.start_stage("scoring")
-            try:
-                scoring_summary = self._rescore_stale()
-            except Exception as exc:
-                self._tracker.add_error("scoring", str(exc))
-                scoring_summary = {"rescored": 0, "disqualified": 0}
-                logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
+        ``steps=None`` runs every stage. Pass a set of stage IDs to skip the rest,
+        e.g. ``{"scoring"}`` runs only the scoring stage.
+        """
+        def _should(stage: str) -> bool:
+            return steps is None or stage in steps
+
+        # Initialise all summary buckets so the final dict is always complete
+        # regardless of which stages actually ran.
+        discovery_summary: dict = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 0}
+        scoring_summary: dict = {"rescored": 0, "disqualified": 0}
+        retried = retry_failed = applied = needs_input = apply_failed = 0
+
+        self._tracker.start_run(steps=steps)
+        try:
+            if _should("discovery"):
+                self._tracker.start_stage("discovery")
+                try:
+                    discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
+                except Exception as exc:
+                    self._tracker.add_error("discovery", str(exc))
+                    discovery_summary = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 1}
+                    logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
+
+            if _should("scoring"):
+                self._tracker.start_stage("scoring")
+                try:
+                    scoring_summary = self._rescore_stale()
+                except Exception as exc:
+                    self._tracker.add_error("scoring", str(exc))
+                    scoring_summary = {"rescored": 0, "disqualified": 0}
+                    logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
+
+            # PPH high-score match notifications
+            if _should("pph_notify"):
+                self._tracker.start_stage("pph_notify")
+                try:
+                    self._notify_pph_matches()
+                except Exception as exc:
+                    self._tracker.add_error("pph_notify", str(exc))
+                    logger.exception("PPH notification failed", extra={"phase": "orchestrator", "action": "pph_notify_error"})
 
             # HN outreach — contact lookup then draft generation
             if self._llm is not None:
-                self._tracker.start_stage("hn_contact_lookup")
-                try:
-                    run_hn_contact_lookup(self._db, self._llm)
-                except Exception as exc:
-                    self._tracker.add_error("hn_contact_lookup", str(exc))
-                    logger.exception("HN contact lookup failed", extra={"phase": "orchestrator", "action": "hn_contact_lookup_error"})
+                if _should("hn_contact_lookup"):
+                    self._tracker.start_stage("hn_contact_lookup")
+                    try:
+                        run_hn_contact_lookup(self._db, self._llm)
+                    except Exception as exc:
+                        self._tracker.add_error("hn_contact_lookup", str(exc))
+                        logger.exception("HN contact lookup failed", extra={"phase": "orchestrator", "action": "hn_contact_lookup_error"})
 
-                self._tracker.start_stage("hn_outreach_drafts")
-                try:
-                    _profile_for_outreach = load_profile(self._db)
-                    if _profile_for_outreach is not None:
-                        run_hn_outreach_drafts(self._db, self._llm, _profile_for_outreach)
-                except Exception as exc:
-                    self._tracker.add_error("hn_outreach_drafts", str(exc))
-                    logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})
+                if _should("hn_outreach_drafts"):
+                    self._tracker.start_stage("hn_outreach_drafts")
+                    try:
+                        _profile_for_outreach = load_profile(self._db)
+                        if _profile_for_outreach is not None:
+                            run_hn_outreach_drafts(self._db, self._llm, _profile_for_outreach)
+                    except Exception as exc:
+                        self._tracker.add_error("hn_outreach_drafts", str(exc))
+                        logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})
 
-            candidate = load_profile(self._db)
-            if candidate is None:
-                logger.warning(
-                    "No candidate profile found — skipping application steps",
-                    extra={"phase": "orchestrator", "action": "no_profile"},
-                )
-                result = {
-                    **discovery_summary,
-                    **scoring_summary,
-                    "retried": 0,
-                    "retry_failed": 0,
-                    "applied": 0,
-                    "needs_input": 0,
-                    "apply_failed": 0,
-                }
-                self._tracker.complete_run(result)
-                return result
+            if _should("retry") or _should("applying"):
+                candidate = load_profile(self._db)
+                if candidate is None:
+                    logger.warning(
+                        "No candidate profile found — skipping application steps",
+                        extra={"phase": "orchestrator", "action": "no_profile"},
+                    )
+                else:
+                    runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm, self._notifier)
 
-            runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm, self._notifier)
+                    if _should("retry"):
+                        self._tracker.start_stage("retry")
+                        retried, retry_failed = self._retry_needs_input(runner)
+                        if retry_failed:
+                            self._tracker.add_error("retry", f"{retry_failed} retry attempt(s) failed")
 
-            self._tracker.start_stage("retry")
-            retried, retry_failed = self._retry_needs_input(runner)
-            if retry_failed:
-                self._tracker.add_error("retry", f"{retry_failed} retry attempt(s) failed")
-
-            self._tracker.start_stage("applying")
-            applied, needs_input, apply_failed = self._apply_to_candidates(runner)
-            if apply_failed:
-                self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
-
-            self._tracker.start_stage("offerzen")
-            offerzen = self._monitor_offerzen()
+                    if _should("applying"):
+                        self._tracker.start_stage("applying")
+                        applied, needs_input, apply_failed = self._apply_to_candidates(runner)
+                        if apply_failed:
+                            self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
 
             summary = {
                 **discovery_summary,
@@ -372,13 +401,47 @@ class Orchestrator:
                 "applied": applied,
                 "needs_input": needs_input,
                 "apply_failed": apply_failed,
-                **offerzen,
             }
             self._tracker.complete_run(summary)
             return summary
         except Exception as exc:
             self._tracker.fail_run(str(exc))
             raise
+
+    # ------------------------------------------------------------------
+    # PPH notifications
+    # ------------------------------------------------------------------
+
+    def _notify_pph_matches(self) -> None:
+        """Fire a Discord ping for newly discovered PPH projects that score above threshold."""
+        if self._notifier is None:
+            return
+        threshold = self._config.limits.min_match_score
+        rows = self._db._conn.execute(
+            """
+            SELECT title, company, apply_url, score, salary_max, currency
+            FROM jobs
+            WHERE source = 'peopleperhour'
+              AND score >= ?
+              AND discovered_at >= datetime('now', '-1 hour')
+            ORDER BY score DESC
+            LIMIT 10
+            """,
+            (threshold,),
+        ).fetchall()
+        for row in rows:
+            score = row["score"] or 0.0
+            if row["salary_max"]:
+                currency_sym = "£" if (row["currency"] or "GBP") == "GBP" else "$"
+                budget = f"{currency_sym}{int(row['salary_max'])}"
+            else:
+                budget = "Budget not listed"
+            self._notifier.notify(
+                "pph_match",
+                f"Score: {score:.2f} | {budget}  →  {row['apply_url'] or ''}",
+                row["title"] or "PPH Project",
+                row["company"] or "PeoplePerHour",
+            )
 
     # ------------------------------------------------------------------
     # Rescore
@@ -502,51 +565,6 @@ class Orchestrator:
 
         return applied, needs_input, failed
 
-    def _monitor_offerzen(self) -> dict:
-        """Check OfferZen visibility state and reapply if eligible.
-
-        Skipped when offerzen.enabled is false or slug is not configured.
-        Respects check_interval_hours — skips if checked recently.
-        """
-        if not self._config.offerzen.enabled or not self._config.offerzen.slug:
-            return {}
-
-        from datetime import datetime, timezone
-
-        # Respect check_interval_hours — avoid hammering OfferZen
-        settings = self._db.get_settings()
-        last_checked_iso = settings.get("offerzen.last_checked", "")
-        if last_checked_iso:
-            try:
-                last_checked = datetime.fromisoformat(last_checked_iso)
-                interval_hours = self._config.offerzen.check_interval_hours
-                elapsed = (datetime.now(timezone.utc) - last_checked).total_seconds() / 3600
-                if elapsed < interval_hours:
-                    logger.info(
-                        "OfferZen check skipped (checked %.1fh ago, interval=%dh)",
-                        elapsed,
-                        interval_hours,
-                        extra={"phase": "offerzen", "action": "check_skipped"},
-                    )
-                    return {}
-            except ValueError:
-                pass
-
-        from envoy.platforms.offerzen import OfferZenMonitor
-
-        try:
-            monitor = OfferZenMonitor(self._config, self._db, self._notifier, self._init_gmail_client())
-            status = monitor.run()
-            return {
-                "offerzen_state": status.state,
-                "offerzen_live": status.is_live,
-            }
-        except Exception:
-            logger.exception(
-                "OfferZen monitor failed",
-                extra={"phase": "offerzen", "action": "monitor_error"},
-            )
-            return {}
 
 # ------------------------------------------------------------------
 # Entry point

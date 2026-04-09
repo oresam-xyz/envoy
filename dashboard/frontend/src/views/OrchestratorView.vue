@@ -38,6 +38,7 @@ interface OrchestratorRun {
   summary?: RunSummary
   stage_timings?: StageTimings
   errors?: RunError[]
+  steps?: string[] | null   // null = full cycle; array = targeted stage run
 }
 
 interface OrchestratorStatus {
@@ -56,6 +57,7 @@ const STAGES = [
     desc: 'Fetch new listings from all enabled job boards',
     statKeys: ['new', 'discovered', 'duplicates', 'errors'],
     statLabels: ['new jobs', 'total fetched', 'dupes skipped', 'errors'],
+    triggerable: true,
   },
   {
     id: 'scoring',
@@ -64,6 +66,7 @@ const STAGES = [
     desc: 'LLM-score new and stale jobs against candidate profile',
     statKeys: ['rescored', 'disqualified'],
     statLabels: ['scored', 'disqualified'],
+    triggerable: true,
   },
   {
     id: 'retry',
@@ -72,6 +75,7 @@ const STAGES = [
     desc: 'Re-attempt blocked applications with resolved answers',
     statKeys: ['retried', 'retry_failed'],
     statLabels: ['retried', 'failed'],
+    triggerable: true,
   },
   {
     id: 'applying',
@@ -80,6 +84,7 @@ const STAGES = [
     desc: 'Submit applications up to daily limit',
     statKeys: ['applied', 'apply_failed'],
     statLabels: ['submitted', 'failed'],
+    triggerable: true,
   },
   {
     id: 'email',
@@ -88,6 +93,7 @@ const STAGES = [
     desc: 'Poll inbox for employer responses and classify emails',
     statKeys: ['emails_processed'],
     statLabels: ['processed'],
+    triggerable: false,
   },
   {
     id: 'offerzen',
@@ -96,6 +102,7 @@ const STAGES = [
     desc: 'Check OfferZen visibility and reapply if eligible',
     statKeys: ['offerzen_state'],
     statLabels: ['state'],
+    triggerable: true,
   },
 ]
 
@@ -372,13 +379,14 @@ async function resetStuck() {
 
 // ── trigger ───────────────────────────────────────────────────────
 
-async function triggerRun() {
+async function triggerRun(stageId?: string) {
   triggering.value = true
   triggerMsg.value = null
   try {
-    const res = await fetch('/api/orchestrator/run', { method: 'POST' })
+    const url = stageId ? `/api/orchestrator/run?steps=${stageId}` : '/api/orchestrator/run'
+    const res = await fetch(url, { method: 'POST' })
     if (res.status === 202) {
-      triggerMsg.value = 'started'
+      triggerMsg.value = stageId ? `started_${stageId}` : 'started'
       autoScroll.value = true
       await fetchStatus()
     } else if (res.status === 409) {
@@ -390,7 +398,6 @@ async function triggerRun() {
     triggerMsg.value = 'network_error'
   } finally {
     triggering.value = false
-    // clear the message after a few seconds
     setTimeout(() => { triggerMsg.value = null }, 4000)
   }
 }
@@ -419,6 +426,9 @@ function stageStatus(stageId: string): 'running' | 'done' | 'error' | 'pending' 
   if (!status.value) return 'idle'
   const run = activeRun.value
   if (run) {
+    // If this is a targeted run and this stage wasn't in the step set, treat it as idle.
+    const runSteps = run.steps ?? null
+    if (runSteps && !runSteps.includes(stageId)) return 'idle'
     if (run.current_stage === stageId) return 'running'
     if (run.stage_timings?.[stageId]) return 'done'
     if (run.errors?.some(e => e.stage === stageId)) return 'error'
@@ -550,6 +560,10 @@ function logTimestamp(iso: string): string {
           class="text-xs font-mono text-cyber-green"
         >▶ Cycle started</span>
         <span
+          v-else-if="triggerMsg?.startsWith('started_')"
+          class="text-xs font-mono text-cyber-green"
+        >▶ {{ triggerMsg.slice(8).toUpperCase() }} started</span>
+        <span
           v-else-if="triggerMsg && triggerMsg.startsWith('error')"
           class="text-xs font-mono text-cyber-magenta"
         >Trigger failed ({{ triggerMsg }})</span>
@@ -679,6 +693,19 @@ function logTimestamp(iso: string): string {
                 {{ err.message.slice(0, 80) }}{{ err.message.length > 80 ? '…' : '' }}
               </div>
             </div>
+
+            <!-- Per-stage trigger — visible only when idle and not running -->
+            <button
+              v-if="stage.triggerable && !status?.is_running"
+              :disabled="triggering"
+              @click.stop="triggerRun(stage.id)"
+              class="mt-3 w-full text-[9px] font-mono font-bold tracking-widest py-0.5 rounded border transition-all duration-150 cursor-pointer"
+              :class="triggering
+                ? 'border-gray-700/40 text-gray-700 cursor-not-allowed'
+                : 'border-gray-700/60 text-gray-600 hover:border-cyber-cyan/50 hover:text-cyber-cyan hover:bg-cyber-cyan/5'"
+            >
+              ▶ RUN
+            </button>
           </div>
 
           <!-- Arrow connector — only between core pipeline stages, not before/between monitors -->

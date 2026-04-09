@@ -7,13 +7,26 @@ import type { Settings, DiscoverySources } from '../types'
 const { show: showToast } = useToast()
 
 // ------------------------------------------------------------------
+// Tab navigation
+// ------------------------------------------------------------------
+type SettingsTab = 'scoring' | 'application' | 'discovery' | 'credentials' | 'data'
+const activeTab = ref<SettingsTab>('scoring')
+const tabs: { id: SettingsTab; label: string }[] = [
+  { id: 'scoring',     label: 'Scoring' },
+  { id: 'application', label: 'Application' },
+  { id: 'discovery',   label: 'Discovery' },
+  { id: 'credentials', label: 'Credentials' },
+  { id: 'data',        label: 'Data' },
+]
+
+// ------------------------------------------------------------------
 // Form state
 // ------------------------------------------------------------------
 const _defaultSources: DiscoverySources = {
   remotive: false, hn_who_is_hiring: false, greenhouse: false,
   lever: false, smartrecruiters: false,
   careerjunction: false, pnet: false, executive_placements: false,
-  emerge: false, hire_resolve: false, wellfound: false,
+  emerge: false, hire_resolve: false, wellfound: false, peopleperhour: false,
 }
 
 const form = reactive<Settings>({
@@ -43,7 +56,6 @@ const form = reactive<Settings>({
   },
   application: {
     referral_source: '',
-    mode: 'auto',
   },
   discovery: {
     sources: { ..._defaultSources },
@@ -51,6 +63,86 @@ const form = reactive<Settings>({
 })
 
 const errors = ref<Record<string, string>>({})
+
+// ------------------------------------------------------------------
+// Credentials
+// ------------------------------------------------------------------
+interface CredentialEntry {
+  key: string
+  label: string
+  category: string
+  is_set: boolean
+  inputValue: string
+  showValue: boolean
+  clearing: boolean
+  saving: boolean
+}
+
+const credentialsAvailable = ref(true)
+const credentials = ref<CredentialEntry[]>([])
+
+const credentialsByCategory = computed(() => {
+  const map: Record<string, CredentialEntry[]> = {}
+  for (const c of credentials.value) {
+    if (!map[c.category]) map[c.category] = []
+    map[c.category].push(c)
+  }
+  return map
+})
+
+async function loadCredentials() {
+  const res = await fetch('/api/credentials')
+  if (!res.ok) return
+  const data = await res.json()
+  credentialsAvailable.value = data.available
+  if (data.available) {
+    credentials.value = data.keys.map((k: Omit<CredentialEntry, 'inputValue' | 'showValue' | 'clearing' | 'saving'>) => ({
+      ...k,
+      inputValue: '',
+      showValue: false,
+      clearing: false,
+      saving: false,
+    }))
+  }
+}
+
+async function saveCredential(entry: CredentialEntry) {
+  if (!entry.inputValue) return
+  entry.saving = true
+  try {
+    const res = await fetch(`/api/credentials/${entry.key}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ value: entry.inputValue }),
+    })
+    if (res.ok) {
+      entry.is_set = true
+      entry.inputValue = ''
+      entry.showValue = false
+      showToast(`${entry.label} saved`, 'success')
+    } else {
+      const err = await res.json()
+      showToast(err.detail ?? 'Failed to save credential', 'error')
+    }
+  } catch {
+    showToast('Network error', 'error')
+  } finally {
+    entry.saving = false
+  }
+}
+
+async function clearCredential(entry: CredentialEntry) {
+  const res = await fetch(`/api/credentials/${entry.key}`, { method: 'DELETE' })
+  if (res.ok) {
+    entry.is_set = false
+    entry.clearing = false
+    entry.inputValue = ''
+    showToast(`${entry.label} cleared`, 'success')
+  } else {
+    showToast('Failed to clear credential', 'error')
+    entry.clearing = false
+  }
+}
 
 // ------------------------------------------------------------------
 // Data management
@@ -105,6 +197,7 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'emerge',              label: 'e-Merge IT' },
   { key: 'hire_resolve',        label: 'Hire Resolve' },
   { key: 'wellfound',           label: 'Wellfound' },
+  { key: 'peopleperhour',       label: 'PeoplePerHour' },
 ]
 
 const allSourcesEnabled = computed(() =>
@@ -177,7 +270,6 @@ async function loadSettings() {
   Object.assign(form.limits, data.limits)
   Object.assign(form.application, {
     referral_source: data.application?.referral_source ?? '',
-    mode: data.application?.mode ?? 'auto',
   })
   if (data.discovery?.sources) {
     Object.assign(form.discovery!.sources, data.discovery.sources)
@@ -207,42 +299,47 @@ async function saveSettings() {
   }
 }
 
-onMounted(loadSettings)
+onMounted(() => { loadSettings(); loadCredentials() })
 </script>
 
 <template>
   <div class="flex flex-col h-full overflow-y-auto bg-gray-950 text-gray-100">
     <Toast />
 
-    <div class="max-w-2xl w-full mx-auto px-6 py-8 space-y-10">
-      <h1 class="text-2xl font-cyber font-bold text-cyber-cyan text-glow-cyan tracking-widest uppercase">Settings</h1>
+    <div class="max-w-2xl w-full mx-auto px-6 py-8">
+      <h1 class="text-2xl font-cyber font-bold text-cyber-cyan text-glow-cyan tracking-widest uppercase mb-6">Settings</h1>
 
-      <!-- Validation error banner -->
-      <div v-if="Object.keys(errors).length" class="bg-cyber-magenta/10 border border-cyber-magenta/50 rounded p-3 text-sm text-cyber-magenta space-y-1 font-mono">
+      <!-- Tab bar -->
+      <div class="tab-bar">
+        <button
+          v-for="tab in tabs"
+          :key="tab.id"
+          class="tab-btn"
+          :class="activeTab === tab.id ? 'tab-btn--active' : ''"
+          @click="activeTab = tab.id"
+        >{{ tab.label }}</button>
+      </div>
+
+      <!-- Validation error banner (visible on any tab) -->
+      <div v-if="Object.keys(errors).length" class="bg-cyber-magenta/10 border border-cyber-magenta/50 rounded p-3 text-sm text-cyber-magenta space-y-1 font-mono mb-8">
         <p v-for="(msg, key) in errors" :key="key">{{ msg }}</p>
       </div>
 
       <!-- ============================================================ -->
-      <!-- Scoring Preferences -->
+      <!-- Tab: Scoring -->
       <!-- ============================================================ -->
-      <section>
-        <h2 class="text-sm font-cyber font-semibold text-gray-200 tracking-wide mb-1">Scoring Preferences</h2>
-        <p class="text-xs text-gray-500 mb-6">
+      <div v-if="activeTab === 'scoring'" class="space-y-8">
+        <p class="text-xs text-gray-500">
           Slide each dial to express how much it matters. The LLM uses these preferences to rank jobs.
         </p>
 
         <!-- Company signals -->
-        <div class="mb-6">
+        <div>
           <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Company Signals</h3>
-          <div
-            v-for="key in companyWeightKeys"
-            :key="key"
-            class="flex items-center gap-4 mb-3"
-          >
+          <div v-for="key in companyWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
             <label class="w-28 text-sm text-gray-300 capitalize font-cyber tracking-wide">{{ key }}</label>
             <input
-              type="range"
-              min="0" max="1" step="0.05"
+              type="range" min="0" max="1" step="0.05"
               :value="form.scoring.weights[key]"
               @input="setWeight(key, parseFloat(($event.target as HTMLInputElement).value))"
               class="flex-1 accent-cyber-cyan"
@@ -252,17 +349,12 @@ onMounted(loadSettings)
         </div>
 
         <!-- Job signals -->
-        <div class="mb-6">
+        <div>
           <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Job Signals</h3>
-          <div
-            v-for="key in jobWeightKeys"
-            :key="key"
-            class="flex items-center gap-4 mb-3"
-          >
+          <div v-for="key in jobWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
             <label class="w-28 text-sm text-gray-300 capitalize font-cyber tracking-wide">{{ key }}</label>
             <input
-              type="range"
-              min="0" max="1" step="0.05"
+              type="range" min="0" max="1" step="0.05"
               :value="form.scoring.weights[key]"
               @input="setWeight(key, parseFloat(($event.target as HTMLInputElement).value))"
               class="flex-1 accent-cyber-cyan"
@@ -272,17 +364,12 @@ onMounted(loadSettings)
         </div>
 
         <!-- Contract signals -->
-        <div class="mb-6">
+        <div>
           <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Contract Signals</h3>
-          <div
-            v-for="key in contractWeightKeys"
-            :key="key"
-            class="flex items-center gap-4 mb-3"
-          >
+          <div v-for="key in contractWeightKeys" :key="key" class="flex items-center gap-4 mb-3">
             <label class="w-28 text-sm text-gray-300 font-cyber tracking-wide">{{ contractWeightLabels[key] }}</label>
             <input
-              type="range"
-              min="0" max="1" step="0.05"
+              type="range" min="0" max="1" step="0.05"
               :value="form.scoring.weights[key]"
               @input="setWeight(key, parseFloat(($event.target as HTMLInputElement).value))"
               class="flex-1 accent-cyber-cyan"
@@ -297,8 +384,7 @@ onMounted(loadSettings)
           <div class="flex items-center gap-4">
             <span class="text-xs text-gray-500 w-28 font-cyber tracking-wide">Role fit first</span>
             <input
-              type="range"
-              min="0" max="1" step="0.05"
+              type="range" min="0" max="1" step="0.05"
               :value="form.scoring.company_job_blend"
               @input="form.scoring.company_job_blend = parseFloat(($event.target as HTMLInputElement).value)"
               class="flex-1 accent-cyber-cyan"
@@ -306,118 +392,79 @@ onMounted(loadSettings)
             <span class="text-xs text-gray-500 w-28 text-right font-cyber tracking-wide">Company first</span>
           </div>
         </div>
-      </section>
+
+        <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+      </div>
 
       <!-- ============================================================ -->
-      <!-- Application Limits -->
+      <!-- Tab: Application -->
       <!-- ============================================================ -->
-      <section>
-        <h2 class="text-sm font-cyber font-semibold text-gray-200 tracking-wide mb-6">Application Limits</h2>
+      <div v-else-if="activeTab === 'application'" class="space-y-8">
 
-        <div class="flex items-center gap-4 mb-6">
-          <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Min match score to apply</label>
-          <input
-            type="range"
-            min="0" max="1" step="0.05"
-            :value="form.limits.min_match_score"
-            @input="form.limits.min_match_score = parseFloat(($event.target as HTMLInputElement).value)"
-            class="flex-1 accent-cyber-cyan"
-          />
-          <span class="w-10 text-right text-sm text-cyber-cyan font-mono">{{ form.limits.min_match_score.toFixed(2) }}</span>
-        </div>
-        <p class="text-xs text-gray-600 -mt-4 mb-6 ml-52 font-mono">Jobs scoring below this threshold are skipped</p>
-
-        <div class="flex items-center gap-4">
-          <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Max applications / day</label>
-          <input
-            v-model.number="form.limits.max_applications_per_day"
-            type="number" min="0" max="500"
-            class="input w-28"
-          />
-        </div>
-        <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Set to 0 to disable the daily limit</p>
-
-        <div class="flex items-center gap-4 mt-6">
-          <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Max per company / 30 days</label>
-          <input
-            v-model.number="form.limits.max_per_company"
-            type="number" min="0" max="50"
-            class="input w-28"
-          />
-        </div>
-        <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Set to 0 to disable. Recruiter boards (Hire Resolve, EP, e-Merge) are always exempt.</p>
-
-        <div class="flex items-center gap-4 mt-6">
-          <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Submission delay (sec)</label>
-          <div class="flex items-center gap-2">
-            <input
-              v-model.number="form.limits.submission_delay_min_seconds"
-              type="number" min="0" max="300"
-              class="input w-20"
-              placeholder="min"
-            />
-            <span class="text-gray-500 font-mono text-xs">–</span>
-            <input
-              v-model.number="form.limits.submission_delay_max_seconds"
-              type="number" min="0" max="600"
-              class="input w-20"
-              placeholder="max"
-            />
-          </div>
-        </div>
-        <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Random delay between submissions. Set both to 0 to disable.</p>
-      </section>
-
-      <!-- ============================================================ -->
-      <!-- Application -->
-      <!-- ============================================================ -->
-      <section>
-        <h2 class="text-sm font-cyber font-semibold text-gray-200 tracking-wide mb-1">Application</h2>
-        <p class="text-xs text-gray-500 mb-6">
-          Settings applied at submission time.
-        </p>
-
-        <!-- Application Mode -->
-        <div class="flex items-center justify-between mb-2">
-          <div>
-            <label class="text-sm text-gray-300 font-cyber tracking-wide">Application Mode</label>
-            <p class="text-xs text-gray-600 mt-0.5 font-mono">Manual mode holds each application for your approval before submitting</p>
-          </div>
-          <button
-            type="button"
-            class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
-            :class="form.application.mode === 'manual' ? 'bg-cyber-cyan' : 'bg-gray-700'"
-            @click="form.application.mode = form.application.mode === 'manual' ? 'auto' : 'manual'"
-          >
-            <span
-              class="inline-block h-4 w-4 transform rounded-full transition-transform"
-              :class="form.application.mode === 'manual' ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
-            />
-          </button>
-        </div>
-        <p class="text-xs text-gray-500 mb-6 font-mono">
-          {{ form.application.mode === 'manual' ? 'Manual — review &amp; approve before submitting' : 'Auto — submit immediately when ready' }}
-        </p>
-
+        <!-- Limits -->
         <div>
-          <label class="block text-xs text-gray-500 mb-1 font-cyber tracking-wide">Referral Source</label>
-          <input
-            v-model="form.application.referral_source"
-            class="input w-full"
-            placeholder="Leave blank to use the board name (e.g. Indeed, Remote OK)"
-          />
-          <p class="text-xs text-gray-600 mt-1 font-mono">
-            Pre-fills "How did you hear about this role?" — defaults to the job board name, or "Job Application Agent" if unknown.
-          </p>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Limits</h3>
+
+          <div class="flex items-center gap-4 mb-2">
+            <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Min match score to apply</label>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="form.limits.min_match_score"
+              @input="form.limits.min_match_score = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="w-10 text-right text-sm text-cyber-cyan font-mono">{{ form.limits.min_match_score.toFixed(2) }}</span>
+          </div>
+          <p class="text-xs text-gray-600 mb-5 ml-52 font-mono">Jobs scoring below this threshold are skipped</p>
+
+          <div class="flex items-center gap-4">
+            <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Max applications / day</label>
+            <input v-model.number="form.limits.max_applications_per_day" type="number" min="0" max="500" class="input w-28" />
+          </div>
+          <p class="text-xs text-gray-600 mt-2 mb-5 ml-52 font-mono">Set to 0 to disable the daily limit</p>
+
+          <div class="flex items-center gap-4">
+            <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Max per company / 30 days</label>
+            <input v-model.number="form.limits.max_per_company" type="number" min="0" max="50" class="input w-28" />
+          </div>
+          <p class="text-xs text-gray-600 mt-2 mb-5 ml-52 font-mono">Set to 0 to disable. Recruiter boards (Hire Resolve, EP, e-Merge) are always exempt.</p>
+
+          <div class="flex items-center gap-4">
+            <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Submission delay (sec)</label>
+            <div class="flex items-center gap-2">
+              <input v-model.number="form.limits.submission_delay_min_seconds" type="number" min="0" max="300" class="input w-20" placeholder="min" />
+              <span class="text-gray-500 font-mono text-xs">–</span>
+              <input v-model.number="form.limits.submission_delay_max_seconds" type="number" min="0" max="600" class="input w-20" placeholder="max" />
+            </div>
+          </div>
+          <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Random delay between submissions. Set both to 0 to disable.</p>
         </div>
-      </section>
+
+        <!-- Submission -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Submission</h3>
+
+          <div>
+            <label class="block text-xs text-gray-500 mb-1 font-cyber tracking-wide">Referral Source</label>
+            <input
+              v-model="form.application.referral_source"
+              class="input w-full"
+              placeholder="Leave blank to use the board name (e.g. Indeed, Remote OK)"
+            />
+            <p class="text-xs text-gray-600 mt-1 font-mono">
+              Pre-fills "How did you hear about this role?" — defaults to the job board name, or "Job Application Agent" if unknown.
+            </p>
+          </div>
+        </div>
+
+        <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+      </div>
 
       <!-- ============================================================ -->
-      <!-- Discovery Sources -->
+      <!-- Tab: Discovery -->
       <!-- ============================================================ -->
-      <section>
-        <h2 class="text-sm font-cyber font-semibold text-gray-200 tracking-wide mb-1">Discovery Sources</h2>
-        <p class="text-xs text-gray-500 mb-6">
+      <div v-else-if="activeTab === 'discovery'" class="space-y-6">
+        <p class="text-xs text-gray-500">
           Enable or disable job boards. Takes effect on the next discovery run.
         </p>
         <div class="space-y-3">
@@ -436,11 +483,7 @@ onMounted(loadSettings)
               />
             </button>
           </div>
-          <div
-            v-for="{ key, label } in sourceList"
-            :key="key"
-            class="flex items-center justify-between"
-          >
+          <div v-for="{ key, label } in sourceList" :key="key" class="flex items-center justify-between">
             <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
             <button
               type="button"
@@ -455,104 +498,174 @@ onMounted(loadSettings)
             </button>
           </div>
         </div>
-      </section>
-
-      <!-- Save -->
-      <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+        <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+      </div>
 
       <!-- ============================================================ -->
-      <!-- Danger Zone -->
+      <!-- Tab: Credentials -->
       <!-- ============================================================ -->
-      <section class="dz-container">
-        <div class="dz-header">
-          <span class="dz-title">⚠ DANGER ZONE</span>
-          <p class="dz-subtitle">Irreversible data operations. Back up first if in doubt.</p>
+      <div v-else-if="activeTab === 'credentials'" class="space-y-6">
+        <p class="text-xs text-gray-500 font-mono">
+          Secrets are encrypted at rest. Values are never echoed back — entering a new value overwrites the existing one.
+        </p>
+
+        <div v-if="!credentialsAvailable" class="cred-unavailable">
+          <span class="font-mono text-xs">Set <code class="text-cyber-amber">JOB_AGENT_MASTER_PASSWORD</code> in the server environment to manage credentials here.</span>
         </div>
 
-        <!-- Backup -->
-        <div class="dz-row">
-          <div class="dz-row-text">
-            <h3 class="dz-row-title">Download Backup</h3>
-            <p class="dz-row-desc">Full SQLite snapshot — includes all jobs, applications, profile, settings, and caches.</p>
+        <template v-else>
+          <div v-for="(entries, category) in credentialsByCategory" :key="category" class="mb-6">
+            <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">{{ category }}</h3>
+            <div v-for="entry in entries" :key="entry.key" class="cred-row">
+              <div class="cred-label-col">
+                <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ entry.label }}</span>
+                <span class="text-xs text-gray-600 font-mono mt-0.5">{{ entry.key }}</span>
+              </div>
+              <span class="cred-badge" :class="entry.is_set ? 'cred-badge-set' : 'cred-badge-unset'">
+                {{ entry.is_set ? '● SET' : '○ NOT SET' }}
+              </span>
+              <div class="cred-input-group">
+                <div class="cred-input-wrap">
+                  <input
+                    v-model="entry.inputValue"
+                    :type="entry.showValue ? 'text' : 'password'"
+                    autocomplete="new-password"
+                    spellcheck="false"
+                    class="cred-input"
+                    :placeholder="entry.is_set ? '••••••••' : 'Enter value'"
+                    @keydown.enter="saveCredential(entry)"
+                  />
+                  <button type="button" class="cred-eye" :title="entry.showValue ? 'Hide' : 'Show'" @click="entry.showValue = !entry.showValue">
+                    {{ entry.showValue ? '🙈' : '👁' }}
+                  </button>
+                </div>
+                <button type="button" class="cred-btn-save" :disabled="!entry.inputValue || entry.saving" @click="saveCredential(entry)">
+                  {{ entry.saving ? '…' : 'Save' }}
+                </button>
+                <template v-if="entry.is_set">
+                  <template v-if="entry.clearing">
+                    <button type="button" class="cred-btn-cancel" @click="entry.clearing = false">Cancel</button>
+                    <button type="button" class="cred-btn-clear" @click="clearCredential(entry)">Confirm</button>
+                  </template>
+                  <button v-else type="button" class="cred-btn-clear" @click="entry.clearing = true">Clear</button>
+                </template>
+              </div>
+            </div>
           </div>
-          <a href="/api/settings/backup" download class="dz-btn-safe">Download</a>
-        </div>
+        </template>
+      </div>
 
-        <!-- Candidate Data -->
-        <div class="dz-row">
-          <div class="dz-row-text">
-            <h3 class="dz-row-title">Delete Candidate Data</h3>
-            <p class="dz-row-desc">Clears profile, portfolio, answer bank, and blocked questions. Jobs and applications are preserved.</p>
+      <!-- ============================================================ -->
+      <!-- Tab: Data -->
+      <!-- ============================================================ -->
+      <div v-else-if="activeTab === 'data'">
+        <section class="dz-container">
+          <div class="dz-header">
+            <span class="dz-title">⚠ DANGER ZONE</span>
+            <p class="dz-subtitle">Irreversible data operations. Back up first if in doubt.</p>
           </div>
-          <div class="dz-confirm-wrap">
-            <template v-if="confirmPending === 'candidate'">
-              <span class="dz-confirm-label">Are you sure?</span>
-              <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
-              <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('candidate')">Confirm</button>
-            </template>
-            <button v-else class="dz-btn-danger" @click="confirmPending = 'candidate'">Delete</button>
-          </div>
-        </div>
 
-        <!-- Job & Application Data -->
-        <div class="dz-row">
-          <div class="dz-row-text">
-            <h3 class="dz-row-title">Delete Job &amp; Application Data</h3>
-            <p class="dz-row-desc">Clears all discovered jobs, applications, email logs, companies, enrichment data, and pipeline history. Profile is preserved.</p>
+          <div class="dz-row">
+            <div class="dz-row-text">
+              <h3 class="dz-row-title">Download Backup</h3>
+              <p class="dz-row-desc">Full SQLite snapshot — includes all jobs, applications, profile, settings, and caches.</p>
+            </div>
+            <a href="/api/settings/backup" download class="dz-btn-safe">Download</a>
           </div>
-          <div class="dz-confirm-wrap">
-            <template v-if="confirmPending === 'jobs'">
-              <span class="dz-confirm-label">Are you sure?</span>
-              <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
-              <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('jobs')">Confirm</button>
-            </template>
-            <button v-else class="dz-btn-danger" @click="confirmPending = 'jobs'">Delete</button>
-          </div>
-        </div>
 
-        <!-- System Data -->
-        <div class="dz-row">
-          <div class="dz-row-text">
-            <h3 class="dz-row-title">Reset System Data</h3>
-            <p class="dz-row-desc">Reseeds settings from config.yaml and clears LLM scoring, location, exchange rate, and slug caches. Profile and job data are preserved.</p>
+          <div class="dz-row">
+            <div class="dz-row-text">
+              <h3 class="dz-row-title">Delete Candidate Data</h3>
+              <p class="dz-row-desc">Clears profile, portfolio, answer bank, and blocked questions. Jobs and applications are preserved.</p>
+            </div>
+            <div class="dz-confirm-wrap">
+              <template v-if="confirmPending === 'candidate'">
+                <span class="dz-confirm-label">Are you sure?</span>
+                <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+                <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('candidate')">Confirm</button>
+              </template>
+              <button v-else class="dz-btn-danger" @click="confirmPending = 'candidate'">Delete</button>
+            </div>
           </div>
-          <div class="dz-confirm-wrap">
-            <template v-if="confirmPending === 'system'">
-              <span class="dz-confirm-label">Are you sure?</span>
-              <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
-              <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('system')">Confirm</button>
-            </template>
-            <button v-else class="dz-btn-danger" @click="confirmPending = 'system'">Reset</button>
-          </div>
-        </div>
 
-        <!-- Nuclear Reset -->
-        <div class="dz-row dz-nuclear">
-          <div class="dz-row-text">
-            <h3 class="dz-row-title">Complete Reset</h3>
-            <p class="dz-row-desc">Wipes everything — profile, portfolio, jobs, applications, email logs, companies, and all system caches. Type <span class="dz-code">RESET</span> to unlock.</p>
+          <div class="dz-row">
+            <div class="dz-row-text">
+              <h3 class="dz-row-title">Delete Job &amp; Application Data</h3>
+              <p class="dz-row-desc">Clears all discovered jobs, applications, email logs, companies, enrichment data, and pipeline history. Profile is preserved.</p>
+            </div>
+            <div class="dz-confirm-wrap">
+              <template v-if="confirmPending === 'jobs'">
+                <span class="dz-confirm-label">Are you sure?</span>
+                <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+                <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('jobs')">Confirm</button>
+              </template>
+              <button v-else class="dz-btn-danger" @click="confirmPending = 'jobs'">Delete</button>
+            </div>
           </div>
-          <div class="dz-confirm-wrap">
-            <input
-              v-model="nukeConfirm"
-              class="dz-nuke-input"
-              placeholder="type RESET"
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button
-              class="dz-btn-nuke"
-              :disabled="nukeConfirm !== 'RESET' || isDeleting"
-              @click="executeDelete('all')"
-            >Nuke</button>
+
+          <div class="dz-row">
+            <div class="dz-row-text">
+              <h3 class="dz-row-title">Reset System Data</h3>
+              <p class="dz-row-desc">Reseeds settings from config.yaml and clears LLM scoring, location, exchange rate, and slug caches. Profile and job data are preserved.</p>
+            </div>
+            <div class="dz-confirm-wrap">
+              <template v-if="confirmPending === 'system'">
+                <span class="dz-confirm-label">Are you sure?</span>
+                <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+                <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('system')">Confirm</button>
+              </template>
+              <button v-else class="dz-btn-danger" @click="confirmPending = 'system'">Reset</button>
+            </div>
           </div>
-        </div>
-      </section>
+
+          <div class="dz-row dz-nuclear">
+            <div class="dz-row-text">
+              <h3 class="dz-row-title">Complete Reset</h3>
+              <p class="dz-row-desc">Wipes everything — profile, portfolio, jobs, applications, email logs, companies, and all system caches. Type <span class="dz-code">RESET</span> to unlock.</p>
+            </div>
+            <div class="dz-confirm-wrap">
+              <input v-model="nukeConfirm" class="dz-nuke-input" placeholder="type RESET" spellcheck="false" autocomplete="off" />
+              <button class="dz-btn-nuke" :disabled="nukeConfirm !== 'RESET' || isDeleting" @click="executeDelete('all')">Nuke</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
     </div>
   </div>
 </template>
 
 <style scoped>
+/* ------------------------------------------------------------------ */
+/* Tab bar                                                             */
+/* ------------------------------------------------------------------ */
+.tab-bar {
+  display: flex;
+  gap: 0;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.15);
+  margin-bottom: 2rem;
+}
+.tab-btn {
+  padding: 0.5rem 1.25rem;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #6b7280;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+  margin-bottom: -1px;
+}
+.tab-btn:hover { color: #9ca3af; }
+.tab-btn--active {
+  color: #00e5ff;
+  border-bottom-color: #00e5ff;
+}
+
 .input {
   background-color: #07070f;
   border: 1px solid rgba(8, 145, 178, 0.4);
@@ -583,6 +696,140 @@ onMounted(loadSettings)
   box-shadow: 0 0 4px rgba(0, 229, 255, 0.3);
 }
 .btn-primary:hover { background-color: rgba(22, 78, 99, 0.5); }
+
+/* ------------------------------------------------------------------ */
+/* Credentials                                                         */
+/* ------------------------------------------------------------------ */
+.cred-unavailable {
+  background-color: rgba(255, 171, 0, 0.06);
+  border: 1px solid rgba(255, 171, 0, 0.35);
+  border-radius: 0.375rem;
+  padding: 0.75rem 1rem;
+  color: rgba(255, 171, 0, 0.85);
+}
+
+.cred-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.625rem 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.cred-row:last-child { border-bottom: none; }
+
+.cred-label-col {
+  display: flex;
+  flex-direction: column;
+  width: 10rem;
+  flex-shrink: 0;
+}
+
+.cred-badge {
+  width: 6rem;
+  flex-shrink: 0;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+.cred-badge-set   { color: #39ff14; }
+.cred-badge-unset { color: rgba(255, 171, 0, 0.75); }
+
+.cred-input-group {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex: 1;
+}
+
+.cred-input-wrap {
+  position: relative;
+  flex: 1;
+}
+
+.cred-input {
+  width: 100%;
+  background-color: #07070f;
+  border: 1px solid rgba(8, 145, 178, 0.4);
+  border-radius: 0.25rem;
+  padding: 0.3rem 2rem 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  color: #f3f4f6;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+}
+.cred-input::placeholder { color: #374151; }
+.cred-input:focus {
+  outline: none;
+  border-color: #00e5ff;
+  box-shadow: 0 0 0 1px #00e5ff;
+}
+
+.cred-eye {
+  position: absolute;
+  right: 0.4rem;
+  top: 50%;
+  transform: translateY(-50%);
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 0;
+  opacity: 0.5;
+}
+.cred-eye:hover { opacity: 1; }
+
+.cred-btn-save {
+  padding: 0.3rem 0.65rem;
+  background-color: rgba(22, 78, 99, 0.3);
+  border: 1px solid rgba(0, 229, 255, 0.5);
+  color: #00e5ff;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.cred-btn-save:hover:not(:disabled) { background-color: rgba(22, 78, 99, 0.5); }
+.cred-btn-save:disabled { opacity: 0.3; cursor: not-allowed; }
+
+.cred-btn-clear {
+  padding: 0.3rem 0.65rem;
+  background-color: rgba(185, 28, 28, 0.15);
+  border: 1px solid rgba(224, 64, 251, 0.4);
+  color: #e040fb;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.cred-btn-clear:hover { background-color: rgba(185, 28, 28, 0.3); }
+
+.cred-btn-cancel {
+  padding: 0.3rem 0.55rem;
+  background: transparent;
+  border: 1px solid rgba(107, 114, 128, 0.4);
+  color: #6b7280;
+  font-family: 'Rajdhani', sans-serif;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0.25rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+.cred-btn-cancel:hover { border-color: #9ca3af; color: #9ca3af; }
 
 /* ------------------------------------------------------------------ */
 /* Danger Zone                                                         */

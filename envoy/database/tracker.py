@@ -1056,6 +1056,8 @@ class DatabaseTracker:
         _add("discovery.sources.executive_placements", config.discovery.sources.executive_placements)
         _add("discovery.sources.emerge",              config.discovery.sources.emerge)
         _add("discovery.sources.hire_resolve",        config.discovery.sources.hire_resolve)
+        _add("discovery.sources.wellfound",           config.discovery.sources.wellfound)
+        _add("discovery.sources.peopleperhour",       config.discovery.sources.peopleperhour)
 
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
@@ -1438,7 +1440,7 @@ class DatabaseTracker:
             if row is None:
                 return None
             d = dict(row)
-            for field in ("summary_json", "stage_timings_json", "errors_json"):
+            for field in ("summary_json", "stage_timings_json", "errors_json", "steps_json"):
                 raw = d.pop(field, None)
                 key = field.replace("_json", "")
                 if raw:

@@ -270,6 +270,13 @@ class AnswerResolver:
     def _level1_profile(self, question: FormQuestion, job: dict) -> Resolution | None:
         label_lower = question.label.lower()
 
+        # Special case: PPH bid amount — pre-fill from posted job budget
+        if "bid amount" in label_lower:
+            budget = job.get("salary_max") or job.get("salary_min")
+            if budget:
+                return Resolution(answer=str(int(budget)), confidence=0.8, source="profile")
+            return None  # optional field — falls through to skipped
+
         # Special case: referral source ("how did you hear about us?")
         # Priority: settings override → board name → "Job Application Agent"
         if any(kw in label_lower for kw in ("hear about", "referral", "how did you")):

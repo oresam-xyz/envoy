@@ -71,6 +71,19 @@ def _apply_hard_score_caps(score: float, job, candidate) -> float:
             )
             return 0.30
 
+    # Freelancer.com: extremely saturated + stale projects are not worth bidding on
+    if getattr(job, "source", None) == "freelancer":
+        raw = getattr(job, "raw", None) or {}
+        bid_count = raw.get("bid_count", 0) or 0
+        age_h = raw.get("project_age_hours", 0) or 0
+        if bid_count >= 50 and age_h >= 168:   # 50+ bids AND >7 days old
+            if score > 0.20:
+                logger.debug(
+                    "Hard cap applied (freelancer dead project — %d bids, %.0fh old): %.2f → 0.20",
+                    bid_count, age_h, score,
+                )
+                return 0.20
+
     return score
 
 # Skip LLM if the description is shorter than this — nothing useful to read
@@ -206,6 +219,30 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         if parts:
             company_lines = "\nCOMPANY DATA:\n" + "\n".join(f"  - {p}" for p in parts)
 
+    # Freelancer.com competition signals (project-level, stored in job.raw)
+    freelancer_competition_block = ""
+    if getattr(job, "source", None) == "freelancer":
+        raw = getattr(job, "raw", None) or {}
+        comp_parts: list[str] = []
+        bid_count = raw.get("bid_count")
+        age_h = raw.get("project_age_hours")
+        pct_exp = raw.get("pct_high_experience")
+        avg_rating = raw.get("avg_competitor_rating")
+        if bid_count is not None:
+            comp_parts.append(f"Total bids: {bid_count}")
+        if age_h is not None:
+            age_label = f"{age_h:.0f}h" if age_h < 72 else f"{age_h / 24:.1f} days"
+            comp_parts.append(f"Project age: {age_label}")
+        if pct_exp is not None:
+            comp_parts.append(f"High-experience bidders (20+ reviews): {pct_exp:.0%}")
+        if avg_rating is not None:
+            comp_parts.append(f"Avg competitor rating: {avg_rating:.2f}/5")
+        if comp_parts:
+            freelancer_competition_block = (
+                "\nFREELANCER COMPETITION DATA:\n"
+                + "\n".join(f"  - {c}" for c in comp_parts)
+            )
+
     salary_str = "not specified"
     if job.salary_min is not None or job.salary_max is not None:
         lo = job.salary_min or job.salary_max
@@ -231,7 +268,8 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         f"  - Experience: {candidate.years_of_experience} years\n"
         f"  - Looking for: {(getattr(candidate, 'role_description', None) or '')[:300]}\n"
         f"{location_line}\n"
-        f"{company_lines}\n\n"
+        f"{company_lines}"
+        f"{freelancer_competition_block}\n\n"
         f"JOB: {job.title} at {job.company_name}\n"
         f"Location: {job.location or 'unspecified'} | Remote: {job.remote}\n"
         f"Salary: {salary_str}\n\n"
@@ -271,7 +309,10 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "inside_ir35: true=inside IR35, false=outside, null=not applicable.\n"
         "5. SKILLS: list up to 15 specific technical skills, tools, or technologies "
         "explicitly required or strongly preferred (e.g. Python, React, Kubernetes, dbt). "
-        "Use short canonical names. Omit soft skills and generic terms like 'communication'."
+        "Use short canonical names. Omit soft skills and generic terms like 'communication'.\n"
+        "Note: for Freelancer marketplace projects, FREELANCER COMPETITION DATA shows how "
+        "saturated the project is. Many bids from highly-rated freelancers on an old project "
+        "signals low win probability — factor this into your score."
     )
 
     schema = {

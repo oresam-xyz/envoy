@@ -32,6 +32,8 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "unknown_ats":        ("🔧", "Unknown ATS",         False),
     # Review queue — item needs candidate attention before sending
     "review_needed":      ("👀", "Review Needed",       False),
+    # PeoplePerHour — high-score project match discovered
+    "pph_match":          ("💼", "PPH Match",            False),
 }
 
 # Silent categories — never post

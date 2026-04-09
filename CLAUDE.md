@@ -86,7 +86,9 @@ dependency in core infrastructure.
 | 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
 | RQ    | Review Queue — Human-in-the-loop UI  | Complete    | —        |
 | OZ    | OfferZen Visibility Monitor          | Complete    | —        |
+| PPH   | PeoplePerHour Discovery + Proposals  | Complete    | —        |
 | WF    | Wellfound Discovery Adapter          | Complete    | —        |
+| FL    | Freelancer.com Discovery + ATS Adapter | Complete  | —        |
 | DC    | Data Controls — Backup + Delete      | Complete    | —        |
 
 Always check this table before starting work. Do not implement ahead of the
@@ -532,6 +534,90 @@ Chrome restarts.
 `CandidateProfile.roles` (search terms), `wellfound_role_slugs` DB table.
 **Credentials:** Wellfound login via persistent Chrome profile — no separate credential entry needed.
 **Adapter:** `envoy/discovery/adapters/wellfound.py` (`name = "wellfound"`).
+
+### PeoplePerHour Discovery + Proposals (Phase PPH)
+
+PeoplePerHour (PPH) is a UK-based freelance marketplace. Adapter discovers open
+projects via keyword search, filters vague briefs, and generates a proposal for
+human review — no automated submission (PPH requires proposal credits).
+
+**Bot level:** 1 — plain httpx, server-side rendered HTML, no bot detection.
+
+**Discovery URL:** `https://www.peopleperhour.com/freelance-jobs?search={term}&sort=latest&location=remote&page={n}`
+
+**Two-pass approach:**
+1. Search results page → collect job URLs + basic info (~20 per page)
+2. Per-job detail page → full description, GBP budget, experience level, tags
+   (needed for LLM scoring and vague-brief detection)
+
+**Vague requirement filter:** Applied after detail fetch, before DB write.
+Hard-drops listings with < 150 chars description OR matching regex patterns for
+briefs that defer all requirements ("I'll give you the material", "TBD", "details
+to follow"). Heuristic-only — keeps discovery fast.
+
+**Proposal flow:**
+- `PeoplePerHourATSAdapter.get_form()` returns a two-field `FormSpec`:
+  - `proposal_text` (textarea, "Proposal (cover letter)") — label triggers
+    ApplicationRunner step 9's cover letter auto-inject
+  - `bid_amount` (input_text, optional) — pre-filled from posted budget via
+    resolver L1 `bid_amount` special case in `_level1_profile()`
+- No `submit()` — all PPH applications land in `awaiting_approval`; candidate
+  reviews, edits, then pastes into PPH manually (preserving proposal credits)
+
+**Discord notification:** After scoring, `_notify_pph_matches()` in the orchestrator
+queries for newly discovered PPH jobs scoring ≥ `min_match_score` (within 1 hour)
+and fires a `💼 PPH Match` Discord ping with score + budget.
+
+**Job ID:** numeric suffix from URL (`pph_{id}`). `currency = "GBP"` (from detail
+page £ value). `remote = True` always (only remote search is used).
+
+**Key dependencies:** `httpx`, `beautifulsoup4`, `envoy/ats/resolver.py` (bid_amount L1),
+`envoy/email/notifier.py` (pph_match category).
+**Files:** `envoy/discovery/adapters/peopleperhour.py`, `envoy/ats/peopleperhour.py`.
+
+### Freelancer.com Discovery + ATS Adapter (Phase FL)
+
+Freelancer.com is the world's largest freelance marketplace. Projects are discovered via
+the unauthenticated public REST API — no browser, no credentials required (Level 1 httpx).
+
+**Key constraint:** Bidding costs Connects (6/month on free tier, each bid uses credits).
+**Never auto-bids.** All applications land in `awaiting_approval`. Candidate reviews the
+LLM-drafted proposal and submits manually to preserve Connect budget.
+
+**Discovery flow:**
+1. `CandidateProfile.roles` keywords → skill tag IDs via static `_SKILL_KEYWORD_MAP`
+   (e.g. "python" → [13, 113], "react" → [759])
+2. `GET /api/projects/0.1/projects/active/?jobs[]={skill_id}&limit=100&offset={n}` per skill ID
+3. Filter: `local=False`, not expired (`time_submitted + bidperiod*86400 < now`)
+4. Dedup across skill IDs by `external_id = "freelancer_{project_id}"`
+5. For projects ≤72h old: fetch top-20 bids → compute competition signals stored in `job.raw`
+6. Older projects: `pct_high_experience` and `avg_competitor_rating` left as `None` (no bids call)
+
+**Competition signals (`job.raw`):**
+- `bid_count` — total bids on the project
+- `project_age_hours` — hours since `time_submitted`
+- `pct_high_experience` — fraction of top-20 bidders with ≥20 reviews (72h gate)
+- `avg_competitor_rating` — mean overall rating of top-20 bidders (72h gate)
+- `recommended_bid` — Freelancer's suggested bid amount (from `bid_stats.bid_avg`)
+- `budget_type` — `"fixed"` or `"hourly"`
+
+**LLM scoring integration:**
+- Competition block injected as `FREELANCER COMPETITION DATA:` section in `analyse_job_llm()` prompt
+- Hard cap: `bid_count >= 50 AND project_age_hours >= 168` → score capped at 0.20
+  (dead project — too many experienced bidders, too stale to win)
+
+**`company_name`:** always `None` — Freelancer hides client identity by design.
+`role_type` is always `"contract"` — all Freelancer projects are freelance engagements.
+
+**ATS classifier:** `"freelancer.com/projects/"` in URL → `"freelancer"`.
+
+**Config (`discovery.freelancer`):**
+- `max_pages: int = 3` — pages per skill ID (~100 projects/page)
+- `max_jobs: int = 60` — cap per skill ID
+
+**Key dependencies:** `httpx`, `envoy/scoring/llm_fit.py` (competition injection),
+`CandidateProfile.roles` (search terms → skill ID mapping).
+**Files:** `envoy/discovery/adapters/freelancer.py`, `envoy/ats/freelancer.py`.
 
 ### Review Queue — Human-in-the-loop UI (Phase RQ)
 
@@ -1866,6 +1952,10 @@ shifts toward longer specs (e.g. firmware/embedded roles).
 - `run_discovery(config, db) -> dict` public interface must remain stable
 - Stubs must be clearly marked `# TODO Phase X.Y: description`
 - Integration tests marked `@pytest.mark.integration` — never run in CI automatically
+- **New discovery source checklist** — when adding a discovery adapter, three files must all be updated together or the dashboard toggle will be silently ignored at runtime:
+  1. `envoy/database/tracker.py` — `seed_settings_from_config()`: add `_add("discovery.sources.<name>", config.discovery.sources.<name>)`
+  2. `envoy/config.py` — `load_config_from_db()`: add `s.<name> = get("discovery.sources.<name>", s.<name>)`
+  3. `dashboard/api/routes/settings.py` — `_SOURCE_KEYS` tuple: add `"<name>"`
 
 ### Prompt Injection — Email Processing
 Email content is untrusted external input fed directly to the LLM. The

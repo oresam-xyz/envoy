@@ -44,6 +44,8 @@ discovery:
     emerge: true                 # SA IT recruitment agency — Level 1 scraping + Playwright apply
     hire_resolve: true           # SA recruiter — WP REST API discovery + Simplify HR apply (Level 1)
     wellfound: false             # Wellfound startups — Playwright required, disabled until Chrome session logged in
+    peopleperhour: false         # PPH freelance marketplace — Level 1 scraping, proposal generation
+    freelancer: false            # Freelancer.com marketplace — Level 1 REST API, manual-approve only
   smartrecruiters:
     location: ""            # e.g. "South Africa" — passed as ?location= param
     results_wanted: 100     # per candidate role; max 100 per API page
@@ -76,6 +78,12 @@ discovery:
     remote_only: true       # use /role/r/ (remote) vs /role/ (all locations)
     max_pages: 3            # pages per role slug (~25-30 jobs/page)
     min_contact_confidence: 0.70  # minimum confidence for mailto: apply URL
+  peopleperhour:
+    max_pages: 3            # pages per search term (~20 jobs/page = 60 max)
+    max_jobs: 60            # cap per search term
+  freelancer:
+    max_pages: 3            # pages per skill ID (~100 projects/page = 300 max)
+    max_jobs: 60            # cap per skill ID
 enrichment:
   providers:
     web_search: true          # DuckDuckGo news + LLM signal extraction — Phase 2.2a.2
@@ -83,7 +91,6 @@ enrichment:
 offerzen:
   enabled: true           # set true to enable visibility monitoring + auto-reapply
   slug: "samuel-oregan"   # candidate slug from offerzen.com/candidate/{slug}/dashboard
-  check_interval_hours: 12
   candidate_name: "Samuel"  # name used in TA email sign-off
 
 scoring:

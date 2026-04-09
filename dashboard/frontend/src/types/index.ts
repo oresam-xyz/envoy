@@ -360,6 +360,7 @@ export interface DiscoverySources {
   emerge: boolean
   hire_resolve: boolean
   wellfound: boolean
+  peopleperhour: boolean
 }
 
 export interface Settings {
@@ -376,7 +377,6 @@ export interface Settings {
   }
   application: {
     referral_source: string
-    mode: 'auto' | 'manual'
   }
   discovery?: {
     sources: DiscoverySources

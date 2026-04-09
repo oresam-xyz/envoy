@@ -83,6 +83,14 @@ def classify_ats(apply_url: str) -> str:
     if "hireresolve.simplify.hr" in host:
         return "hire_resolve"
 
+    # Freelancer.com — project page IS the apply URL
+    if "freelancer.com/projects/" in apply_url:
+        return "freelancer"
+
+    # PeoplePerHour — job detail page IS the apply URL
+    if "peopleperhour.com/freelance-jobs/" in apply_url:
+        return "peopleperhour"
+
     # Mock board (local testing) — check host:port
     if parsed.netloc.startswith("localhost:8889") or parsed.netloc.startswith("127.0.0.1:8889"):
         return "mock_board"

@@ -92,6 +92,16 @@ class HireResolveConfig(BaseModel):
     max_jobs: int = Field(default=100, ge=1)
 
 
+class PeoplePerHourConfig(BaseModel):
+    max_pages: int = Field(default=3, ge=1)   # pages per search term (~20 jobs/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per search term
+
+
+class FreelancerConfig(BaseModel):
+    max_pages: int = Field(default=3, ge=1)   # pages per skill ID (~100 projects/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per skill ID
+
+
 class HNWhoIsHiringConfig(BaseModel):
     months_back: int = Field(default=1, ge=0, le=6)
 
@@ -121,6 +131,8 @@ class DiscoverySourcesConfig(BaseModel):
     emerge: bool = False
     hire_resolve: bool = False
     wellfound: bool = False   # Playwright required — persistent Chrome session
+    peopleperhour: bool = False  # PPH freelance marketplace — Level 1 httpx scraping
+    freelancer: bool = False     # Freelancer.com marketplace — Level 1 REST API, manual-approve only
 
 
 class IPRotationConfig(BaseModel):
@@ -149,6 +161,8 @@ class DiscoveryConfig(BaseModel):
     hire_resolve: HireResolveConfig = Field(default_factory=HireResolveConfig)
     hn_who_is_hiring: HNWhoIsHiringConfig = Field(default_factory=HNWhoIsHiringConfig)
     wellfound: WellfoundConfig = Field(default_factory=WellfoundConfig)
+    peopleperhour: PeoplePerHourConfig = Field(default_factory=PeoplePerHourConfig)
+    freelancer: FreelancerConfig = Field(default_factory=FreelancerConfig)
 
 
 class EnrichmentProvidersConfig(BaseModel):
@@ -199,7 +213,6 @@ class BrowserConfig(BaseModel):
 class OfferZenConfig(BaseModel):
     enabled: bool = False
     slug: str = ""
-    check_interval_hours: Annotated[int, Field(ge=1)] = 12
     candidate_name: str = "Samuel"
 
 
@@ -259,6 +272,9 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.executive_placements = get("discovery.sources.executive_placements", s.executive_placements)
     s.emerge               = get("discovery.sources.emerge",               s.emerge)
     s.hire_resolve         = get("discovery.sources.hire_resolve",         s.hire_resolve)
+    s.wellfound            = get("discovery.sources.wellfound",            s.wellfound)
+    s.peopleperhour        = get("discovery.sources.peopleperhour",        s.peopleperhour)
+    s.freelancer           = get("discovery.sources.freelancer",           s.freelancer)
 
     return cfg
 

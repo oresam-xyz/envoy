@@ -30,7 +30,7 @@ _CONTRACT_WEIGHT_KEYS = ("rate_vs_market", "contract_length_score", "extension_l
 _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
-    "wellfound",
+    "wellfound", "peopleperhour",
 )  # mock_board excluded — dev-only
 
 
@@ -68,7 +68,6 @@ def _read_settings(db: DatabaseTracker) -> dict:
         },
         "application": {
             "referral_source": get("application.referral_source", ""),
-            "mode": get("application.mode", "manual"),
         },
         "discovery": {
             "sources": {k: get(f"discovery.sources.{k}", False) for k in _SOURCE_KEYS},
@@ -191,11 +190,6 @@ async def put_settings(
     application = body.get("application", {})
     if "referral_source" in application:
         db.set_setting("application.referral_source", application["referral_source"])
-    if "mode" in application:
-        val = application["mode"]
-        if val not in ("auto", "manual"):
-            raise HTTPException(status_code=422, detail=["application.mode must be 'auto' or 'manual'"])
-        db.set_setting("application.mode", val)
 
     sources = body.get("discovery", {}).get("sources", {})
     for key in _SOURCE_KEYS:

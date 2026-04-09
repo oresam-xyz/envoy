@@ -686,6 +686,12 @@ def apply_orchestrator_migration(db_path: Path) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_run_events_run_id ON run_events(run_id)"
         )
+        # steps_json — stores the subset of stages requested for targeted runs (NULL = full cycle)
+        existing_run_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(orchestrator_runs)")
+        }
+        if "steps_json" not in existing_run_cols:
+            conn.execute("ALTER TABLE orchestrator_runs ADD COLUMN steps_json TEXT")
         conn.commit()
     finally:
         conn.close()
