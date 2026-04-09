@@ -14,12 +14,13 @@ Flow:
   6. Older projects still stored but competition signal fields will be None
 
 Competition signals (job.raw):
-  bid_count              int    total bids on project
+  bid_count              int    total bids on project (from bid_stats — no extra API call)
   project_age_hours      float  hours since time_submitted
-  pct_high_experience    float  fraction of top-20 bidders with 20+ reviews (72h only)
-  avg_competitor_rating  float  mean overall rating of top-20 bidders (72h only)
-  recommended_bid        float | None  Freelancer's suggested bid amount
+  recommended_bid        float | None  avg bid amount from bid_stats.bid_avg
   budget_type            "fixed" | "hourly"
+
+Note: bidder experience/rating data requires authentication and is not available
+on the free unauthenticated API — bid_count + age are the primary competition signals.
 
 NOTE: Never auto-bids. Bidding costs Connects (paid credits). Manual-approve
 only — see envoy/ats/freelancer.py.
@@ -55,8 +56,6 @@ _TIMEOUT = 20.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
 _PAGE_DELAY = 0.3       # seconds between pagination requests
-_BIDS_DELAY = 0.5       # seconds between per-project bids requests
-_RECENCY_GATE_HOURS = 72  # only fetch bids for projects newer than this
 
 _USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -96,6 +95,21 @@ def _keywords_to_skill_ids(roles: list[str]) -> list[int]:
             if keyword in lower:
                 skill_ids.update(ids)
     return list(skill_ids)
+
+
+def _extract_competition(project: dict, age_h: float) -> dict:
+    """Build competition signals from project-level data only.
+
+    Bidder experience/rating fields require auth and are not available on the
+    free unauthenticated API — bid_count and bid_avg are reliably populated.
+    """
+    bid_stats = project.get("bid_stats") or {}
+    return {
+        "bid_count": bid_stats.get("bid_count") or 0,
+        "project_age_hours": round(age_h, 1),
+        "recommended_bid": bid_stats.get("bid_avg"),
+        "budget_type": "hourly" if project.get("type") == "hourly" else "fixed",
+    }
 
 
 def _project_age_hours(time_submitted: int) -> float:
@@ -242,80 +256,16 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
 
         projects = projects[:max_jobs]
 
-        # Fetch competition signals for recent projects
+        # Build competition signals from project-level data (no extra API calls needed)
         jobs: list[Job] = []
         for project in projects:
             age_h = _project_age_hours(project.get("time_submitted", 0))
-            competition: dict = self._fetch_competition(project, age_h)
+            competition = _extract_competition(project, age_h)
             job = self._project_to_job(project, age_h, competition)
             if job is not None:
                 jobs.append(job)
 
         return jobs
-
-    def _fetch_competition(self, project: dict, age_h: float) -> dict:
-        """Fetch bid competition signals for recent projects only."""
-        project_id = project.get("id")
-        bid_count = project.get("bid_stats", {}).get("bid_count") or 0
-
-        base = {
-            "bid_count": bid_count,
-            "project_age_hours": round(age_h, 1),
-            "pct_high_experience": None,
-            "avg_competitor_rating": None,
-            "recommended_bid": project.get("bid_stats", {}).get("bid_avg"),
-            "budget_type": "hourly" if project.get("type") == "hourly" else "fixed",
-        }
-
-        if age_h > _RECENCY_GATE_HOURS:
-            # Older project — skip bids API call, save quota
-            return base
-
-        if not project_id or not bid_count:
-            return base
-
-        # Fetch top-20 bids
-        params = {
-            "limit": 20,
-            "order_by": "recommended",
-            "webapp": "1",
-            "compact": "true",
-        }
-        data = self._get_json(f"{_API_BASE}/projects/{project_id}/bids/", params)
-        time.sleep(_BIDS_DELAY)
-
-        if data is None:
-            return base
-
-        bids = data.get("result", {}).get("bids", [])
-        if not bids:
-            return base
-
-        # Compute competitor experience signals from bid data
-        high_exp_count = 0
-        ratings: list[float] = []
-
-        for bid in bids:
-            bidder = bid.get("bidder_details") or {}
-            if not bidder:
-                continue
-
-            # Review count as proxy for experience
-            review_count = bidder.get("reviews", {}).get("reviews_count", 0) or 0
-            if review_count >= 20:
-                high_exp_count += 1
-
-            # Overall rating
-            rating = bidder.get("reviews", {}).get("overall") or 0
-            if rating > 0:
-                ratings.append(float(rating))
-
-        if bids:
-            base["pct_high_experience"] = round(high_exp_count / len(bids), 3)
-        if ratings:
-            base["avg_competitor_rating"] = round(sum(ratings) / len(ratings), 2)
-
-        return base
 
     def _project_to_job(self, p: dict, age_h: float, competition: dict) -> Job | None:
         """Convert a Freelancer project dict to a Job model."""

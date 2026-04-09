@@ -24,6 +24,10 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │  │ exec_placements  │ │    └──────────────────────────────────┘  │
 │  │ hire_resolve     │ │              │                            │
 │  │ emerge (SA)      │ │              │                            │
+│  │ wellfound        │ │              │                            │
+│  │ peopleperhour    │ │              │                            │
+│  │ freelancer       │ │              │                            │
+│  │ hn_who_is_hiring │ │              │                            │
 │  │ mock_board (dev) │ │              │                            │
 │  └──────────────────┘ │              │                            │
 │                        └──────────────┘                           │
@@ -77,19 +81,25 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │  ApplicationRunner                         AnswerResolver        │
 │    pending                                   L1  profile    1.0  │
 │      │                                       L2a learned    0.9  │
-│      ▼  get_form()                           L2b LLM match  0.85 │
-│    form_fetched                              L3  LLM gen    0.7  │
-│      │                                       L4  blocked         │
-│      ▼  resolve answers                            │              │
-│    ready_to_submit ──────────────────────► needs_input           │
-│      │  submit()                           (dashboard resolves)  │
-│      ▼                                                            │
-│    submitted                                                      │
-│      │  stored: submitted_form_json + tailored_cv_json           │
+│      ├─► unknown_ats  (no adapter found)     L2b LLM match  0.85 │
+│      │                                       L3  LLM gen    0.7  │
+│      ▼  get_form()                           L4  blocked         │
+│    form_fetched                                    │              │
+│      │  resolve answers                            │              │
+│      │  tailor CV + cover letter (best-effort)     │              │
+│      ├──────────────────────────────────────► needs_input        │
+│      ▼                                        (dashboard resolves)│
+│    ready_to_submit                                                │
+│      │                                                            │
+│      ▼  (runner stops here — manual apply via dashboard)         │
+│    awaiting_approval ──── approve ──► submitted                  │
+│                      └─── reject ──► rejected                    │
+│      stored: submitted_form_json + tailored_cv_json              │
 │                                                                   │
 │  ATS adapters: mock_board · greenhouse · lever · pnet            │
 │               careerjunction · exec_placements · hire_resolve    │
 │               emerge · smartrecruiters · email (mailto:)         │
+│               wellfound · peopleperhour · freelancer             │
 │  Browser: Chrome persistent profile (port 9222)                  │
 │  CAPTCHA: Turnstile (2captcha) · reCAPTCHA (vision LLM)         │
 │  LLM: Ollama :11434  qwen2.5:7b   (answer gen + CV tailoring)   │

@@ -590,21 +590,22 @@ LLM-drafted proposal and submits manually to preserve Connect budget.
 2. `GET /api/projects/0.1/projects/active/?jobs[]={skill_id}&limit=100&offset={n}` per skill ID
 3. Filter: `local=False`, not expired (`time_submitted + bidperiod*86400 < now`)
 4. Dedup across skill IDs by `external_id = "freelancer_{project_id}"`
-5. For projects ≤72h old: fetch top-20 bids → compute competition signals stored in `job.raw`
-6. Older projects: `pct_high_experience` and `avg_competitor_rating` left as `None` (no bids call)
+5. Competition signals extracted from project-level `bid_stats` — no extra API calls
 
 **Competition signals (`job.raw`):**
-- `bid_count` — total bids on the project
+- `bid_count` — total bids on the project (from `bid_stats.bid_count`)
 - `project_age_hours` — hours since `time_submitted`
-- `pct_high_experience` — fraction of top-20 bidders with ≥20 reviews (72h gate)
-- `avg_competitor_rating` — mean overall rating of top-20 bidders (72h gate)
-- `recommended_bid` — Freelancer's suggested bid amount (from `bid_stats.bid_avg`)
+- `recommended_bid` — avg bid amount (from `bid_stats.bid_avg`)
 - `budget_type` — `"fixed"` or `"hourly"`
+
+Note: per-bidder experience/rating data (`pct_high_experience`, `avg_competitor_rating`)
+requires authentication and is not available on the free unauthenticated API.
 
 **LLM scoring integration:**
 - Competition block injected as `FREELANCER COMPETITION DATA:` section in `analyse_job_llm()` prompt
+- `bid_count` labelled with saturation tier: `low competition` (<20), `competitive` (20–49), `saturated` (≥50)
 - Hard cap: `bid_count >= 50 AND project_age_hours >= 168` → score capped at 0.20
-  (dead project — too many experienced bidders, too stale to win)
+  (dead project — too many bidders, too stale to win)
 
 **`company_name`:** always `None` — Freelancer hides client identity by design.
 `role_type` is always `"contract"` — all Freelancer projects are freelance engagements.

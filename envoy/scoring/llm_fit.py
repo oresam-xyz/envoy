@@ -226,17 +226,15 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         comp_parts: list[str] = []
         bid_count = raw.get("bid_count")
         age_h = raw.get("project_age_hours")
-        pct_exp = raw.get("pct_high_experience")
-        avg_rating = raw.get("avg_competitor_rating")
+        recommended_bid = raw.get("recommended_bid")
         if bid_count is not None:
-            comp_parts.append(f"Total bids: {bid_count}")
+            saturation = "saturated" if bid_count >= 50 else ("competitive" if bid_count >= 20 else "low competition")
+            comp_parts.append(f"Total bids: {bid_count} ({saturation})")
         if age_h is not None:
             age_label = f"{age_h:.0f}h" if age_h < 72 else f"{age_h / 24:.1f} days"
             comp_parts.append(f"Project age: {age_label}")
-        if pct_exp is not None:
-            comp_parts.append(f"High-experience bidders (20+ reviews): {pct_exp:.0%}")
-        if avg_rating is not None:
-            comp_parts.append(f"Avg competitor rating: {avg_rating:.2f}/5")
+        if recommended_bid is not None:
+            comp_parts.append(f"Avg bid amount: {recommended_bid:.0f} {getattr(job, 'currency', '')}")
         if comp_parts:
             freelancer_competition_block = (
                 "\nFREELANCER COMPETITION DATA:\n"
@@ -296,6 +294,11 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "       −0.10 if role has timezone/location constraint incompatible with remote candidate\n"
         f"       −0.10 if role explicitly requires >{candidate.years_of_experience + 2} years experience\n"
         "       −0.10 per key skill confirmed absent from the candidate skills list (verify before applying)\n"
+        + (
+            "       −0.20 if FREELANCER COMPETITION DATA shows 50+ bids (project is saturated — win probability very low)\n"
+            "       −0.10 if FREELANCER COMPETITION DATA shows 20–49 bids (competitive — apply penalty)\n"
+            if freelancer_competition_block else ""
+        ) +
         "     score = base − penalties (floor 0.10). Round to nearest 0.05.\n\n"
         "2. REASONING: one sentence — ceiling letter (if any) or base tier used, and primary factor.\n"
         "3. ROLE TYPE: most jobs are permanent. Use 'permanent' unless the description explicitly mentions "
@@ -309,10 +312,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "inside_ir35: true=inside IR35, false=outside, null=not applicable.\n"
         "5. SKILLS: list up to 15 specific technical skills, tools, or technologies "
         "explicitly required or strongly preferred (e.g. Python, React, Kubernetes, dbt). "
-        "Use short canonical names. Omit soft skills and generic terms like 'communication'.\n"
-        "Note: for Freelancer marketplace projects, FREELANCER COMPETITION DATA shows how "
-        "saturated the project is. Many bids from highly-rated freelancers on an old project "
-        "signals low win probability — factor this into your score."
+        "Use short canonical names. Omit soft skills and generic terms like 'communication'."
     )
 
     schema = {
