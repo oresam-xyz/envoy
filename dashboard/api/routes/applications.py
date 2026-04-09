@@ -8,7 +8,6 @@ POST /api/applications/{id}/reject
 
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -25,10 +24,6 @@ router = APIRouter()
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _fingerprint(label: str) -> str:
-    return hashlib.sha256(label.lower().strip().encode()).hexdigest()
 
 
 # ------------------------------------------------------------------
@@ -295,7 +290,6 @@ async def resolve_application(
         )
 
     now = _now()
-    propagated = 0
 
     # Pre-read LLM settings for _normalize calls
     cfg = db.get_settings()
@@ -334,18 +328,6 @@ async def resolve_application(
                 """,
                 (normalized, now, item.blocked_question_id),
             )
-            fingerprint = _fingerprint(bq["question_label"])
-            db.save_learned_answer(
-                fingerprint=fingerprint,
-                label=bq["question_label"],
-                field_type=bq["field_type"],
-                answer_value=normalized,
-                answer_raw=item.answer,
-                source="user_input",
-            )
-            propagated += _propagate_answer(
-                conn, db, fingerprint, bq["question_label"], normalized, bq["field_type"], app_id, now
-            )
 
     conn.commit()
 
@@ -379,7 +361,6 @@ async def resolve_application(
     return {
         "state": updated_app["state"] if updated_app else "ready_to_submit",
         "remaining_blocked": remaining,
-        "propagated_to": propagated,
     }
 
 
@@ -441,66 +422,6 @@ async def reject_application(
         )
         conn.commit()
     return {"state": "rejected"}
-
-
-def _propagate_answer(
-    conn,
-    db: DatabaseTracker,
-    fingerprint: str,
-    question_label: str,
-    answer_value: str,
-    field_type: str,
-    skip_app_id: int,
-    now: str,
-) -> int:
-    """Auto-resolve identical blocked questions across other needs_input applications.
-
-    Returns the number of other applications that had at least one question resolved.
-    """
-    import logging
-    logger = logging.getLogger(__name__)
-
-    rows = conn.execute(
-        """
-        SELECT bq.id, bq.application_id, bq.question_label
-        FROM blocked_questions bq
-        JOIN applications a ON bq.application_id = a.id
-        WHERE bq.status = 'pending'
-          AND bq.application_id != ?
-          AND COALESCE(a.state, 'pending') = 'needs_input'
-        """,
-        (skip_app_id,),
-    ).fetchall()
-
-    resolved_apps: set[int] = set()
-    for row in rows:
-        if _fingerprint(row["question_label"]) != fingerprint:
-            continue
-        conn.execute(
-            """
-            UPDATE blocked_questions
-            SET resolved_answer = ?, resolved_at = ?, status = 'resolved'
-            WHERE id = ?
-            """,
-            (answer_value, now, row["id"]),
-        )
-        resolved_apps.add(row["application_id"])
-
-    for app_id in resolved_apps:
-        pending_required = conn.execute(
-            """
-            SELECT COUNT(*) FROM blocked_questions
-            WHERE application_id = ? AND required = 1 AND status = 'pending'
-            """,
-            (app_id,),
-        ).fetchone()[0]
-        if pending_required == 0:
-            try:
-                db.update_application_state(app_id, "ready_to_submit")
-            except ValueError:
-                logger.debug("Application %d already past needs_input", app_id)
-
-    return len(resolved_apps)
 
 
 # ------------------------------------------------------------------

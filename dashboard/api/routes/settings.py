@@ -258,11 +258,10 @@ def _delete_rows(conn: sqlite3.Connection, *tables: str) -> dict[str, int]:
 
 
 def _delete_candidate(conn: sqlite3.Connection) -> dict[str, int]:
-    """Profile, portfolio, answer bank, blocked questions."""
+    """Profile, portfolio, blocked questions."""
     result = _delete_rows(
         conn,
         "blocked_questions",
-        "learned_answers",
         "portfolio_items",
         "candidate_profile",
     )

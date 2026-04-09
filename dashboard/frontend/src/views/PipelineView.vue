@@ -68,7 +68,7 @@ const emailCount = ref(0)
 
 const PER_PAGE = 50
 
-const showDiscoveryColumns = computed(() => activeTab.value === 'all' || activeTab.value === 'discovered')
+const showDiscoveryColumns = computed(() => activeTab.value === 'all' || activeTab.value === 'discovered' || activeTab.value === 'qualifying')
 const showAppliedColumns = computed(() => activeTab.value === 'applied' || activeTab.value === 'active')
 
 // ── helpers ────────────────────────────────────────────────────

@@ -215,21 +215,6 @@ def apply_migration(db_path: Path) -> None:
     apply_phase4_migration(db_path)
 
 
-_LEARNED_ANSWERS_DDL = """
-CREATE TABLE IF NOT EXISTS learned_answers (
-    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
-    question_fingerprint TEXT NOT NULL,
-    question_label       TEXT NOT NULL,
-    field_type           TEXT NOT NULL,
-    answer_value         TEXT NOT NULL,
-    answer_raw           TEXT,
-    source               TEXT NOT NULL,
-    times_used           INTEGER NOT NULL DEFAULT 0,
-    last_used_at         TEXT,
-    created_at           TEXT NOT NULL DEFAULT (datetime('now'))
-);
-"""
-
 _BLOCKED_QUESTIONS_DDL = """
 CREATE TABLE IF NOT EXISTS blocked_questions (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -262,7 +247,6 @@ def apply_phase4_migration(db_path: Path) -> None:
 
     Adds:
     - applications.state, external_id, adapter columns
-    - learned_answers table
     - blocked_questions table
     - candidate_profile table
     """
@@ -286,7 +270,6 @@ def apply_phase4_migration(db_path: Path) -> None:
                 conn.execute(ddl)
 
         # Create new tables
-        conn.executescript(_LEARNED_ANSWERS_DDL)
         conn.executescript(_BLOCKED_QUESTIONS_DDL)
         conn.executescript(_CANDIDATE_PROFILE_DDL)
 

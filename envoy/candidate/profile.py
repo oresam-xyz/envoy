@@ -74,7 +74,7 @@ class CandidateProfile(BaseModel):
     # Professional
     current_company: str | None = None
     current_title: str | None = None      # current or most recent job title
-    currently_employed: bool = True       # False = unemployed; prevents learned_answers from overriding
+    currently_employed: bool = True       # False = unemployed; resolver returns N/A for current company questions
     years_of_experience: int | None = None
     notice_period: str | None = None      # e.g. "2-4 weeks", "1 month", "Available Immediately"
     school: str | None = None             # most recent school / university attended

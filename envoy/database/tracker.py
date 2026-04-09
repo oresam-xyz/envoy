@@ -821,49 +821,6 @@ class DatabaseTracker:
         self._conn.commit()
 
     # ------------------------------------------------------------------
-    # Phase 4: Answer bank
-    # ------------------------------------------------------------------
-
-    def get_learned_answers(self) -> list[sqlite3.Row]:
-        """Return all learned_answers rows, most-recently-used first."""
-        return self._conn.execute(
-            "SELECT * FROM learned_answers ORDER BY last_used_at DESC NULLS LAST, id DESC"
-        ).fetchall()
-
-    def save_learned_answer(
-        self,
-        fingerprint: str,
-        label: str,
-        field_type: str,
-        answer_value: str,
-        answer_raw: str | None,
-        source: str,
-    ) -> int:
-        """Insert or replace a learned answer. Returns the row id."""
-        now = _now()
-        cur = self._conn.execute(
-            """
-            INSERT INTO learned_answers
-                (question_fingerprint, question_label, field_type,
-                 answer_value, answer_raw, source, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (fingerprint, label, field_type, answer_value, answer_raw, source, now),
-        )
-        self._conn.commit()
-        return cur.lastrowid
-
-    def increment_learned_answer_usage(self, answer_id: int) -> None:
-        """Increment times_used and set last_used_at for the given answer row."""
-        now = _now()
-        self._conn.execute(
-            "UPDATE learned_answers SET times_used = times_used + 1, last_used_at = ?"
-            " WHERE id = ?",
-            (now, answer_id),
-        )
-        self._conn.commit()
-
-    # ------------------------------------------------------------------
     # Phase 4: Blocked questions
     # ------------------------------------------------------------------
 
@@ -1239,22 +1196,13 @@ class DatabaseTracker:
         ).fetchall()
 
     def get_unresolved_blocked_questions(self, app_id: int) -> list[sqlite3.Row]:
-        """Return blocked questions for app_id that have no matching learned answer.
-
-        A blocked question is considered resolved if learned_answers contains a
-        row whose question_label matches (case-insensitive, trimmed).
-        Returns an empty list when all blocked questions are answerable.
-        """
+        """Return all pending blocked questions for app_id."""
         return self._conn.execute(
             """
             SELECT bq.*
             FROM blocked_questions bq
             WHERE bq.application_id = ?
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM learned_answers la
-                  WHERE LOWER(TRIM(la.question_label)) = LOWER(TRIM(bq.question_label))
-              )
+              AND bq.status = 'pending'
             """,
             (app_id,),
         ).fetchall()

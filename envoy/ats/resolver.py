@@ -1,23 +1,19 @@
 """
 AnswerResolver — Phase 4 core.
 
-Resolves each FormQuestion through a 4-level priority chain:
+Resolves each FormQuestion through a 3-level priority chain:
 
   Level 1 — CandidateProfile direct mapping (confidence 1.0)
-  Level 2a — learned_answers exact fingerprint match (confidence 0.9)
-  Level 2b — LLM semantic match against recent learned_answers (confidence 0.85)
-             (only when llm_client is provided)
-  Level 3  — LLM textarea generation (confidence 0.7)
+  Level 2 — LLM textarea generation (confidence 0.7)
              (only when llm_client is provided, only for textarea fields)
-  Level 4  — BLOCKED (required with no answer) or SKIPPED (optional with no answer)
+  Level 3  — BLOCKED (required with no answer) or SKIPPED (optional with no answer)
 
-The resolver works fully without an LLM client — Levels 1 and 2a are always active.
+Non-textarea fields not covered by Level 1 are blocked for manual completion.
+The resolver works fully without an LLM client — Level 1 is always active.
 """
 
 from __future__ import annotations
 
-import difflib
-import hashlib
 import logging
 import re
 from dataclasses import dataclass, field
@@ -161,7 +157,7 @@ def _extract_country_code(label: str) -> str | None:
 class Resolution:
     answer: str | int | list | None
     confidence: float
-    source: str  # profile | learned_exact | learned_semantic | llm | blocked | skipped
+    source: str  # profile | llm | blocked | skipped
 
 
 # ---------------------------------------------------------------------------
@@ -180,8 +176,6 @@ class AnswerResolver:
         self._db = db
         self._candidate = candidate
         self._llm = llm_client
-        # Cache learned answers once on init — they don't change mid-session
-        self._learned = list(self._db.get_learned_answers())
         # Cache portfolio items for LLM context — loaded once per resolver instance
         self._portfolio: list[dict] = [dict(r) for r in self._db.get_portfolio_items()]
 
@@ -230,35 +224,20 @@ class AnswerResolver:
     # Internal
     # ------------------------------------------------------------------
 
-    def _question_fingerprint(self, label: str) -> str:
-        """SHA-256 hex digest of the normalised label."""
-        return hashlib.sha256(label.lower().strip().encode()).hexdigest()
-
     def _resolve_one(self, question: FormQuestion, job: dict) -> Resolution:
-        """Run the 4-level priority chain for a single question."""
+        """Run the 3-level priority chain for a single question."""
         # Level 1: direct profile mapping
         r = self._level1_profile(question, job)
         if r is not None:
             return r
 
-        # Level 2a: exact fingerprint in learned_answers
-        r = self._level2_exact(question)
-        if r is not None:
-            return r
-
-        # Level 2b: LLM semantic match
-        if self._llm is not None:
-            r = self._semantic_match(question)
-            if r is not None:
-                return r
-
-        # Level 3: LLM textarea generation
+        # Level 2: LLM textarea generation
         if self._llm is not None and question.field_type == "textarea":
-            r = self._level3_llm(question, job)
+            r = self._level2_llm(question, job)
             if r is not None:
                 return r
 
-        # Level 4: blocked or skipped
+        # Level 3: blocked or skipped
         if question.required:
             return Resolution(answer=None, confidence=0.0, source="blocked")
         return Resolution(answer=None, confidence=0.0, source="skipped")
@@ -410,75 +389,10 @@ class AnswerResolver:
         return Resolution(answer=val, confidence=1.0, source="profile")
 
     # ------------------------------------------------------------------
-    # Level 2a — exact fingerprint
+    # Level 2 — LLM textarea generation
     # ------------------------------------------------------------------
 
-    def _level2_exact(self, question: FormQuestion) -> Resolution | None:
-        fp = self._question_fingerprint(question.label)
-        for row in self._learned:
-            if row["question_fingerprint"] == fp:
-                # Bump usage asynchronously — best-effort, ignore failures
-                try:
-                    self._db.increment_learned_answer_usage(row["id"])
-                except Exception:
-                    pass
-                return Resolution(
-                    answer=row["answer_value"],
-                    confidence=0.9,
-                    source="learned_exact",
-                )
-        return None
-
-    # ------------------------------------------------------------------
-    # Level 2b — LLM semantic match
-    # ------------------------------------------------------------------
-
-    def _semantic_match(self, question: FormQuestion) -> Resolution | None:
-        """Ask LLM whether any recently-used learned answer matches this question.
-
-        Pre-filters candidates by difflib string similarity to avoid sending
-        completely unrelated questions to the LLM.
-        """
-        from envoy.llm.answer import is_same_question
-        from envoy.ats.schemas import FormQuestion as FQ
-
-        label = question.label.lower()
-        candidates = []
-        for row in self._learned[:20]:  # top 20 most-recently-used
-            ratio = difflib.SequenceMatcher(
-                None, label, row["question_label"].lower()
-            ).ratio()
-            if ratio > 0.3:
-                candidates.append(row)
-
-        for row in candidates:
-            candidate_q = FQ(
-                name=row["question_label"],
-                label=row["question_label"],
-                field_type=row["field_type"],
-                required=True,
-            )
-            try:
-                if is_same_question(question, candidate_q, self._candidate, self._llm):
-                    try:
-                        self._db.increment_learned_answer_usage(row["id"])
-                    except Exception:
-                        pass
-                    return Resolution(
-                        answer=row["answer_value"],
-                        confidence=0.85,
-                        source="learned_semantic",
-                    )
-            except Exception:
-                logger.debug("LLM semantic match failed for %r", question.label, exc_info=True)
-
-        return None
-
-    # ------------------------------------------------------------------
-    # Level 3 — LLM textarea generation
-    # ------------------------------------------------------------------
-
-    def _level3_llm(self, question: FormQuestion, job: dict) -> Resolution | None:
+    def _level2_llm(self, question: FormQuestion, job: dict) -> Resolution | None:
         from envoy.llm.answer import generate_answer
         try:
             text = generate_answer(
