@@ -1056,6 +1056,7 @@ class DatabaseTracker:
         _add("discovery.sources.executive_placements", config.discovery.sources.executive_placements)
         _add("discovery.sources.emerge",              config.discovery.sources.emerge)
         _add("discovery.sources.hire_resolve",        config.discovery.sources.hire_resolve)
+        _add("discovery.sources.jobspresso",          config.discovery.sources.jobspresso)
         _add("discovery.sources.wellfound",           config.discovery.sources.wellfound)
         _add("discovery.sources.peopleperhour",       config.discovery.sources.peopleperhour)
         _add("discovery.sources.freelancer",          config.discovery.sources.freelancer)

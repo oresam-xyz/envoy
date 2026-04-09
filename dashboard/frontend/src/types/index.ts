@@ -360,6 +360,7 @@ export interface DiscoverySources {
   executive_placements: boolean
   emerge: boolean
   hire_resolve: boolean
+  jobspresso: boolean
   wellfound: boolean
   peopleperhour: boolean
   freelancer: boolean
