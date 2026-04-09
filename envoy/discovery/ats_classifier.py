@@ -91,6 +91,10 @@ def classify_ats(apply_url: str) -> str:
     if "peopleperhour.com/freelance-jobs/" in apply_url:
         return "peopleperhour"
 
+    # Twine.net — native apply uses /ats/{slug} path
+    if "twine.net/ats/" in apply_url:
+        return "twine"
+
     # Mock board (local testing) — check host:port
     if parsed.netloc.startswith("localhost:8889") or parsed.netloc.startswith("127.0.0.1:8889"):
         return "mock_board"

@@ -102,6 +102,11 @@ class FreelancerConfig(BaseModel):
     max_jobs: int = Field(default=60, ge=1)   # cap per skill ID
 
 
+class TwineConfig(BaseModel):
+    max_pages: int = Field(default=3, ge=1)   # pages per role slug (~20 listings/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per role slug
+
+
 class HNWhoIsHiringConfig(BaseModel):
     months_back: int = Field(default=1, ge=0, le=6)
 
@@ -133,6 +138,7 @@ class DiscoverySourcesConfig(BaseModel):
     wellfound: bool = False   # Playwright required — persistent Chrome session
     peopleperhour: bool = False  # PPH freelance marketplace — Level 1 httpx scraping
     freelancer: bool = False     # Freelancer.com marketplace — Level 1 REST API, manual-approve only
+    twine: bool = False          # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
 
 
 class IPRotationConfig(BaseModel):
@@ -163,6 +169,7 @@ class DiscoveryConfig(BaseModel):
     wellfound: WellfoundConfig = Field(default_factory=WellfoundConfig)
     peopleperhour: PeoplePerHourConfig = Field(default_factory=PeoplePerHourConfig)
     freelancer: FreelancerConfig = Field(default_factory=FreelancerConfig)
+    twine: TwineConfig = Field(default_factory=TwineConfig)
 
 
 class EnrichmentProvidersConfig(BaseModel):
@@ -275,6 +282,7 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.wellfound            = get("discovery.sources.wellfound",            s.wellfound)
     s.peopleperhour        = get("discovery.sources.peopleperhour",        s.peopleperhour)
     s.freelancer           = get("discovery.sources.freelancer",           s.freelancer)
+    s.twine                = get("discovery.sources.twine",                s.twine)
 
     return cfg
 

@@ -46,6 +46,7 @@ discovery:
     wellfound: false             # Wellfound startups — Playwright required, disabled until Chrome session logged in
     peopleperhour: false         # PPH freelance marketplace — Level 1 scraping, proposal generation
     freelancer: false            # Freelancer.com marketplace — Level 1 REST API, manual-approve only
+    twine: false                 # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
   smartrecruiters:
     location: ""            # e.g. "South Africa" — passed as ?location= param
     results_wanted: 100     # per candidate role; max 100 per API page
@@ -84,6 +85,9 @@ discovery:
   freelancer:
     max_pages: 3            # pages per skill ID (~100 projects/page = 300 max)
     max_jobs: 60            # cap per skill ID
+  twine:
+    max_pages: 3            # pages per role slug (~20 listings/page = 60 max)
+    max_jobs: 60            # cap per role slug
 enrichment:
   providers:
     web_search: true          # DuckDuckGo news + LLM signal extraction — Phase 2.2a.2

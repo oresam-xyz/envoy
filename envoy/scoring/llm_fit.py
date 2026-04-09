@@ -107,6 +107,32 @@ def _apply_hard_score_caps(score: float, job, candidate) -> float:
                 )
                 return discounted
 
+    # Twine: deterministic competition discount from pitch count.
+    if getattr(job, "source", None) == "twine":
+        raw = getattr(job, "raw", None) or {}
+        n = raw.get("num_of_pitches", 0) or 0
+
+        # Saturated (≥25 pitches): deduct 0.20 — at this level the listing is
+        # gated for free accounts anyway; only kept if no_pitch_limits=True
+        if n >= 25:
+            discounted = round(max(0.10, score - 0.20), 2)
+            if discounted < score:
+                logger.debug(
+                    "Twine saturation discount (%d pitches): %.2f → %.2f",
+                    n, score, discounted,
+                )
+                return discounted
+
+        # Competitive (10–24 pitches): deduct 0.10
+        if n >= 10:
+            discounted = round(max(0.10, score - 0.10), 2)
+            if discounted < score:
+                logger.debug(
+                    "Twine competition discount (%d pitches): %.2f → %.2f",
+                    n, score, discounted,
+                )
+                return discounted
+
     return score
 
 # Skip LLM if the description is shorter than this — nothing useful to read
@@ -264,6 +290,25 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
                 + "\n".join(f"  - {c}" for c in comp_parts)
             )
 
+    # Twine competition signals (per-listing pitch count, stored in job.raw)
+    twine_competition_block = ""
+    if getattr(job, "source", None) == "twine":
+        raw = getattr(job, "raw", None) or {}
+        twine_parts: list[str] = []
+        n = raw.get("num_of_pitches")
+        if n is not None:
+            label = "saturated" if n >= 25 else ("competitive" if n >= 10 else "low competition")
+            twine_parts.append(f"Pitches received: {n} ({label})")
+        if raw.get("no_pitch_limits"):
+            twine_parts.append("Pitch limits: none (unlimited applicants)")
+        if raw.get("featured"):
+            twine_parts.append("Featured/boosted listing")
+        if twine_parts:
+            twine_competition_block = (
+                "\nTWINE COMPETITION DATA:\n"
+                + "\n".join(f"  - {p}" for p in twine_parts)
+            )
+
     salary_str = "not specified"
     if job.salary_min is not None or job.salary_max is not None:
         lo = job.salary_min or job.salary_max
@@ -290,7 +335,8 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         f"  - Looking for: {(getattr(candidate, 'role_description', None) or '')[:300]}\n"
         f"{location_line}\n"
         f"{company_lines}"
-        f"{freelancer_competition_block}\n\n"
+        f"{freelancer_competition_block}"
+        f"{twine_competition_block}\n\n"
         f"JOB: {job.title} at {job.company_name}\n"
         f"Location: {job.location or 'unspecified'} | Remote: {job.remote}\n"
         f"Salary: {salary_str}\n\n"
@@ -353,11 +399,11 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         skills = [s.strip() for s in raw_skills if isinstance(s, str) and s.strip()][:15]
         llm_score = max(0.0, min(1.0, float(result.get("score", 0.5))))
         final_score = _apply_hard_score_caps(llm_score, job, candidate)
-        # Freelancer projects are always contract by definition — don't let the LLM
-        # classify them as permanent because the description doesn't say "contract"
+        # Freelancer and Twine projects are always contract by definition — don't let
+        # the LLM classify them as permanent because the description doesn't say "contract"
         inferred_role_type = (
             "contract"
-            if getattr(job, "source", None) == "freelancer"
+            if getattr(job, "source", None) in ("freelancer", "twine")
             else result.get("role_type", "unknown")
         )
         return {

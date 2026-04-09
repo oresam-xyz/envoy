@@ -30,7 +30,7 @@ _CONTRACT_WEIGHT_KEYS = ("rate_vs_market", "contract_length_score", "extension_l
 _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
-    "wellfound", "peopleperhour", "freelancer",
+    "wellfound", "peopleperhour", "freelancer", "twine",
 )  # mock_board excluded — dev-only
 
 

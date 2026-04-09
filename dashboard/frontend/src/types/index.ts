@@ -361,6 +361,8 @@ export interface DiscoverySources {
   hire_resolve: boolean
   wellfound: boolean
   peopleperhour: boolean
+  freelancer: boolean
+  twine: boolean
 }
 
 export interface Settings {

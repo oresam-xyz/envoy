@@ -89,6 +89,7 @@ dependency in core infrastructure.
 | PPH   | PeoplePerHour Discovery + Proposals  | Complete    | —        |
 | WF    | Wellfound Discovery Adapter          | Complete    | —        |
 | FL    | Freelancer.com Discovery + ATS Adapter | Complete  | —        |
+| TW    | Twine.net Discovery + ATS Adapter      | Complete  | —        |
 | DC    | Data Controls — Backup + Delete      | Complete    | —        |
 
 Always check this table before starting work. Do not implement ahead of the
@@ -621,6 +622,55 @@ requires authentication and is not available on the free unauthenticated API.
 **Key dependencies:** `httpx`, `envoy/scoring/llm_fit.py` (competition injection),
 `CandidateProfile.roles` (search terms → skill ID mapping).
 **Files:** `envoy/discovery/adapters/freelancer.py`, `envoy/ats/freelancer.py`.
+
+### Twine.net Discovery + ATS Adapter (Phase TW)
+
+Twine (twine.net) is a UK-based freelance marketplace (~750K freelancers). Discovery uses the
+fully public REST API — no authentication required (Level 1 httpx).
+
+**Key constraint:** Twine free accounts cannot pitch on popular jobs (≥25 pitches). These are
+filtered at discovery time via `num_of_pitches >= 25 AND NOT no_pitch_limits`.
+**Never auto-submits.** All applications land in `awaiting_approval`. Candidate reviews and
+submits manually from their Twine account.
+
+**Discovery flow:**
+1. `CandidateProfile.roles` keywords → Twine role slugs via static `_ROLE_SLUG_MAP`
+   (e.g. "python" → ["developer", "back-end-developer"], "react" → ["front-end-developer", "web-developer"])
+2. `GET /api/notices/collaboration?roles[]={slug}&state=active&limit=20&page={n}&include_state=1` per slug
+3. Filter: `active != False`, not expired (`expires_at < now`), not pitch-gated (`num_of_pitches >= 25`)
+4. Dedup across role slugs by `external_id = "twine_{collab_id}"`
+5. Apply URL routing by job type:
+   - `external=false` (native Easy Apply, ~20%): `apply_url = links.ats_main` → `twine.net/ats/{slug}`
+   - `external=true` (scraped externals, ~80%): follow JWT redirect URL via httpx HEAD → real ATS URL
+
+**Competition signals (`job.raw`):**
+- `num_of_pitches` — pitches submitted so far
+- `no_pitch_limits` — True = unlimited applicants (Pro client feature)
+- `featured` — True = boosted/promoted listing
+
+**LLM scoring integration:**
+- Competition block injected as `TWINE COMPETITION DATA:` section in `analyse_job_llm()` prompt
+- `num_of_pitches` labelled: `low competition` (<10), `competitive` (10–24), `saturated` (≥25)
+- Hard cap: `num_of_pitches >= 25` → score deducted by 0.20 (capped at 0.10 floor)
+- Hard cap: `num_of_pitches >= 10` → score deducted by 0.10
+
+**Session cookies:** `auth` + `twine_sid` stored in CredentialsStore as `twine_auth_cookie` and
+`twine_sid_cookie`. Used only for JWT redirect resolution on external jobs — discovery itself
+is fully unauthenticated and works without cookies.
+
+**`company_name`:** Twine client username (only non-private field available).
+`role_type` is always `"contract"` — all Twine projects are freelance engagements.
+
+**ATS classifier:** `"twine.net/ats/"` in URL → `"twine"`. External jobs resolved to their
+real ATS domain are classified by existing rules (Greenhouse/Lever/etc. as normal).
+
+**Config (`discovery.twine`):**
+- `max_pages: int = 3` — pages per role slug (~20 listings/page)
+- `max_jobs: int = 60` — cap per role slug
+
+**Key dependencies:** `httpx`, `envoy/scoring/llm_fit.py` (competition injection),
+`CandidateProfile.roles` (search terms → slug mapping).
+**Files:** `envoy/discovery/adapters/twine.py`, `envoy/ats/twine.py`.
 
 ### Review Queue — Human-in-the-loop UI (Phase RQ)
 

@@ -41,6 +41,7 @@ from envoy.ats.pnet import PNetATSAdapter
 from envoy.ats.hire_resolve import HireResolveATSAdapter
 from envoy.ats.peopleperhour import PeoplePerHourATSAdapter
 from envoy.ats.freelancer import FreelancerATSAdapter
+from envoy.ats.twine import TwineATSAdapter
 from envoy.ats.greenhouse import GreenhouseAdapter
 from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
@@ -220,6 +221,7 @@ class Orchestrator:
             HireResolveATSAdapter(),
             PeoplePerHourATSAdapter(),
             FreelancerATSAdapter(),
+            TwineATSAdapter(),
             EmailATSAdapter(),
         ]
 

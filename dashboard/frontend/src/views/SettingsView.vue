@@ -26,7 +26,7 @@ const _defaultSources: DiscoverySources = {
   remotive: false, hn_who_is_hiring: false, greenhouse: false,
   lever: false, smartrecruiters: false,
   careerjunction: false, pnet: false, executive_placements: false,
-  emerge: false, hire_resolve: false, wellfound: false, peopleperhour: false, freelancer: false,
+  emerge: false, hire_resolve: false, wellfound: false, peopleperhour: false, freelancer: false, twine: false,
 }
 
 const form = reactive<Settings>({
@@ -199,6 +199,7 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'wellfound',           label: 'Wellfound' },
   { key: 'peopleperhour',       label: 'PeoplePerHour' },
   { key: 'freelancer',          label: 'Freelancer.com' },
+  { key: 'twine',               label: 'Twine' },
 ]
 
 const allSourcesEnabled = computed(() =>
