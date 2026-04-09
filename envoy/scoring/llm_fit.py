@@ -71,18 +71,41 @@ def _apply_hard_score_caps(score: float, job, candidate) -> float:
             )
             return 0.30
 
-    # Freelancer.com: extremely saturated + stale projects are not worth bidding on
+    # Freelancer.com: deterministic competition discount applied after LLM fit score.
+    # LLM scores technical fit; Python applies win-probability penalty from bid count.
     if getattr(job, "source", None) == "freelancer":
         raw = getattr(job, "raw", None) or {}
         bid_count = raw.get("bid_count", 0) or 0
         age_h = raw.get("project_age_hours", 0) or 0
-        if bid_count >= 50 and age_h >= 168:   # 50+ bids AND >7 days old
+
+        # Dead project: highly saturated AND stale — not worth bidding at any fit level
+        if bid_count >= 50 and age_h >= 168:
             if score > 0.20:
                 logger.debug(
-                    "Hard cap applied (freelancer dead project — %d bids, %.0fh old): %.2f → 0.20",
+                    "Freelancer dead project cap (%d bids, %.0fh old): %.2f → 0.20",
                     bid_count, age_h, score,
                 )
                 return 0.20
+
+        # Saturated (50–499 bids, still fresh): deduct 0.20 from fit score
+        if bid_count >= 50:
+            discounted = round(max(0.10, score - 0.20), 2)
+            if discounted < score:
+                logger.debug(
+                    "Freelancer saturation discount (%d bids): %.2f → %.2f",
+                    bid_count, score, discounted,
+                )
+                return discounted
+
+        # Competitive (20–49 bids): deduct 0.10 from fit score
+        if bid_count >= 20:
+            discounted = round(max(0.10, score - 0.10), 2)
+            if discounted < score:
+                logger.debug(
+                    "Freelancer competition discount (%d bids): %.2f → %.2f",
+                    bid_count, score, discounted,
+                )
+                return discounted
 
     return score
 
@@ -294,11 +317,6 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "       −0.10 if role has timezone/location constraint incompatible with remote candidate\n"
         f"       −0.10 if role explicitly requires >{candidate.years_of_experience + 2} years experience\n"
         "       −0.10 per key skill confirmed absent from the candidate skills list (verify before applying)\n"
-        + (
-            "       −0.20 if FREELANCER COMPETITION DATA shows 50+ bids (project is saturated — win probability very low)\n"
-            "       −0.10 if FREELANCER COMPETITION DATA shows 20–49 bids (competitive — apply penalty)\n"
-            if freelancer_competition_block else ""
-        ) +
         "     score = base − penalties (floor 0.10). Round to nearest 0.05.\n\n"
         "2. REASONING: one sentence — ceiling letter (if any) or base tier used, and primary factor.\n"
         "3. ROLE TYPE: most jobs are permanent. Use 'permanent' unless the description explicitly mentions "
@@ -335,8 +353,15 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         skills = [s.strip() for s in raw_skills if isinstance(s, str) and s.strip()][:15]
         llm_score = max(0.0, min(1.0, float(result.get("score", 0.5))))
         final_score = _apply_hard_score_caps(llm_score, job, candidate)
+        # Freelancer projects are always contract by definition — don't let the LLM
+        # classify them as permanent because the description doesn't say "contract"
+        inferred_role_type = (
+            "contract"
+            if getattr(job, "source", None) == "freelancer"
+            else result.get("role_type", "unknown")
+        )
         return {
-            "role_type":       result.get("role_type", "unknown"),
+            "role_type":       inferred_role_type,
             "day_rate":        result.get("day_rate"),
             "contract_length": result.get("contract_length"),
             "inside_ir35":     result.get("inside_ir35"),

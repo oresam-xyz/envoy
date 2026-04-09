@@ -75,8 +75,10 @@ class LLMClient:
     def complete_structured(self, prompt: str, schema: dict, temperature: float = 0.0) -> dict:
         """Request JSON output matching schema.
 
-        Instructs the model to respond with valid JSON only.
-        Raises ValueError if the response cannot be parsed after retries.
+        Uses Ollama's native ``format: "json"`` grammar-constrained decoding so
+        the model is forced to produce valid JSON at the token level — more
+        reliable than prompt-only instructions which Qwen occasionally ignores.
+        Raises ValueError if the response cannot be parsed (should be rare).
         """
         system = (
             "You are a structured-output assistant. "
@@ -84,22 +86,39 @@ class LLMClient:
             + json.dumps(schema, indent=2)
             + "\nDo not include any text outside the JSON object."
         )
-        raw = self.complete(prompt, system=system, temperature=temperature)
+        payload: dict = {
+            "model": self._model,
+            "prompt": prompt,
+            "system": system,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": temperature},
+        }
 
-        # Strip markdown code fences if present
-        raw = raw.strip()
-        if raw.startswith("```"):
-            raw = raw.split("```", 2)[1]
-            if raw.startswith("json"):
-                raw = raw[4:]
-            raw = raw.strip()
+        last_exc: Exception | None = None
+        raw = ""
+        for attempt, delay in enumerate((*_RETRY_DELAYS, None), start=1):
+            try:
+                resp = self._http.post(f"{self._base_url}/api/generate", json=payload)
+                resp.raise_for_status()
+                raw = resp.json()["response"].strip()
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                # format:json should prevent this, but handle it just in case
+                raise ValueError(f"LLM returned non-JSON response: {raw[:200]!r}") from exc
+            except Exception as exc:
+                last_exc = exc
+                if delay is None:
+                    break
+                logger.debug(
+                    "LLM structured attempt %d failed (%s), retrying in %.0fs",
+                    attempt, exc, delay,
+                )
+                time.sleep(delay)
 
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"LLM returned non-JSON response: {raw[:200]!r}"
-            ) from exc
+        raise RuntimeError(
+            f"LLM structured request failed after {len(_RETRY_DELAYS) + 1} attempts"
+        ) from last_exc
 
     def close(self) -> None:
         self._http.close()

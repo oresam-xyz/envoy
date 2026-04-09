@@ -1058,6 +1058,7 @@ class DatabaseTracker:
         _add("discovery.sources.hire_resolve",        config.discovery.sources.hire_resolve)
         _add("discovery.sources.wellfound",           config.discovery.sources.wellfound)
         _add("discovery.sources.peopleperhour",       config.discovery.sources.peopleperhour)
+        _add("discovery.sources.freelancer",          config.discovery.sources.freelancer)
 
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",

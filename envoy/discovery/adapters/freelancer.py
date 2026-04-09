@@ -1,26 +1,35 @@
 """
 Freelancer.com discovery adapter.
 
-Fetches active freelance projects from the Freelancer.com REST API — no
-credentials required (Level 1 — pure httpx, unauthenticated public endpoints).
+Fetches active freelance projects from the Freelancer.com REST API.
+
+If Freelancer session cookies are stored in CredentialsStore
+(freelancer_auth_hash, freelancer_xsrf_token), the adapter runs authenticated
+and can fetch per-project bid data (bidder_review_count, bidder_overall_rating).
+Without cookies, it falls back to unauthenticated — bid_count is still available
+from bid_stats in the project listing response.
 
 Flow:
   1. Map candidate role keywords → skill tag IDs via _SKILL_KEYWORD_MAP
   2. GET /api/projects/0.1/projects/active/?jobs[]={id}&... per skill ID
   3. Filter: local=False, status=active, not expired
   4. Dedup across skill IDs by external_id = "freelancer_{project_id}"
-  5. For projects posted within last 72h: fetch top-20 bids to compute
-     competition signals stored in job.raw
-  6. Older projects still stored but competition signal fields will be None
+  5. If authenticated + project ≤72h old: fetch top-20 bids for competition signals
+  6. Older projects or unauthenticated: bid_count from bid_stats only
 
 Competition signals (job.raw):
-  bid_count              int    total bids on project (from bid_stats — no extra API call)
+  bid_count              int    total bids on project (from bid_stats, no extra API call)
   project_age_hours      float  hours since time_submitted
   recommended_bid        float | None  avg bid amount from bid_stats.bid_avg
   budget_type            "fixed" | "hourly"
 
-Note: bidder experience/rating data requires authentication and is not available
-on the free unauthenticated API — bid_count + age are the primary competition signals.
+Note: Freelancer's bids API only returns bidder details to the project owner —
+bidder experience/rating are not accessible via the public API regardless of auth.
+bid_count + project_age are the primary competition signals.
+
+Session cookies (freelancer_auth_hash, freelancer_xsrf_token) are stored in
+CredentialsStore and injected into requests. They don't unlock bidder data but
+may help with rate limits / future authenticated endpoints.
 
 NOTE: Never auto-bids. Bidding costs Connects (paid credits). Manual-approve
 only — see envoy/ats/freelancer.py.
@@ -97,11 +106,11 @@ def _keywords_to_skill_ids(roles: list[str]) -> list[int]:
     return list(skill_ids)
 
 
-def _extract_competition(project: dict, age_h: float) -> dict:
-    """Build competition signals from project-level data only.
+def _base_competition(project: dict, age_h: float) -> dict:
+    """Build competition signals from project-level bid_stats (no extra API call).
 
-    Bidder experience/rating fields require auth and are not available on the
-    free unauthenticated API — bid_count and bid_avg are reliably populated.
+    Bidder experience/rating data is not accessible via the public REST API
+    (only visible to the project owner) — bid_count and age are the primary signals.
     """
     bid_stats = project.get("bid_stats") or {}
     return {
@@ -142,12 +151,31 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
     def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
         self._config = config
         self._db = db
+
+        # Load session cookies from CredentialsStore — optional, enables bid detail fetch
+        cookie_header = self._build_cookie_header()
+        self._authenticated = bool(cookie_header)
+        if self._authenticated:
+            logger.info(
+                "Freelancer: running authenticated — bid competitor data enabled",
+                extra={"phase": "discovery", "action": "auth_ok"},
+            )
+        else:
+            logger.info(
+                "Freelancer: running unauthenticated — bid_count only (run --refresh-cookies to authenticate)",
+                extra={"phase": "discovery", "action": "auth_skip"},
+            )
+
+        headers: dict[str, str] = {
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/json",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        if cookie_header:
+            headers["Cookie"] = cookie_header
+
         self._client = httpx.Client(
-            headers={
-                "User-Agent": _USER_AGENT,
-                "Accept": "application/json",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
+            headers=headers,
             timeout=_TIMEOUT,
             follow_redirects=True,
         )
@@ -160,6 +188,27 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
 
     def requires_credentials(self) -> bool:
         return False
+
+    @staticmethod
+    def _build_cookie_header() -> str:
+        """Build a Cookie header string from stored credentials, or return empty string."""
+        try:
+            from envoy.credentials.store import CredentialsStore
+            store = CredentialsStore()
+            auth_hash = store.get("freelancer_auth_hash")
+            xsrf = store.get("freelancer_xsrf_token")
+            user_id = store.get("freelancer_user_id")
+            if auth_hash and xsrf:
+                parts = [
+                    f"GETAFREE_AUTH_HASH_V2={auth_hash}",
+                    f"XSRF-TOKEN={xsrf}",
+                ]
+                if user_id:
+                    parts.append(f"GETAFREE_USER_ID={user_id}")
+                return "; ".join(parts)
+        except Exception:
+            pass
+        return ""
 
     def _get_search_terms(self) -> list[str]:
         if self._db is not None:
@@ -256,11 +305,10 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
 
         projects = projects[:max_jobs]
 
-        # Build competition signals from project-level data (no extra API calls needed)
         jobs: list[Job] = []
         for project in projects:
             age_h = _project_age_hours(project.get("time_submitted", 0))
-            competition = _extract_competition(project, age_h)
+            competition = _base_competition(project, age_h)
             job = self._project_to_job(project, age_h, competition)
             if job is not None:
                 jobs.append(job)

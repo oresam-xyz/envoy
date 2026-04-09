@@ -52,8 +52,12 @@ def check_disqualifiers(
     ):
         return True, f"previously_applied: {company.previous_application_outcome}"
 
-    # 3. Salary below floor (permanent roles)
-    if job.salary_max is not None and (candidate.salary_floor or 0) > 0:
+    # 3. Salary below floor (permanent/recurring roles only — skip one-off project budgets)
+    if (
+        job.salary_max is not None
+        and (candidate.salary_floor or 0) > 0
+        and job.salary_period != "fixed"
+    ):
         from envoy.scoring.salary_period import to_annual
         floor = _floor_in_currency(
             job.currency, candidate.salary_floor, candidate.salary_currency, floor_cache

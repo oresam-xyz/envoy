@@ -341,6 +341,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
                     )
                     return []
             except Exception as exc:
+                import httpx as _httpx
                 exc_str = str(exc)
                 # DDG raises Exception("No results found.") when the query legitimately
                 # has no results — treat as empty, not an error worth warning about.
@@ -351,8 +352,15 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
                         extra={"phase": "enrichment", "action": "ddg_no_results"},
                     )
                     return []
-                # Other transient errors (connection refused, decode error, etc.)
-                # — retry with backoff before giving up.
+                # Garbled response body — retrying won't help, bail immediately.
+                if isinstance(exc, _httpx.DecodingError):
+                    logger.debug(
+                        "DDG decode error for %r — skipping enrichment",
+                        company_name,
+                        extra={"phase": "enrichment", "action": "ddg_decode_error"},
+                    )
+                    return []
+                # Other transient errors (connection refused, etc.) — retry with backoff.
                 if attempt < _MAX_RETRIES - 1:
                     logger.debug(
                         "DDG transient error for %r (attempt %d/%d): %s — retrying",

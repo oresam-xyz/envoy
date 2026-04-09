@@ -18,6 +18,32 @@ const activeTab = ref<Tab>('all')
 // Score threshold for the qualifying tab (loaded from settings)
 const qualifyingThreshold = ref(0.6)
 
+// Source filter options — populated from settings on mount
+const _SOURCE_LABELS: Record<string, string> = {
+  remotive:             'Remotive',
+  remoteok:             'RemoteOK',
+  hn_who_is_hiring:     "HN Who's Hiring",
+  greenhouse:           'Greenhouse',
+  lever:                'Lever',
+  smartrecruiters:      'SmartRecruiters',
+  careerjunction:       'Career Junction',
+  pnet:                 'PNet',
+  executive_placements: 'Executive Placements',
+  emerge:               'e-Merge IT',
+  hire_resolve:         'Hire Resolve',
+  wellfound:            'Wellfound',
+  peopleperhour:        'PeoplePerHour',
+  freelancer:           'Freelancer.com',
+  mock_board:           'Mock Board',
+}
+// Alert-variant sub-sources derived from boards that have email alert adapters
+const _ALERT_VARIANTS: Record<string, string> = {
+  careerjunction:       'careerjunction_alert',
+  executive_placements: 'executiveplacements_alert',
+}
+
+const availableSources = ref<{ value: string; label: string }[]>([])
+
 // Filters
 const search = ref('')
 const source = ref('')
@@ -223,12 +249,22 @@ watch(page, () => {
 })
 
 onMounted(async () => {
-  // Load score threshold from settings
+  // Load score threshold + available sources from settings
   try {
     const res = await fetch('/api/settings')
     const s = await res.json()
     if (s.limits?.min_match_score != null) qualifyingThreshold.value = s.limits.min_match_score
-  } catch { /* use default */ }
+    if (s.discovery?.sources) {
+      const entries: { value: string; label: string }[] = []
+      for (const key of Object.keys(s.discovery.sources).sort()) {
+        entries.push({ value: key, label: _SOURCE_LABELS[key] ?? key })
+        if (_ALERT_VARIANTS[key]) {
+          entries.push({ value: _ALERT_VARIANTS[key], label: `${_SOURCE_LABELS[key] ?? key} (Alert)` })
+        }
+      }
+      availableSources.value = entries
+    }
+  } catch { /* use defaults */ }
 
   // Honour ?tab= query param (e.g. from Overview "View all" link)
   const tabParam = route.query.tab as string | undefined
@@ -263,22 +299,9 @@ onMounted(async () => {
           class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
         >
           <option value="">All</option>
-          <option value="careerjunction">Career Junction</option>
-          <option value="careerjunction_alert">Career Junction (Alert)</option>
-          <option value="executive_placements">Executive Placements</option>
-          <option value="executiveplacements_alert">Executive Placements (Alert)</option>
-          <option value="hire_resolve">Hire Resolve</option>
-          <option value="emerge">e-Merge IT</option>
-          <option value="pnet">PNet</option>
-          <option value="remotive">Remotive</option>
-          <option value="remoteok">RemoteOK</option>
-          <option value="hn_who_is_hiring">HN Who's Hiring</option>
-          <option value="greenhouse">Greenhouse</option>
-          <option value="lever">Lever</option>
-          <option value="smartrecruiters">SmartRecruiters</option>
-          <option value="wellfound">Wellfound</option>
-          <option value="peopleperhour">PeoplePerHour</option>
-          <option value="mock_board">Mock Board</option>
+          <option v-for="src in availableSources" :key="src.value" :value="src.value">
+            {{ src.label }}
+          </option>
         </select>
       </div>
 

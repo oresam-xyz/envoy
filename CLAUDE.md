@@ -601,11 +601,13 @@ LLM-drafted proposal and submits manually to preserve Connect budget.
 Note: per-bidder experience/rating data (`pct_high_experience`, `avg_competitor_rating`)
 requires authentication and is not available on the free unauthenticated API.
 
-**LLM scoring integration:**
-- Competition block injected as `FREELANCER COMPETITION DATA:` section in `analyse_job_llm()` prompt
+**LLM + Python scoring integration:**
+- Competition block injected as `FREELANCER COMPETITION DATA:` section in `analyse_job_llm()` prompt (context only)
 - `bid_count` labelled with saturation tier: `low competition` (<20), `competitive` (20–49), `saturated` (≥50)
-- Hard cap: `bid_count >= 50 AND project_age_hours >= 168` → score capped at 0.20
-  (dead project — too many bidders, too stale to win)
+- LLM scores technical fit; Python applies deterministic win-probability discounts in `_apply_hard_score_caps()`:
+  - `bid_count ≥ 50` (saturated): −0.20 from LLM fit score
+  - `bid_count ≥ 20` (competitive): −0.10 from LLM fit score
+  - `bid_count ≥ 50 AND project_age_hours ≥ 168` (dead project): hard cap at 0.20
 
 **`company_name`:** always `None` — Freelancer hides client identity by design.
 `role_type` is always `"contract"` — all Freelancer projects are freelance engagements.
@@ -1953,10 +1955,12 @@ shifts toward longer specs (e.g. firmware/embedded roles).
 - `run_discovery(config, db) -> dict` public interface must remain stable
 - Stubs must be clearly marked `# TODO Phase X.Y: description`
 - Integration tests marked `@pytest.mark.integration` — never run in CI automatically
-- **New discovery source checklist** — when adding a discovery adapter, three files must all be updated together or the dashboard toggle will be silently ignored at runtime:
+- **New discovery source checklist** — when adding a discovery adapter, **five** files must all be updated together or the dashboard toggle will be silently ignored at runtime:
   1. `envoy/database/tracker.py` — `seed_settings_from_config()`: add `_add("discovery.sources.<name>", config.discovery.sources.<name>)`
   2. `envoy/config.py` — `load_config_from_db()`: add `s.<name> = get("discovery.sources.<name>", s.<name>)`
   3. `dashboard/api/routes/settings.py` — `_SOURCE_KEYS` tuple: add `"<name>"`
+  4. `dashboard/frontend/src/types/index.ts` — `DiscoverySources` interface: add `<name>: boolean`
+  5. `dashboard/frontend/src/views/SettingsView.vue` — `_defaultSources` object and `sourceList` array: add `{ key: '<name>', label: '<Display Name>' }`
 
 ### Prompt Injection — Email Processing
 Email content is untrusted external input fed directly to the LLM. The
