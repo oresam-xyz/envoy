@@ -162,6 +162,21 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "SELECT COUNT(*) FROM jobs WHERE score >= ? AND status = 'active'",
         (min_score,),
     ).fetchone()[0]
+    qualifying_jobs = [
+        dict(r) for r in conn.execute(
+            """
+            SELECT j.id, j.title, COALESCE(c.name, j.company) AS company_name,
+                   j.score, j.salary_min, j.salary_max, j.salary_currency AS currency, j.remote,
+                   j.source, j.role_type
+            FROM jobs j
+            LEFT JOIN companies c ON j.company_id = c.id
+            WHERE j.score >= ? AND j.status = 'active'
+            ORDER BY j.score DESC
+            LIMIT 50
+            """,
+            (min_score,),
+        ).fetchall()
+    ]
 
     applied = conn.execute(
         "SELECT COUNT(*) FROM applications WHERE state NOT IN ('pending', 'form_fetched', 'needs_input', 'ready_to_submit')"
@@ -528,6 +543,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     return {
         "discovered": discovered,
         "qualifying": qualifying,
+        "qualifying_jobs": qualifying_jobs,
         "applied": applied,
         "responses": responses,
         "interviews": interviews,

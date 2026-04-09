@@ -22,6 +22,18 @@ export interface SalaryDistribution {
 export interface Overview {
   discovered: number
   qualifying: number
+  qualifying_jobs: {
+    id: number
+    title: string
+    company_name: string
+    score: number
+    salary_min: number | null
+    salary_max: number | null
+    currency: string | null
+    remote: boolean
+    source: string
+    role_type: string | null
+  }[]
   applied: number
   responses: number
   interviews: number

@@ -207,6 +207,52 @@ async function addSkill(skill: string) {
       />
     </div>
 
+    <!-- ── Qualifying Jobs ───────────────────────────────────────────────── -->
+    <div
+      v-if="data && data.qualifying_jobs && data.qualifying_jobs.length > 0"
+      class="bg-gray-900 rounded border border-cyan-900/40"
+    >
+      <div class="flex items-center gap-3 px-5 py-3 border-b border-cyan-900/30">
+        <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase">Qualifying Jobs</h2>
+        <span class="text-xs font-mono text-cyber-cyan tabular-nums">{{ data.qualifying }}</span>
+        <RouterLink to="/jobs" class="ml-auto text-xs font-mono text-gray-600 hover:text-cyber-cyan transition-colors">
+          View all →
+        </RouterLink>
+      </div>
+      <div class="max-h-80 overflow-y-auto divide-y divide-cyan-900/20">
+        <RouterLink
+          v-for="job in data.qualifying_jobs"
+          :key="job.id"
+          :to="`/jobs?highlight=${job.id}`"
+          class="flex items-center gap-3 px-5 py-2.5 hover:bg-cyan-900/10 transition-colors group"
+        >
+          <!-- Score badge -->
+          <span
+            class="w-10 text-center text-xs font-mono tabular-nums shrink-0 rounded px-1 py-0.5"
+            :class="job.score >= 0.8 ? 'text-cyber-green bg-cyber-green/10' : job.score >= 0.7 ? 'text-cyber-cyan bg-cyan-900/30' : 'text-gray-400 bg-gray-800'"
+          >{{ (job.score * 100).toFixed(0) }}</span>
+
+          <!-- Title + company -->
+          <div class="flex-1 min-w-0">
+            <div class="text-sm text-gray-200 font-medium truncate group-hover:text-white transition-colors">{{ job.title }}</div>
+            <div class="text-xs text-gray-500 font-mono truncate">{{ job.company_name }}</div>
+          </div>
+
+          <!-- Salary -->
+          <div v-if="job.salary_min || job.salary_max" class="text-xs font-mono text-gray-500 shrink-0 text-right">
+            <span v-if="job.salary_min && job.salary_max">
+              {{ job.currency ?? '' }} {{ Math.round(job.salary_min / 1000) }}–{{ Math.round(job.salary_max / 1000) }}k
+            </span>
+            <span v-else-if="job.salary_min">{{ job.currency ?? '' }} {{ Math.round(job.salary_min / 1000) }}k+</span>
+            <span v-else>{{ job.currency ?? '' }} {{ Math.round(job.salary_max / 1000) }}k</span>
+          </div>
+
+          <!-- Remote badge -->
+          <span v-if="job.remote" class="text-[10px] font-mono text-cyber-cyan/60 shrink-0">remote</span>
+        </RouterLink>
+      </div>
+    </div>
+
     <!-- ── 7a: Pipeline Trend ─────────────────────────────────────────────── -->
     <div
       v-if="data && data.funnel_over_time && data.funnel_over_time.length > 0"
