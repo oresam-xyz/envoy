@@ -202,6 +202,164 @@ def select_projects(
     return render_items
 
 
+_BANNED_SUMMARY_WORDS = (
+    "passionate", "excited", "thrilled", "eager", "dynamic",
+    "synergy", "leverage", "spearheaded", "delighted",
+)
+
+_SUMMARY_MAX_ATTEMPTS = 3
+
+
+def _build_candidate_context(structured: dict) -> str:
+    """Build a factual ground-truth block from structured resume for the LLM.
+
+    Includes current summary + all experience bullets so the model knows exactly
+    what it is and isn't allowed to claim.
+    """
+    lines: list[str] = []
+    if structured.get("summary"):
+        lines.append(f"Current summary: {structured['summary']}")
+    for exp in structured.get("experience") or []:
+        header = f"{exp.get('role', '')} at {exp.get('company', '')}"
+        lines.append(f"\nExperience — {header}:")
+        for b in exp.get("bullets") or []:
+            lines.append(f"  • {b}")
+    return "\n".join(lines)
+
+
+def _build_summary_prompt(
+    job_title: str,
+    job_desc: str,
+    candidate_context: str,
+    prior_violation: str | None = None,
+) -> str:
+    violation_block = (
+        f"\nPREVIOUS ATTEMPT WAS REJECTED — specific violation:\n{prior_violation}\n"
+        "Fix ONLY this violation. Do not change anything else.\n"
+    ) if prior_violation else ""
+
+    return (
+        f"Job title: {job_title}\n"
+        f"Job description excerpt:\n{job_desc}\n\n"
+        f"CANDIDATE BACKGROUND (the ONLY facts you may use):\n{candidate_context}\n"
+        f"{violation_block}\n"
+        "Write a tailored resume summary for this job.\n\n"
+        "RULES — all must be satisfied:\n"
+        "1. 1–3 sentences, ≤60 words total.\n"
+        "2. Every claim must be directly evidenced by the candidate background above. "
+        "Do NOT invent skills, tools, domains, or responsibilities not listed there.\n"
+        "3. Do NOT mention any company name.\n"
+        "4. Do NOT adopt the job title as the candidate's current identity. "
+        "The candidate is APPLYING for this role. Do not open 'Experienced [Job Title]' "
+        "or write as if they already hold this position.\n"
+        "5. Do NOT lift phrases from the job description. "
+        "Wrong: repeating the JD's own words back as if they describe the candidate.\n"
+        "6. Base seniority language on the candidate's actual years and role level shown above.\n"
+        f"7. BANNED WORDS — never use: {', '.join(_BANNED_SUMMARY_WORDS)}.\n\n"
+        "Return JSON only: {\"summary\": \"...\"}"
+    )
+
+
+def _grade_summary(
+    summary: str,
+    job_title: str,
+    job_desc: str,
+    candidate_context: str,
+    llm: "LLMClient",
+) -> tuple[bool, str]:
+    """Grade a generated summary. Returns (passed, violation_description).
+
+    Checks deterministically first (word count, banned words), then uses the
+    LLM for hallucination and JD-lifting detection.
+    """
+    # Deterministic checks
+    words = summary.split()
+    if len(words) > 65:
+        return False, f"Too long: {len(words)} words (limit 60)."
+
+    for banned in _BANNED_SUMMARY_WORDS:
+        if banned in summary.lower():
+            return False, f"Contains banned word: '{banned}'."
+
+    # LLM grader
+    grade_prompt = (
+        f"You are a strict resume quality checker.\n\n"
+        f"Job title: {job_title}\n"
+        f"Job description excerpt:\n{job_desc}\n\n"
+        f"CANDIDATE BACKGROUND (ground truth):\n{candidate_context}\n\n"
+        f"Generated summary to check:\n\"{summary}\"\n\n"
+        "Check for ALL of the following violations. Stop at the first one found.\n\n"
+        "VIOLATION A — Hallucination: the summary claims a skill, tool, domain, "
+        "or seniority level that is NOT evidenced in the candidate background above. "
+        "Example: claiming 'storage arrays' when the candidate has no storage experience.\n\n"
+        "VIOLATION B — JD phrase lifting: the summary copies or closely paraphrases "
+        "wording from the job description as if it describes the candidate. "
+        "Example: the JD says 'lead complex storage solutions' and the summary "
+        "says 'ready to lead complex storage solutions'.\n\n"
+        "VIOLATION C — Role adoption: the summary presents the candidate as already "
+        "holding the target role or opens with 'Experienced [target job title]'.\n\n"
+        "If any violation is found, return {\"pass\": false, \"violation\": \"<specific description>\"}.\n"
+        "If none are found, return {\"pass\": true, \"violation\": \"\"}.\n"
+        "Return JSON only."
+    )
+    schema = {"pass": True, "violation": "string"}
+    try:
+        result = llm.complete_structured(grade_prompt, schema)
+        passed = bool(result.get("pass", True))
+        violation = (result.get("violation") or "").strip()
+        return passed, violation
+    except Exception:
+        logger.debug("Summary grader call failed — treating as passed", exc_info=True)
+        return True, ""
+
+
+def _tailor_summary(
+    structured: dict,
+    job_title: str,
+    job_desc: str,
+    llm: "LLMClient",
+) -> str:
+    """Generate a tailored summary, retrying up to _SUMMARY_MAX_ATTEMPTS times.
+
+    Returns the best passing summary, or the original summary if all attempts fail.
+    """
+    original = structured.get("summary", "")
+    candidate_context = _build_candidate_context(structured)
+    prior_violation: str | None = None
+
+    for attempt in range(1, _SUMMARY_MAX_ATTEMPTS + 1):
+        prompt = _build_summary_prompt(job_title, job_desc, candidate_context, prior_violation)
+        try:
+            result = llm.complete_structured(prompt, {"summary": "string"})
+            candidate = (result.get("summary") or "").strip()
+        except Exception:
+            logger.warning("Summary generation attempt %d failed", attempt, exc_info=True)
+            break
+
+        if not candidate:
+            logger.warning("Summary attempt %d returned empty string", attempt)
+            continue
+
+        passed, violation = _grade_summary(
+            candidate, job_title, job_desc, candidate_context, llm
+        )
+        if passed:
+            logger.info("Summary accepted on attempt %d for job %r", attempt, job_title)
+            return candidate
+
+        logger.warning(
+            "Summary attempt %d rejected (job=%r): %s — retrying",
+            attempt, job_title, violation,
+        )
+        prior_violation = violation
+
+    logger.warning(
+        "All %d summary attempts failed for job %r — keeping original",
+        _SUMMARY_MAX_ATTEMPTS, job_title,
+    )
+    return original
+
+
 def tailor(
     structured: dict,
     job: dict,
@@ -219,36 +377,10 @@ def tailor(
     job_title = job.get("title", "")
     job_desc = (job.get("description") or "")[:800]
 
-    # LLM call 1: rewrite summary
-    summary_prompt = (
-        f"Job title: {job_title}\n"
-        f"Job description excerpt:\n{job_desc}\n\n"
-        f"Current resume summary:\n{result.get('summary', '')}\n\n"
-        "Rewrite the summary to target this specific role.\n"
-        "Rules:\n"
-        "- 1–3 sentences, ≤60 words total\n"
-        "- Do NOT mention any company name\n"
-        "- Do NOT invent skills or experience not present in the original\n"
-        "- Use keywords from the job description where genuinely applicable\n"
-        "- Maintain the candidate's voice\n"
-        "- CRITICAL: Do NOT adopt the job title as the candidate's current identity. "
-        "The candidate is APPLYING for this role, not already in it. Do not open with "
-        "'Experienced [Job Title]' or write as if they already hold this position.\n"
-        "- CRITICAL: Do NOT lift phrases from the job description to describe the candidate. "
-        "Specific examples that are WRONG: writing 'mentors junior developers' when this is "
-        "not evidenced in the candidate's experience; writing 'designs ML models' as if the "
-        "candidate already does this at that level; writing 'stays updated on AI advancements' "
-        "which is a JD responsibility, not a candidate trait.\n"
-        "- Base seniority language on the candidate's actual background, not the target role title.\n"
-        "- BANNED WORDS — do not use any of these: passionate, excited, thrilled, eager, "
-        "dynamic, synergy, leverage, spearheaded, delighted."
-    )
-    try:
-        summary_result = llm.complete_structured(summary_prompt, {"summary": "string"})
-        if summary_result.get("summary"):
-            result["summary"] = summary_result["summary"]
-    except Exception:
-        logger.warning("Failed to rewrite summary, keeping original", exc_info=True)
+    # LLM call(s) 1+: rewrite summary with graded retry loop
+    new_summary = _tailor_summary(structured, job_title, job_desc, llm)
+    if new_summary:
+        result["summary"] = new_summary
 
     job_text = f"{job_title} {job.get('description', '')}".lower()
 
