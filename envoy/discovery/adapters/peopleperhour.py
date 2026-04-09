@@ -336,16 +336,28 @@ class PeoplePerHourAdapter(BaseDiscoveryAdapter):
     def _parse_detail_page(self, stub: dict, html: str) -> Job | None:
         soup = BeautifulSoup(html, "html.parser")
 
-        # Full description — PPH renders this in div.project-description
-        # (not div.description-experience-level which only holds "Experience Level: X")
-        desc_el = soup.find("div", class_="project-description")
+        # Full description — try multiple selectors; PPH class names have changed over time.
+        desc_el = (
+            soup.find("div", class_="project-description")
+            or soup.find("div", class_=re.compile(r"project.?description", re.I))
+            or soup.find("div", class_=re.compile(r"job.?description", re.I))
+            or soup.find("div", class_=re.compile(r"hourlieslist__description|listing.?body", re.I))
+            or soup.find("div", attrs={"data-testid": re.compile(r"description", re.I)})
+        )
         if desc_el is None:
-            # Fallback: find the largest single-block text container
-            candidates = [
-                el for el in soup.find_all(["div", "section", "article"])
-                if len(el.get_text(strip=True)) > 200
-                and len(list(el.children)) < 20
-            ]
+            # Fallback: largest text container — but skip any element that contains a
+            # <script> child, which would pull in PPH's serialised React state blob.
+            candidates = []
+            for el in soup.find_all(["div", "section", "article"]):
+                if el.find("script"):
+                    continue
+                text = el.get_text(strip=True)
+                if len(text) < 200 or len(list(el.children)) >= 20:
+                    continue
+                # Skip elements whose text looks like JavaScript
+                if "Window." in text or "Pphreact" in text:
+                    continue
+                candidates.append(el)
             desc_el = max(candidates, key=lambda el: len(el.get_text(strip=True)), default=None)
 
         description = ""

@@ -29,6 +29,7 @@ class TwineATSAdapter(ATSAdapter):
             job_id=int(job.get("id", 0)) if isinstance(job, dict) else getattr(job, "id", 0),
             ats_type="twine",
             board_token=None,
+            content_type="proposal",
             questions=[
                 FormQuestion(
                     name="proposal_text",

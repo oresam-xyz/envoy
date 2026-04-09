@@ -32,6 +32,7 @@ class FreelancerATSAdapter(ATSAdapter):
             job_id=int(job.get("id", 0)),
             ats_type="freelancer",
             board_token=None,
+            content_type="proposal",
             questions=[
                 FormQuestion(
                     name="proposal_text",

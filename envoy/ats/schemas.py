@@ -26,12 +26,24 @@ class FormQuestion:
 
 @dataclass
 class FormSpec:
-    """The full set of questions for a specific job application form."""
+    """The full set of questions for a specific job application form.
+
+    content_type controls which generator ApplicationRunner uses to produce the
+    written content for this application:
+      "cover_letter" — standard job application letter (default)
+      "proposal"     — short freelance pitch (PPH, Freelancer, Twine, Truelancer)
+      "none"         — no written content needed (one-click apply, email-only)
+
+    # TODO: if a 4th distinct content type is needed, replace the CONTENT_GENERATORS
+    # dict dispatch in ApplicationRunner with a TailoringAdapter class hierarchy
+    # (one subclass per type, each owning both generate() and inject() logic).
+    """
 
     job_id: int
     ats_type: str
     board_token: str | None
     questions: list[FormQuestion] = field(default_factory=list)
+    content_type: str = "cover_letter"  # "cover_letter" | "proposal" | "none"
 
 
 @dataclass

@@ -6,10 +6,11 @@ proposal text + bid amount and stores them in awaiting_approval so the
 candidate can review, edit, and paste into PPH manually.
 
 Proposal form fields:
-  proposal_text  — textarea labelled "Proposal (cover letter)"
-                   The "cover letter" substring in the label causes
-                   ApplicationRunner step 9 to auto-inject the LLM-generated
-                   cover letter, so no extra generation step is needed.
+  proposal_text  — textarea labelled "Proposal"
+                   ApplicationRunner detects this field name and calls
+                   generate_freelance_proposal() — a freelance-pitch generator
+                   that uses the poster name as the greeting and writes
+                   direct pitch copy rather than a cover letter.
   bid_amount     — optional input_text labelled "Bid amount (£)"
                    Pre-filled from the job's posted budget by the resolver's
                    Level 1 bid-amount mapping; left blank if no budget listed.
@@ -32,10 +33,11 @@ class PeoplePerHourATSAdapter(ATSAdapter):
             job_id=int(job.get("id", 0)),
             ats_type="peopleperhour",
             board_token=None,
+            content_type="proposal",
             questions=[
                 FormQuestion(
                     name="proposal_text",
-                    label="Proposal (cover letter)",
+                    label="Proposal",
                     field_type="textarea",
                     required=True,
                 ),

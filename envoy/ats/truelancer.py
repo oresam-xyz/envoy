@@ -30,6 +30,7 @@ class TruelancerATSAdapter(ATSAdapter):
             job_id=int(job.get("id", 0)),
             ats_type="truelancer",
             board_token=None,
+            content_type="proposal",
             questions=[
                 FormQuestion(
                     name="proposal_text",

@@ -152,6 +152,11 @@ def apply_migration(db_path: Path) -> None:
             "ON companies(normalised_name)"
         )
 
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_companies_score "
+            "ON companies(company_match_score DESC)"
+        )
+
         # 5. jobs.salary_currency — ISO 4217 code for the job's salary values
         if "salary_currency" not in existing_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN salary_currency TEXT")
@@ -169,6 +174,18 @@ def apply_migration(db_path: Path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_jobs_company_posted "
             "ON jobs(company_id, posted_at) "
             "WHERE posted_at IS NOT NULL AND company_id IS NOT NULL"
+        )
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_company_id ON jobs(company_id)"
+        )
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_score ON jobs(score DESC)"
+        )
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_jobs_discovered_at ON jobs(discovered_at DESC)"
         )
 
         # 6. exchange_rates cache table
@@ -272,6 +289,16 @@ def apply_phase4_migration(db_path: Path) -> None:
         conn.executescript(_LEARNED_ANSWERS_DDL)
         conn.executescript(_BLOCKED_QUESTIONS_DDL)
         conn.executescript(_CANDIDATE_PROFILE_DDL)
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_applications_job_id ON applications(job_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_applications_state ON applications(state)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_status_history_application_id ON status_history(application_id)"
+        )
 
         conn.commit()
     finally:
@@ -400,6 +427,10 @@ def apply_phase5a_migration(db_path: Path) -> None:
         ]:
             if col not in existing:
                 conn.execute(ddl)
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_email_log_application_id ON email_log(application_id)"
+        )
 
         conn.commit()
     finally:

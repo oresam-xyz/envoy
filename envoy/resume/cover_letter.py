@@ -1,10 +1,11 @@
 """
-Cover letter generation — Phase 10b.
+Cover letter and freelance proposal generation — Phase 10b.
 
-Single public function:
+Public functions:
     generate_cover_letter(job, company_data, profile, projects, tailored_cv, llm) -> str
+    generate_freelance_proposal(job, profile, projects, tailored_cv, llm) -> str
 
-Raises RuntimeError on LLM failure (caller should catch and fall back gracefully).
+Both raise RuntimeError on LLM failure (caller should catch and fall back gracefully).
 """
 
 from __future__ import annotations
@@ -18,6 +19,15 @@ if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.resume.cover_letter")
+
+_BANNED = [
+    "passionate", "excited", "excitement", "exciting",
+    "thrilled", "eager", "eagerly", "eagerness",
+    "enthusiastic", "enthusiasm",
+    "delighted", "honoured", "honored",
+    "dynamic", "synergy", "leverage", "leveraging", "leveraged",
+    "spearheaded", "team player", "fast learner",
+]
 
 
 def generate_cover_letter(
@@ -154,15 +164,6 @@ def generate_cover_letter(
         "Start with 'Dear Hiring Manager,' then the body paragraphs."
     )
 
-    _BANNED = [
-        "passionate", "excited", "excitement", "exciting",
-        "thrilled", "eager", "eagerly", "eagerness",
-        "enthusiastic", "enthusiasm",
-        "delighted", "honoured", "honored",
-        "dynamic", "synergy", "leverage", "leveraging", "leveraged",
-        "spearheaded", "team player", "fast learner",
-    ]
-
     def _check_banned(t: str) -> list[str]:
         t_lower = t.lower()
         return [w for w in _BANNED if re.search(r'\b' + re.escape(w) + r'\b', t_lower)]
@@ -248,7 +249,7 @@ def generate_cover_letter(
             for pattern, replacement in replacements.items():
                 text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
 
-    # Deterministically enforce sign-off
+    # Deterministically enforce sign-off (cover letter uses first name only)
     text = re.sub(r'Regards,\s*\n\s*.+', f'Regards,\n{first_name}', text, flags=re.IGNORECASE)
 
     # Deterministically fix corrupted company names using fuzzy replacement.
@@ -276,5 +277,136 @@ def generate_cover_letter(
                         words[i + j] = ""
         text = "".join(words)
         text = re.sub(r' {2,}', ' ', text)
+
+    return text
+
+
+def generate_freelance_proposal(
+    job: dict,
+    profile: "CandidateProfile",
+    projects: list[dict],
+    tailored_cv: dict | None,
+    llm: "LLMClient",
+) -> str:
+    """Generate a freelance proposal for a project listing (PPH, Freelancer, Twine, Truelancer).
+
+    Distinct from generate_cover_letter — this is pitch copy, not a job
+    application letter.  Uses the poster's name as the greeting.  Shorter,
+    more direct, no CV attachment references, no interview scheduling language.
+
+    Args:
+        job: Job row dict (title, description, company — poster's username/name)
+        profile: CandidateProfile
+        projects: Selected portfolio projects
+        tailored_cv: Tailored structured CV dict, or None
+        llm: LLMClient instance
+
+    Returns:
+        Proposal text (150–200 words), ready to paste into PPH.
+
+    Raises:
+        RuntimeError: On LLM call failure or empty result.
+    """
+    job_title = job.get("title", "")
+    poster_name = job.get("company") or job.get("company_name") or ""
+    greeting = f"Dear {poster_name}," if poster_name else "Hi,"
+    job_desc_excerpt = (job.get("description") or "")[:600]
+
+    first_name = profile.preferred_name or profile.first_name or "Sam"
+    candidate_name = f"{profile.first_name} {profile.last_name}".strip() or first_name
+
+    # Experience context from tailored CV
+    experience_lines: list[str] = []
+    if tailored_cv:
+        for entry in tailored_cv.get("experience", [])[:3]:
+            role = entry.get("role", "")
+            company = entry.get("company", "")
+            bullets = entry.get("bullets", [])[:2]
+            if not bullets:
+                continue
+            experience_lines.append(f"{company}: {role} — {'; '.join(bullets)}")
+    experience_text = "\n".join(experience_lines) if experience_lines else "(not provided)"
+
+    project_lines = [
+        f"- {p.get('name', '')}: {(p.get('description') or '')[:120]}"
+        for p in projects
+    ]
+    projects_text = "\n".join(project_lines) if project_lines else "(none)"
+
+    prompt = (
+        "BEFORE WRITING ANYTHING, read all constraints below.\n\n"
+        "CONSTRAINT 1 — FORMAT: This is a FREELANCE PROPOSAL on PeoplePerHour, not a job "
+        "application letter. Do NOT use corporate HR phrases. Do NOT mention attaching a CV "
+        "or resume. Do NOT suggest scheduling an interview. Do NOT say 'joining your team' "
+        "or 'Dear Hiring Manager'. Write like a capable freelancer speaking directly to a client.\n\n"
+        "CONSTRAINT 2 — GREETING: The very first line must be the greeting provided. "
+        "Do not alter it.\n\n"
+        "CONSTRAINT 3 — BANNED WORDS: passionate, excited, thrilled, eager, delighted, "
+        "honoured, dynamic, synergy, leverage, spearheaded, team player, fast learner. "
+        "Do not use any form of these words.\n\n"
+        "CONSTRAINT 4 — NO INVENTED FACTS: Do not invent metrics, percentages, or technical "
+        "work not stated in the sources below. Only claim skills and experience explicitly present "
+        "in WORK EXPERIENCE or PORTFOLIO PROJECTS.\n\n"
+        "CONSTRAINT 5 — PORTFOLIO ≠ EMPLOYER: Personal portfolio projects were built "
+        "independently. Never attribute a portfolio project to an employer.\n\n"
+        "---\n\n"
+        f"Write a PPH freelance proposal for this project.\n\n"
+        f"PROJECT TITLE: {job_title}\n"
+        f"PROJECT DESCRIPTION:\n{job_desc_excerpt}\n\n"
+        f"CANDIDATE NAME: {candidate_name}\n"
+        f"WORK EXPERIENCE:\n{experience_text}\n\n"
+        f"PERSONAL PORTFOLIO PROJECTS (independent, not done at any employer):\n{projects_text}\n\n"
+        f"PROPOSAL STRUCTURE:\n"
+        f"0. Greeting: {greeting}\n\n"
+        "1. Opening (1–2 sentences): acknowledge the specific project need directly — "
+        "show you read the brief. First word must NOT be 'I'.\n"
+        "2. Middle (2–3 sentences): the most relevant experience or project from your background "
+        "that proves you can deliver this. Be specific — name the work, the tech, the outcome.\n"
+        "3. Close (1–2 sentences): brief statement of what you'll deliver and why you're the "
+        "right fit. Confident, not boastful.\n"
+        f"4. Sign-off exactly: Regards,\\n{first_name}\n\n"
+        "OTHER: 150–200 words total. Conversational but professional. "
+        "No brackets, no placeholders, no filler phrases.\n"
+    )
+
+    system = (
+        "You are writing a freelance proposal for a PeoplePerHour project. "
+        "Output only the proposal text — no preamble, no commentary. "
+        f"Start with '{greeting}' then the body."
+    )
+
+    for attempt in range(2):
+        try:
+            text = llm.complete(prompt, system=system)
+        except Exception as exc:
+            raise RuntimeError(f"LLM call failed during proposal generation: {exc}") from exc
+
+        text = text.strip()
+        if not text:
+            raise RuntimeError("LLM returned empty proposal")
+
+        violations = [w for w in _BANNED if re.search(r'\b' + re.escape(w) + r'\b', text.lower())]
+        if not violations:
+            break
+
+        if attempt == 0:
+            logger.warning("PPH proposal violations on attempt 1: %s", ", ".join(violations))
+            prompt = (
+                f"The proposal below contains banned words that must be removed: "
+                f"{', '.join(violations)}\n\n"
+                f"Rewrite fixing only these violations:\n\n{text}"
+            )
+        else:
+            logger.warning("PPH proposal still has violations after retry — applying surgical replacements")
+            for pattern, replacement in {
+                r'\beager\b': 'keen', r'\beagerly\b': 'readily',
+                r'\bexcited\b': 'ready', r'\bexciting\b': 'compelling',
+                r'\bthrilled\b': 'pleased', r'\bpassionate\b': 'committed',
+                r'\bleverag(e|ing|ed)\b': 'applying',
+            }.items():
+                text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+
+    # Enforce sign-off
+    text = re.sub(r'Regards,\s*\n\s*.+', f'Regards,\n{first_name}', text, flags=re.IGNORECASE)
 
     return text

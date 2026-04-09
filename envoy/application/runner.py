@@ -212,43 +212,89 @@ class ApplicationRunner:
                 exc_info=True,
             )
 
-        # 8. Generate cover letter (best-effort — falls back to None on any failure)
+        # 8. Generate written content based on FormSpec.content_type.
         # Only generate if we have a tailored CV to ground the content; without it
         # the model has no concrete experience to draw from and will hallucinate.
+        #
+        # Dispatch table — keyed on FormSpec.content_type:
+        #   "cover_letter" → standard job application letter (default)
+        #   "proposal"     → short freelance pitch (PPH, Freelancer, Twine, Truelancer)
+        #   "none"         → skip generation entirely
+        #
+        # TODO: if a 4th distinct content_type is needed, replace this dict dispatch
+        # with a TailoringAdapter class hierarchy (one subclass per type, each owning
+        # both generate() and inject() logic). See FormSpec.content_type docstring.
         cover_letter_text: str | None = None
-        if self._llm and _tailored_cv is not None:
-            try:
-                from envoy.resume.cover_letter import generate_cover_letter
-                cover_letter_text = generate_cover_letter(
-                    job, None, self._candidate, _selected_projects, _tailored_cv, self._llm
-                )
-                logger.info("Cover letter generated for job_id=%s", job_id)
-                self._db._conn.execute(
-                    "UPDATE applications SET cover_letter = ? WHERE id = ?",
-                    (cover_letter_text, app_id),
-                )
-                self._db._conn.commit()
-            except Exception:
+        _content_type = form_spec.content_type  # set by the ATS adapter in get_form()
+
+        if self._llm and _tailored_cv is not None and _content_type != "none":
+            from envoy.resume.cover_letter import (
+                generate_cover_letter,
+                generate_freelance_proposal,
+            )
+
+            # CONTENT_GENERATORS: content_type → (callable, log_label)
+            # Add new entries here when new content types are introduced.
+            _CONTENT_GENERATORS = {
+                "cover_letter": (
+                    lambda: generate_cover_letter(
+                        job, None, self._candidate, _selected_projects, _tailored_cv, self._llm
+                    ),
+                    "Cover letter",
+                ),
+                "proposal": (
+                    lambda: generate_freelance_proposal(
+                        job, self._candidate, _selected_projects, _tailored_cv, self._llm
+                    ),
+                    "Freelance proposal",
+                ),
+            }
+
+            entry = _CONTENT_GENERATORS.get(_content_type)
+            if entry is not None:
+                gen_fn, log_label = entry
+                try:
+                    cover_letter_text = gen_fn()
+                    logger.info("%s generated for job_id=%s", log_label, job_id)
+                    self._db._conn.execute(
+                        "UPDATE applications SET cover_letter = ? WHERE id = ?",
+                        (cover_letter_text, app_id),
+                    )
+                    self._db._conn.commit()
+                except Exception:
+                    logger.warning(
+                        "%s generation failed for job_id=%s", log_label, job_id, exc_info=True
+                    )
+            else:
                 logger.warning(
-                    "Cover letter generation failed for job_id=%s", job_id, exc_info=True
+                    "Unknown content_type=%r for job_id=%s — skipping content generation",
+                    _content_type, job_id,
                 )
 
-        # 9. Inject cover letter into form answers if a matching textarea field exists
+        # 9. Inject content into the matching form field.
         if cover_letter_text:
-            cl_q = next(
-                (
-                    q for q in form_spec.questions
-                    if "cover letter" in q.label.lower() and q.field_type == "textarea"
-                ),
-                None,
-            )
-            if cl_q:
+            if _content_type == "proposal":
+                # Freelance boards: inject into the dedicated proposal_text field.
                 from envoy.ats.schemas import FilledAnswer
-                answers = [a for a in answers if a.name != cl_q.name]
-                answers.append(FilledAnswer(name=cl_q.name, value=cover_letter_text))
-                logger.info(
-                    "Cover letter injected into field %r for job_id=%s", cl_q.name, job_id
+                answers = [a for a in answers if a.name != "proposal_text"]
+                answers.append(FilledAnswer(name="proposal_text", value=cover_letter_text))
+                logger.info("Proposal injected into proposal_text for job_id=%s", job_id)
+            else:
+                # Standard: inject cover letter into any "cover letter" labelled textarea.
+                cl_q = next(
+                    (
+                        q for q in form_spec.questions
+                        if "cover letter" in q.label.lower() and q.field_type == "textarea"
+                    ),
+                    None,
                 )
+                if cl_q:
+                    from envoy.ats.schemas import FilledAnswer
+                    answers = [a for a in answers if a.name != cl_q.name]
+                    answers.append(FilledAnswer(name=cl_q.name, value=cover_letter_text))
+                    logger.info(
+                        "Cover letter injected into field %r for job_id=%s", cl_q.name, job_id
+                    )
 
         # 10. Build FilledForm → ready_to_submit → awaiting_approval (manual apply)
         try:

@@ -77,8 +77,8 @@ _DAEMON_DEFAULT_STEPS: frozenset[str] = frozenset({
 class _OrchestratorTracker:
     """Writes cycle status to the orchestrator_runs table.
 
-    Uses its own sqlite3 connection so it doesn't interfere with the main
-    DatabaseTracker connection. WAL mode makes concurrent access safe.
+    Uses a single persistent sqlite3 connection (separate from the main
+    DatabaseTracker) so writes don't contend with dashboard reads.
     """
 
     def __init__(self, db_path: Path) -> None:
@@ -88,12 +88,9 @@ class _OrchestratorTracker:
         self._stage_timings: dict[str, dict] = {}
         self._stage_start: float | None = None
         self._current_stage: str | None = None
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self._db_path))
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.row_factory = sqlite3.Row
-        return conn
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.row_factory = sqlite3.Row
 
     def start_run(self, steps: set[str] | None = None) -> None:
         self._errors = []
@@ -101,12 +98,12 @@ class _OrchestratorTracker:
         self._current_stage = None
         self._stage_start = None
         steps_json = json.dumps(sorted(steps)) if steps else None
-        with self._connect() as conn:
-            cur = conn.execute(
-                "INSERT INTO orchestrator_runs (started_at, status, steps_json) VALUES (datetime('now'), 'running', ?)",
-                (steps_json,),
-            )
-            self._run_id = cur.lastrowid
+        cur = self._conn.execute(
+            "INSERT INTO orchestrator_runs (started_at, status, steps_json) VALUES (datetime('now'), 'running', ?)",
+            (steps_json,),
+        )
+        self._conn.commit()
+        self._run_id = cur.lastrowid
         from envoy.events import EventEmitter, set_emitter
         set_emitter(EventEmitter(self._db_path, self._run_id))
 
@@ -118,12 +115,12 @@ class _OrchestratorTracker:
         self._stage_start = time.time()
         if self._run_id is None:
             return
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE orchestrator_runs SET current_stage=?, stage_started_at=datetime('now'), "
-                "stage_timings_json=? WHERE id=?",
-                (stage, json.dumps(self._stage_timings), self._run_id),
-            )
+        self._conn.execute(
+            "UPDATE orchestrator_runs SET current_stage=?, stage_started_at=datetime('now'), "
+            "stage_timings_json=? WHERE id=?",
+            (stage, json.dumps(self._stage_timings), self._run_id),
+        )
+        self._conn.commit()
         from envoy.events import emit
         emit("stage_change", {"stage": stage})
 
@@ -135,11 +132,11 @@ class _OrchestratorTracker:
         })
         if self._run_id is None:
             return
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE orchestrator_runs SET errors_json=? WHERE id=?",
-                (json.dumps(self._errors), self._run_id),
-            )
+        self._conn.execute(
+            "UPDATE orchestrator_runs SET errors_json=? WHERE id=?",
+            (json.dumps(self._errors), self._run_id),
+        )
+        self._conn.commit()
 
     def complete_run(self, summary: dict) -> None:
         if self._current_stage and self._stage_start is not None:
@@ -150,18 +147,18 @@ class _OrchestratorTracker:
         from envoy.events import emit, set_emitter
         emit("run_complete", summary)
         set_emitter(None)
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE orchestrator_runs SET status='completed', completed_at=datetime('now'), "
-                "current_stage=NULL, stage_started_at=NULL, summary_json=?, "
-                "stage_timings_json=?, errors_json=? WHERE id=?",
-                (
-                    json.dumps(summary),
-                    json.dumps(self._stage_timings),
-                    json.dumps(self._errors),
-                    self._run_id,
-                ),
-            )
+        self._conn.execute(
+            "UPDATE orchestrator_runs SET status='completed', completed_at=datetime('now'), "
+            "current_stage=NULL, stage_started_at=NULL, summary_json=?, "
+            "stage_timings_json=?, errors_json=? WHERE id=?",
+            (
+                json.dumps(summary),
+                json.dumps(self._stage_timings),
+                json.dumps(self._errors),
+                self._run_id,
+            ),
+        )
+        self._conn.commit()
 
     def fail_run(self, error: str) -> None:
         final_errors = self._errors + [{
@@ -174,12 +171,12 @@ class _OrchestratorTracker:
         set_emitter(None)
         if self._run_id is None:
             return
-        with self._connect() as conn:
-            conn.execute(
-                "UPDATE orchestrator_runs SET status='failed', completed_at=datetime('now'), "
-                "current_stage=NULL, stage_started_at=NULL, errors_json=? WHERE id=?",
-                (json.dumps(final_errors), self._run_id),
-            )
+        self._conn.execute(
+            "UPDATE orchestrator_runs SET status='failed', completed_at=datetime('now'), "
+            "current_stage=NULL, stage_started_at=NULL, errors_json=? WHERE id=?",
+            (json.dumps(final_errors), self._run_id),
+        )
+        self._conn.commit()
 
 
 class Orchestrator:

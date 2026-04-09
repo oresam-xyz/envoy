@@ -35,7 +35,10 @@ def set_emitter(emitter: "EventEmitter | None") -> None:
     """Set (or clear) the active emitter. Called by the orchestrator."""
     global _emitter
     with _lock:
+        old = _emitter
         _emitter = emitter
+    if old is not None:
+        old.close()
 
 
 def emit(event_type: str, payload: dict) -> None:
@@ -89,21 +92,30 @@ logging.getLogger("envoy").addHandler(_live_handler)
 class EventEmitter:
     """Writes run events to the ``run_events`` SQLite table.
 
-    Opens a fresh connection per write — cheap for SQLite and avoids any
-    thread-safety issues with shared connections.
+    Uses a single persistent connection for the lifetime of the run to avoid
+    leaking file descriptors (sqlite3 context manager commits/rolls back the
+    transaction but does NOT close the connection).
     """
 
     def __init__(self, db_path: Path, run_id: int) -> None:
-        self._db_path = db_path
         self._run_id = run_id
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._write_lock = threading.Lock()
 
     def emit(self, event_type: str, payload: dict) -> None:
         try:
-            with sqlite3.connect(str(self._db_path)) as conn:
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute(
+            with self._write_lock:
+                self._conn.execute(
                     "INSERT INTO run_events (run_id, type, payload) VALUES (?, ?, ?)",
                     (self._run_id, event_type, json.dumps(payload)),
                 )
+                self._conn.commit()
         except Exception as exc:
             logger.debug("EventEmitter: failed to write %r: %s", event_type, exc)
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:
+            pass
