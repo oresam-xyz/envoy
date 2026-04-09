@@ -34,6 +34,8 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "review_needed":      ("👀", "Review Needed",       False),
     # PeoplePerHour — high-score project match discovered
     "pph_match":          ("💼", "PPH Match",            False),
+    # Fiverr — legitimate (non-spam) inbox message
+    "fiverr_message":     ("💬", "Fiverr Message",       False),
 }
 
 # Silent categories — never post

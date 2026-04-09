@@ -37,7 +37,8 @@ VALID_CATEGORIES = frozenset(
         "offer",
         "follow_up_needed",
         "unknown",
-        "job_alert",  # set by EmailMonitor alert adapter path, never by the classifier
+        "job_alert",       # set by EmailMonitor alert adapter path, never by the classifier
+        "fiverr_message",  # legitimate Fiverr inbox notification (not bot spam)
     }
 )
 
@@ -52,6 +53,59 @@ _SILENT_SENDER_DOMAINS: frozenset[str] = frozenset(
         "match.indeed.com",       # Indeed job match notifications
     }
 )
+
+# ---------------------------------------------------------------------------
+# Fiverr notification spam filter
+#
+# Fiverr sends inbox notification emails when someone messages you. Bots abuse
+# this to send phishing links — their "message" is always an external URL
+# pointing off fiverr.com (e.g. projectboard.help, projectzone.help).
+#
+# Legitimate Fiverr messages contain plain text chat (no external URLs).
+#
+# These emails may arrive forwarded via a Tuta alias — the original Fiverr
+# headers are embedded in the body as quoted text.
+# ---------------------------------------------------------------------------
+
+# Matches any http/https URL that does NOT point to fiverr.com.
+_EXTERNAL_URL_RE = re.compile(
+    r"https?://(?!(?:www\.)?fiverr\.com(?:[/?#]|$))[^\s>\"']+",
+    re.IGNORECASE,
+)
+
+# Extracts the message preview text between "sent you messages" and
+# "Go to your inbox" from a Fiverr notification body.
+_FIVERR_PREVIEW_RE = re.compile(
+    r"sent you messages[^>]*?\n(.*?)(?:Go to your inbox|$)",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _is_fiverr_notification(sender: str, subject: str, body: str) -> bool:
+    """Return True if this email is a Fiverr inbox notification.
+
+    Handles both direct Fiverr emails and forwarded copies from Tuta aliases.
+    """
+    subject_lower = subject.lower()
+    if "you've got new messages from" in subject_lower:
+        return True
+    # Forwarded via Tuta: original headers are quoted in the body
+    if "noreply@e.fiverr.com" in body and "sent you messages" in body.lower():
+        return True
+    if "e.fiverr.com" in sender:
+        return True
+    return False
+
+
+def _fiverr_is_spam(body: str) -> bool:
+    """Return True if the Fiverr message preview contains an external URL.
+
+    Bots always embed an off-platform URL in the message preview.
+    Real messages contain plain text (questions, replies) with no external links.
+    """
+    preview_match = _FIVERR_PREVIEW_RE.search(body)
+    preview = preview_match.group(1) if preview_match else body
+    return bool(_EXTERNAL_URL_RE.search(preview))
 
 # ---------------------------------------------------------------------------
 # Keyword table: (category, base_confidence, subject_keywords, body_keywords)
@@ -232,6 +286,17 @@ class EmailClassifier:
         sender = (email.get("sender") or "").lower()
         if any(domain in sender for domain in _SILENT_SENDER_DOMAINS):
             return "automated_ack", 1.0
+
+        subject = email.get("subject") or ""
+        body = email.get("body") or ""
+        if _is_fiverr_notification(sender, subject, body):
+            if _fiverr_is_spam(body):
+                logger.info(
+                    "Fiverr bot spam suppressed (external URL in preview)",
+                    extra={"phase": "email_classifier", "action": "fiverr_spam"},
+                )
+                return "automated_ack", 1.0
+            return "fiverr_message", 0.9
 
         result = self._keyword_classify(email)
 

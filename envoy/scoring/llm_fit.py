@@ -35,9 +35,26 @@ _NON_SWE_TITLE_RE = re.compile(
     r"\b(QA|quality assurance|test automation|tester|testing engineer|"
     r"HR |human resources|recruiter|recruiting|talent acquisition|"
     r"finance|accounting|accountant|sales engineer|sales representative|"
-    r"civil engineer|mechanical engineer|structural engineer)\b",
+    r"civil engineer|mechanical engineer|structural engineer|"
+    r"tutor|tutoring|tutors|teacher|instructor|data entry|translator|translation|"
+    r"video editor|video editing|content writer|copywriter|voice over|voiceover)\b",
     re.IGNORECASE,
 )
+
+# Approximate USD exchange rates for micro-budget detection (Freelancer.com).
+# Used only for hard-cap logic — not displayed to users.
+_APPROX_USD_RATE: dict[str, float] = {
+    "USD": 1.00, "EUR": 1.10, "GBP": 1.27, "CAD": 0.73, "AUD": 0.65,
+    "CHF": 1.11, "SEK": 0.09, "NOK": 0.09, "DKK": 0.14, "SGD": 0.74,
+    "HKD": 0.13, "NZD": 0.60, "ZAR": 0.054, "BRL": 0.20, "MXN": 0.05,
+    "INR": 0.012, "PHP": 0.017, "BDT": 0.009, "PKR": 0.0036,
+    "NGN": 0.00062, "EGP": 0.032, "ARS": 0.0010,
+}
+
+
+def _usd_equiv(amount: float, currency: str) -> float:
+    """Return the approximate USD equivalent of *amount* in *currency*."""
+    return amount * _APPROX_USD_RATE.get(currency.upper(), 1.0)
 
 
 def _apply_hard_score_caps(score: float, job, candidate) -> float:
@@ -64,48 +81,92 @@ def _apply_hard_score_caps(score: float, job, candidate) -> float:
     # Non-SWE role cap: if title clearly signals a non-software-dev role.
     # Only apply to the title (not the full description) to avoid false positives
     # from job descriptions mentioning QA processes as part of an SWE role.
+    # Freelancer marketplace listings use a lower cap (0.15) — on a gig platform,
+    # a non-SWE listing is simply the wrong category, not an adjacent role.
     if _NON_SWE_TITLE_RE.search(job.title or ""):
-        if score > 0.30:
+        non_swe_cap = 0.15 if getattr(job, "source", None) == "freelancer" else 0.30
+        if score > non_swe_cap:
             logger.debug(
-                "Hard cap applied (non-SWE title): %.2f → 0.30", score
+                "Hard cap applied (non-SWE title, source=%s): %.2f → %.2f",
+                getattr(job, "source", "unknown"), score, non_swe_cap,
             )
-            return 0.30
+            return non_swe_cap
 
-    # Freelancer.com: deterministic competition discount applied after LLM fit score.
-    # LLM scores technical fit; Python applies win-probability penalty from bid count.
+    # Freelancer.com: deterministic competition + budget quality caps applied after LLM fit.
+    # Budget cap and bid cap are computed independently; final = min(both).
+    # This prevents the sequential application of both discounts from being too harsh.
     if getattr(job, "source", None) == "freelancer":
         raw = getattr(job, "raw", None) or {}
         bid_count = raw.get("bid_count", 0) or 0
         age_h = raw.get("project_age_hours", 0) or 0
+        currency = (job.currency or "USD").upper()
+        salary_max = job.salary_max or 0
+        salary_min = job.salary_min or 0
 
-        # Dead project: highly saturated AND stale — not worth bidding at any fit level
+        # ── Budget quality cap (fixed-price projects only) ──────────────────
+        budget_cap = 1.0  # default: no cap
+        if salary_max > 0 and (job.salary_period or "fixed") == "fixed":
+            usd_max = _usd_equiv(salary_max, currency)
+            usd_min = _usd_equiv(salary_min, currency) if salary_min else usd_max
+
+            # Extreme micro-budget (< ~$20 USD equiv): not viable for any dev work
+            extreme_micro = usd_max <= 20
+
+            # Standard micro-budget signals:
+            #   a) Absolute threshold: < ~$80 USD equivalent
+            #   b) Developing-market currency with max ≤ $150 USD (INR, PHP, etc.)
+            #      — these attract fierce local competition at $2/hr rates
+            #   c) Hard-currency junk wide-range: min ≤ $35 AND max ≤ $300
+            #      (e.g. USD $30–250 for "Lead ML Engineer" — client will accept
+            #       any bid, including the lowest; signals unrealistic expectations)
+            _hard_currencies = {"USD", "EUR", "GBP", "CAD", "AUD", "CHF", "NZD"}
+            _developing_currencies = {"INR", "PHP", "BDT", "PKR", "NGN", "EGP", "MXN", "BRL"}
+            micro = (
+                usd_max <= 80
+                or (currency in _developing_currencies and usd_max <= 150)
+                or (currency in _hard_currencies and usd_min <= 35 and usd_max <= 300)
+            )
+
+            if extreme_micro:
+                budget_cap = 0.15
+                logger.debug(
+                    "Freelancer extreme micro-budget (%.0f %s ≈ $%.0f): %.2f → %.2f",
+                    salary_max, currency, usd_max, score, budget_cap,
+                )
+            elif micro:
+                budget_cap = 0.25
+                logger.debug(
+                    "Freelancer micro-budget (%.0f %s ≈ $%.0f): %.2f → %.2f",
+                    salary_max, currency, usd_max, score, budget_cap,
+                )
+
+        # ── Bid-count competition cap ────────────────────────────────────────
+        # Applied independently from budget cap; final = min(budget_cap, bid_cap).
+        bid_cap = score  # default: no cap
+
         if bid_count >= 50 and age_h >= 168:
-            if score > 0.20:
-                logger.debug(
-                    "Freelancer dead project cap (%d bids, %.0fh old): %.2f → 0.20",
-                    bid_count, age_h, score,
-                )
-                return 0.20
+            # Dead project: saturated AND stale — essentially impossible to win
+            bid_cap = 0.20
+            logger.debug(
+                "Freelancer dead project (%d bids, %.0fh): capping at %.2f",
+                bid_count, age_h, bid_cap,
+            )
+        elif bid_count >= 200:
+            bid_cap = 0.20
+            logger.debug("Freelancer extremely saturated (%d bids): capping at %.2f", bid_count, bid_cap)
+        elif bid_count >= 100:
+            bid_cap = 0.25
+            logger.debug("Freelancer very saturated (%d bids): capping at %.2f", bid_count, bid_cap)
+        elif bid_count >= 50:
+            bid_cap = round(max(0.10, score - 0.20), 2)
+            logger.debug("Freelancer saturated (%d bids): discount → %.2f", bid_count, bid_cap)
+        elif bid_count >= 20:
+            bid_cap = round(max(0.10, score - 0.10), 2)
+            logger.debug("Freelancer competitive (%d bids): discount → %.2f", bid_count, bid_cap)
 
-        # Saturated (50–499 bids, still fresh): deduct 0.20 from fit score
-        if bid_count >= 50:
-            discounted = round(max(0.10, score - 0.20), 2)
-            if discounted < score:
-                logger.debug(
-                    "Freelancer saturation discount (%d bids): %.2f → %.2f",
-                    bid_count, score, discounted,
-                )
-                return discounted
-
-        # Competitive (20–49 bids): deduct 0.10 from fit score
-        if bid_count >= 20:
-            discounted = round(max(0.10, score - 0.10), 2)
-            if discounted < score:
-                logger.debug(
-                    "Freelancer competition discount (%d bids): %.2f → %.2f",
-                    bid_count, score, discounted,
-                )
-                return discounted
+        final = round(min(budget_cap, bid_cap), 2)
+        if final < score:
+            return final
 
     # Twine: deterministic competition discount from pitch count.
     if getattr(job, "source", None) == "twine":

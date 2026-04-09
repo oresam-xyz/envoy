@@ -66,6 +66,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("envoy.orchestrator")
 
+# Stages run by the daemon by default.  Scoring and applying run as separate
+# systemd timer units so the daemon only handles discovery-adjacent work.
+_DAEMON_DEFAULT_STEPS: frozenset[str] = frozenset({
+    "discovery", "pph_notify", "hn_contact_lookup", "hn_outreach_drafts",
+})
+
 
 class _OrchestratorTracker:
     """Writes cycle status to the orchestrator_runs table.
@@ -282,7 +288,7 @@ class Orchestrator:
         )
         return summary
 
-    def run_daemon(self) -> None:
+    def run_daemon(self, steps: set[str] | None = None) -> None:
         """Loop continuously until SIGTERM or SIGINT."""
         shutdown = threading.Event()
         signal.signal(signal.SIGTERM, lambda *_: shutdown.set())
@@ -294,10 +300,11 @@ class Orchestrator:
                 "phase": "orchestrator",
                 "action": "daemon_start",
                 "interval_seconds": self._config.polling.discovery_interval_seconds,
+                "steps": sorted(steps) if steps else "all",
             },
         )
         while not shutdown.is_set():
-            self._run_cycle()
+            self._run_cycle(steps=steps)
             shutdown.wait(timeout=self._config.polling.discovery_interval_seconds)
 
         logger.info(
@@ -572,10 +579,26 @@ class Orchestrator:
 # Entry point
 # ------------------------------------------------------------------
 
+_VALID_STEPS = frozenset({
+    "discovery", "scoring", "pph_notify",
+    "hn_contact_lookup", "hn_outreach_drafts",
+    "retry", "applying", "offerzen",
+})
+
+
 def main() -> None:
     """Entry point for the envoy CLI."""
     parser = argparse.ArgumentParser(description="Job agent orchestrator")
     parser.add_argument("--daemon", action="store_true", help="Run continuously")
+    parser.add_argument(
+        "--steps",
+        default=None,
+        help=(
+            "Comma-separated subset of stages to run "
+            f"(choices: {', '.join(sorted(_VALID_STEPS))}). "
+            "Omit for all stages (one-shot) or discovery stages only (--daemon)."
+        ),
+    )
     parser.add_argument(
         "--db",
         default=None,
@@ -589,6 +612,22 @@ def main() -> None:
     args = parser.parse_args()
 
     setup_logging()
+
+    # Resolve the steps set:
+    #   --steps foo,bar  → run exactly those stages (both modes)
+    #   --daemon (no --steps) → discovery-adjacent stages only
+    #   one-shot (no --steps) → all stages (preserves existing behaviour)
+    if args.steps:
+        requested = {s.strip() for s in args.steps.split(",") if s.strip()}
+        unknown = requested - _VALID_STEPS
+        if unknown:
+            parser.error(f"Unknown step(s): {', '.join(sorted(unknown))}. "
+                         f"Valid choices: {', '.join(sorted(_VALID_STEPS))}")
+        steps: set[str] | None = requested
+    elif args.daemon:
+        steps = set(_DAEMON_DEFAULT_STEPS)
+    else:
+        steps = None  # one-shot full cycle
 
     db_path = Path(args.db).expanduser() if args.db else _DEFAULT_DB
     apply_migration(db_path)
@@ -606,9 +645,9 @@ def main() -> None:
         orchestrator = Orchestrator(config, db)
 
         if args.daemon:
-            orchestrator.run_daemon()
+            orchestrator.run_daemon(steps=steps)
         else:
-            orchestrator.run_once()
+            orchestrator.run_once(steps=steps)
 
 
 if __name__ == "__main__":
