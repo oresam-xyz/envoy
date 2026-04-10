@@ -30,7 +30,7 @@ _WRONG_LANG_PATTERNS: list[tuple[re.Pattern, list[str]]] = [
     (re.compile(r"\bScala\b", re.IGNORECASE), ["Scala"]),
 ]
 
-# Regex for job titles/descriptions that are clearly non-SWE roles
+# Regex for job titles that are clearly non-SWE roles
 _NON_SWE_TITLE_RE = re.compile(
     r"\b(QA|quality assurance|test automation|tester|testing engineer|"
     r"HR |human resources|recruiter|recruiting|talent acquisition|"
@@ -38,6 +38,18 @@ _NON_SWE_TITLE_RE = re.compile(
     r"civil engineer|mechanical engineer|structural engineer|"
     r"tutor|tutoring|tutors|teacher|instructor|data entry|translator|translation|"
     r"video editor|video editing|content writer|copywriter|voice over|voiceover)\b",
+    re.IGNORECASE,
+)
+
+# Regex matched against title + first 1500 chars of description to catch
+# infrastructure/ops roles that have generic titles ("Senior Consultant") but
+# whose content clearly signals non-software-dev work.
+_NON_SWE_DESC_RE = re.compile(
+    r"\b(SAN|NAS|storage array|object storage|hyper.converged|"
+    r"NetApp|Pure Storage|PowerMax|Commvault|NetBackup|Veeam|Rubrik|"
+    r"storage solution[s]?|backup solution[s]?|storage infrastructure|"
+    r"enterprise storage|storage tiering|firewall rule|"
+    r"network infrastructure)\b",
     re.IGNORECASE,
 )
 
@@ -57,44 +69,67 @@ def _usd_equiv(amount: float, currency: str) -> float:
     return amount * _APPROX_USD_RATE.get(currency.upper(), 1.0)
 
 
-def _apply_hard_score_caps(score: float, job, candidate) -> float:
-    """Python-level hard caps as a safety net for clear-cut wrong-fit cases.
+def _apply_hard_score_caps(
+    fit: float, interview: float, job, candidate
+) -> tuple[float, float]:
+    """Python-level hard caps applied independently to fit_score and interview_score.
 
-    Applied AFTER the LLM score to catch cases where the LLM ignores ceiling rules.
-    Only fires on high-confidence signals to avoid false positives.
+    fit caps: wrong primary language, non-SWE role.
+    interview caps: location blockers, platform competition/budget signals.
+
+    Returns (fit, interview) after applying all relevant caps.
     """
     title_and_desc = f"{job.title} {(job.description or '')[:500]}"
     candidate_skills_lower = {s.lower() for s in (candidate.skills or [])}
 
-    # Wrong primary language cap: if the job clearly requires a language
-    # the candidate doesn't have, score must not exceed 0.30.
+    # ── FIT caps ────────────────────────────────────────────────────────────
+
+    # Wrong primary language: the job requires a language the candidate doesn't have.
     for pattern, skill_forms in _WRONG_LANG_PATTERNS:
         if pattern.search(title_and_desc):
             if not any(s.lower() in candidate_skills_lower for s in skill_forms):
-                if score > 0.30:
+                if fit > 0.05:
                     logger.debug(
-                        "Hard cap applied (wrong primary language pattern matched): %.2f → 0.30",
-                        score,
+                        "Fit cap (wrong primary language): %.2f → 0.05", fit,
                     )
-                    return 0.30
+                    fit = 0.05
+                break
 
-    # Non-SWE role cap: if title clearly signals a non-software-dev role.
-    # Only apply to the title (not the full description) to avoid false positives
-    # from job descriptions mentioning QA processes as part of an SWE role.
-    # Freelancer marketplace listings use a lower cap (0.15) — on a gig platform,
-    # a non-SWE listing is simply the wrong category, not an adjacent role.
-    if _NON_SWE_TITLE_RE.search(job.title or ""):
-        non_swe_cap = 0.15 if getattr(job, "source", None) == "freelancer" else 0.30
-        if score > non_swe_cap:
+    # Non-SWE role: title OR description signals primary work is not software development.
+    title_plus_desc_head = f"{job.title or ''} {(job.description or '')[:1500]}"
+    if _NON_SWE_TITLE_RE.search(job.title or "") or _NON_SWE_DESC_RE.search(title_plus_desc_head):
+        if fit > 0.05:
             logger.debug(
-                "Hard cap applied (non-SWE title, source=%s): %.2f → %.2f",
-                getattr(job, "source", "unknown"), score, non_swe_cap,
+                "Fit cap (non-SWE role, source=%s): %.2f → 0.05",
+                getattr(job, "source", "unknown"), fit,
             )
-            return non_swe_cap
+            fit = 0.05
 
-    # Freelancer.com: deterministic competition + budget quality caps applied after LLM fit.
-    # Budget cap and bid cap are computed independently; final = min(both).
-    # This prevents the sequential application of both discounts from being too harsh.
+    # ── INTERVIEW caps ───────────────────────────────────────────────────────
+
+    # On-site + wrong city: candidate cannot realistically get to this office.
+    # Guard: only apply if the location field looks like an actual place name —
+    # some scrapers put salary strings ("R100,000/month") in the location column.
+    if not job.remote:
+        candidate_locations_lower = {
+            loc.lower() for loc in (getattr(candidate, "locations", None) or [])
+        }
+        job_location = (job.location or "").lower()
+        looks_like_place = (
+            job_location
+            and len(job_location) < 120
+            and not re.search(r"\d{4,}", job_location)   # salary figures like "100,000"
+            and not re.search(r"per (month|hour|annum|year)", job_location)
+        )
+        if looks_like_place and not any(loc in job_location for loc in candidate_locations_lower):
+            if interview > 0.05:
+                logger.debug(
+                    "Interview cap (on-site wrong city, location=%r): %.2f → 0.05",
+                    job.location, interview,
+                )
+                interview = 0.05
+
+    # Freelancer.com: budget quality cap + bid-count competition cap applied to interview_score.
     if getattr(job, "source", None) == "freelancer":
         raw = getattr(job, "raw", None) or {}
         bid_count = raw.get("bid_count", 0) or 0
@@ -103,134 +138,74 @@ def _apply_hard_score_caps(score: float, job, candidate) -> float:
         salary_max = job.salary_max or 0
         salary_min = job.salary_min or 0
 
-        # ── Budget quality cap (fixed-price projects only) ──────────────────
-        budget_cap = 1.0  # default: no cap
+        budget_cap = 1.0
         if salary_max > 0 and (job.salary_period or "fixed") == "fixed":
             usd_max = _usd_equiv(salary_max, currency)
             usd_min = _usd_equiv(salary_min, currency) if salary_min else usd_max
-
-            # Extreme micro-budget (< ~$20 USD equiv): not viable for any dev work
-            extreme_micro = usd_max <= 20
-
-            # Standard micro-budget signals:
-            #   a) Absolute threshold: < ~$80 USD equivalent
-            #   b) Developing-market currency with max ≤ $150 USD (INR, PHP, etc.)
-            #      — these attract fierce local competition at $2/hr rates
-            #   c) Hard-currency junk wide-range: min ≤ $35 AND max ≤ $300
-            #      (e.g. USD $30–250 for "Lead ML Engineer" — client will accept
-            #       any bid, including the lowest; signals unrealistic expectations)
             _hard_currencies = {"USD", "EUR", "GBP", "CAD", "AUD", "CHF", "NZD"}
             _developing_currencies = {"INR", "PHP", "BDT", "PKR", "NGN", "EGP", "MXN", "BRL"}
+            extreme_micro = usd_max <= 20
             micro = (
                 usd_max <= 80
                 or (currency in _developing_currencies and usd_max <= 150)
                 or (currency in _hard_currencies and usd_min <= 35 and usd_max <= 300)
             )
-
             if extreme_micro:
-                budget_cap = 0.15
-                logger.debug(
-                    "Freelancer extreme micro-budget (%.0f %s ≈ $%.0f): %.2f → %.2f",
-                    salary_max, currency, usd_max, score, budget_cap,
-                )
+                budget_cap = 0.10
+                logger.debug("Freelancer extreme micro-budget → interview cap %.2f", budget_cap)
             elif micro:
-                budget_cap = 0.25
-                logger.debug(
-                    "Freelancer micro-budget (%.0f %s ≈ $%.0f): %.2f → %.2f",
-                    salary_max, currency, usd_max, score, budget_cap,
-                )
+                budget_cap = 0.20
+                logger.debug("Freelancer micro-budget → interview cap %.2f", budget_cap)
 
-        # ── Bid-count competition cap ────────────────────────────────────────
-        # Applied independently from budget cap; final = min(budget_cap, bid_cap).
-        bid_cap = score  # default: no cap
-
+        bid_cap = interview
         if bid_count >= 50 and age_h >= 168:
-            # Dead project: saturated AND stale — essentially impossible to win
-            bid_cap = 0.20
-            logger.debug(
-                "Freelancer dead project (%d bids, %.0fh): capping at %.2f",
-                bid_count, age_h, bid_cap,
-            )
+            bid_cap = 0.10
+            logger.debug("Freelancer dead project (%d bids, %.0fh) → interview cap %.2f", bid_count, age_h, bid_cap)
         elif bid_count >= 200:
-            bid_cap = 0.20
-            logger.debug("Freelancer extremely saturated (%d bids): capping at %.2f", bid_count, bid_cap)
+            bid_cap = 0.10
         elif bid_count >= 100:
-            bid_cap = 0.25
-            logger.debug("Freelancer very saturated (%d bids): capping at %.2f", bid_count, bid_cap)
+            bid_cap = 0.15
         elif bid_count >= 50:
-            bid_cap = round(max(0.10, score - 0.20), 2)
-            logger.debug("Freelancer saturated (%d bids): discount → %.2f", bid_count, bid_cap)
+            bid_cap = round(max(0.10, interview - 0.20), 2)
         elif bid_count >= 20:
-            bid_cap = round(max(0.10, score - 0.10), 2)
-            logger.debug("Freelancer competitive (%d bids): discount → %.2f", bid_count, bid_cap)
+            bid_cap = round(max(0.10, interview - 0.10), 2)
 
-        final = round(min(budget_cap, bid_cap), 2)
-        if final < score:
-            return final
+        interview = round(min(budget_cap, bid_cap), 2)
 
-    # Twine: deterministic competition discount from pitch count.
+    # Twine: pitch-count competition applied to interview_score.
     if getattr(job, "source", None) == "twine":
         raw = getattr(job, "raw", None) or {}
         n = raw.get("num_of_pitches", 0) or 0
-
-        # Saturated (≥25 pitches): deduct 0.20 — at this level the listing is
-        # gated for free accounts anyway; only kept if no_pitch_limits=True
         if n >= 25:
-            discounted = round(max(0.10, score - 0.20), 2)
-            if discounted < score:
-                logger.debug(
-                    "Twine saturation discount (%d pitches): %.2f → %.2f",
-                    n, score, discounted,
-                )
-                return discounted
+            interview = round(max(0.10, interview - 0.20), 2)
+        elif n >= 10:
+            interview = round(max(0.10, interview - 0.10), 2)
 
-        # Competitive (10–24 pitches): deduct 0.10
-        if n >= 10:
-            discounted = round(max(0.10, score - 0.10), 2)
-            if discounted < score:
-                logger.debug(
-                    "Twine competition discount (%d pitches): %.2f → %.2f",
-                    n, score, discounted,
-                )
-                return discounted
-
-    # Truelancer: deterministic competition discount from proposal count.
+    # Truelancer: proposal-count competition applied to interview_score.
     if getattr(job, "source", None) == "truelancer":
         raw = getattr(job, "raw", None) or {}
         n = raw.get("bid_count", 0) or 0
         age_h = raw.get("project_age_hours", 0) or 0
-
-        # Dead project (≥20 proposals AND ≥7 days old): hard cap at 0.20
         if n >= 20 and age_h >= 168:
-            capped = round(max(0.10, min(score, 0.20)), 2)
-            if capped < score:
-                logger.debug(
-                    "Truelancer dead project (%d proposals, %.0fh): capping at %.2f",
-                    n, age_h, capped,
-                )
-                return capped
+            interview = round(max(0.05, min(interview, 0.10)), 2)
+        elif n >= 20:
+            interview = round(max(0.10, interview - 0.15), 2)
+        elif n >= 10:
+            interview = round(max(0.10, interview - 0.10), 2)
 
-        # Saturated (≥20 proposals): deduct 0.15
-        if n >= 20:
-            discounted = round(max(0.10, score - 0.15), 2)
-            if discounted < score:
-                logger.debug(
-                    "Truelancer saturation discount (%d proposals): %.2f → %.2f",
-                    n, score, discounted,
-                )
-                return discounted
+    # Upwork: proposal-count competition applied to interview_score.
+    if getattr(job, "source", None) == "upwork":
+        raw = getattr(job, "raw", None) or {}
+        n = raw.get("num_proposals", 0) or 0
+        age_h = raw.get("project_age_hours", 0) or 0
+        if n >= 50 and age_h >= 168:
+            interview = round(max(0.10, min(interview, 0.10)), 2)
+        elif n >= 50:
+            interview = round(max(0.10, interview - 0.20), 2)
+        elif n >= 20:
+            interview = round(max(0.10, interview - 0.10), 2)
 
-        # Competitive (10–19 proposals): deduct 0.10
-        if n >= 10:
-            discounted = round(max(0.10, score - 0.10), 2)
-            if discounted < score:
-                logger.debug(
-                    "Truelancer competition discount (%d proposals): %.2f → %.2f",
-                    n, score, discounted,
-                )
-                return discounted
-
-    return score
+    return fit, interview
 
 # Skip LLM if the description is shorter than this — nothing useful to read
 _MIN_DESCRIPTION_LENGTH = 100
@@ -312,23 +287,31 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
     # any real client message is worth attending to immediately.
     if getattr(job, "source", None) == "fiverr_alert":
         return {
-            "role_type": "contract",
-            "day_rate": None,
-            "contract_length": None,
-            "inside_ir35": None,
-            "score": 1.0,
-            "reasoning": "fiverr_alert: pre-scored 1.0 (verified client inquiry)",
-            "skills": [],
+            "role_type":           "contract",
+            "day_rate":            None,
+            "contract_length":     None,
+            "inside_ir35":         None,
+            "fit_score":           1.0,
+            "interview_score":     1.0,
+            "score":               1.0,
+            "reasoning":           "fiverr_alert: pre-scored 1.0 (verified client inquiry)",
+            "fit_reasoning":       "fiverr_alert: verified client inquiry",
+            "interview_reasoning": "fiverr_alert: pre-scored 1.0 (verified client inquiry)",
+            "skills":              [],
         }
 
     _FALLBACK = {
-        "role_type": "unknown",
-        "day_rate": None,
-        "contract_length": None,
-        "inside_ir35": None,
-        "score": 0.5,
-        "reasoning": "",
-        "skills": [],
+        "role_type":           "unknown",
+        "day_rate":            None,
+        "contract_length":     None,
+        "inside_ir35":         None,
+        "fit_score":           0.5,
+        "interview_score":     0.5,
+        "score":               0.5,
+        "reasoning":           "",
+        "fit_reasoning":       "",
+        "interview_reasoning": "",
+        "skills":              [],
     }
 
     if not (candidate.skills or candidate.roles or getattr(candidate, "role_description", None)):
@@ -438,6 +421,25 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
                 + "\n".join(f"  - {p}" for p in tl_parts)
             )
 
+    # Upwork competition signals (proposal count + project age, stored in job.raw)
+    upwork_competition_block = ""
+    if getattr(job, "source", None) == "upwork":
+        raw = getattr(job, "raw", None) or {}
+        up_parts: list[str] = []
+        n = raw.get("num_proposals")
+        age_h = raw.get("project_age_hours")
+        if n is not None:
+            label = "saturated" if n >= 50 else ("competitive" if n >= 20 else "low competition")
+            up_parts.append(f"Proposals submitted: {n} ({label})")
+        if age_h is not None:
+            age_label = f"{age_h:.0f}h" if age_h < 72 else f"{age_h / 24:.1f} days"
+            up_parts.append(f"Project age: {age_label}")
+        if up_parts:
+            upwork_competition_block = (
+                "\nUPWORK COMPETITION DATA:\n"
+                + "\n".join(f"  - {p}" for p in up_parts)
+            )
+
     salary_str = "not specified"
     if job.salary_min is not None or job.salary_max is not None:
         lo = job.salary_min or job.salary_max
@@ -454,96 +456,123 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
     )
 
     prompt = (
-        "Analyse this job listing for a candidate. Return a JSON object.\n\n"
-        "CANDIDATE PREFERENCES (what they care about most):\n"
-        f"{pref_lines}\n\n"
+        "Analyse this job listing for a candidate. Return a JSON object with two independent scores.\n\n"
         "CANDIDATE:\n"
         f"  - Target roles: {', '.join(candidate.roles or [])}\n"
-        f"  - Skills: {', '.join((candidate.skills or [])[:20])}\n"
+        f"  - Skills: {', '.join(candidate.skills or [])}\n"
         f"  - Experience: {candidate.years_of_experience} years\n"
         f"  - Looking for: {(getattr(candidate, 'role_description', None) or '')[:300]}\n"
         f"{location_line}\n"
         f"{company_lines}"
         f"{freelancer_competition_block}"
         f"{twine_competition_block}"
-        f"{truelancer_competition_block}\n\n"
+        f"{truelancer_competition_block}"
+        f"{upwork_competition_block}\n\n"
         f"JOB: {job.title} at {job.company_name}\n"
         f"Location: {job.location or 'unspecified'} | Remote: {job.remote}\n"
         f"Salary: {salary_str}\n\n"
         "DESCRIPTION:\n"
         f"{desc_trimmed}\n\n"
-        "Tasks:\n"
-        "1. SCORE the candidate fit 0.0–1.0. Work through A then B:\n\n"
-        "  A. HARD CEILINGS — check these first. If any applies, score MUST be at or below the ceiling.\n"
-        "     Do not compute a base score if a ceiling applies; just output the ceiling value.\n"
-        "     • Role is QA/testing/test-automation, civil/mech engineering, finance, HR,\n"
-        "       recruiting, or sales (software dev is NOT the primary daily output) → ceiling 0.25\n"
-        "     • The job requires the candidate to write code in a primary language that is\n"
-        "       absent from the candidate skills list — AND no primary required language is present.\n"
-        "       (Example: job requires C#/.NET, PHP, Ruby, or Swift as main language;\n"
-        "        candidate has none of those — score = 0.25, not higher.)\n"
-        "     • Role is on-site only AND on-site city is NOT in candidate's listed locations → ceiling 0.40\n\n"
-        "  B. BASE + PENALTIES (only if no ceiling from A applies):\n"
-        "     Pick the best BASE from:\n"
-        "       0.85  Title matches candidate target roles + stack fully overlaps + seniority within 1 level\n"
-        "       0.70  Right engineering domain, stack mostly overlaps, minor gaps\n"
-        "       0.55  Right domain, but stack is adjacent or secondary\n"
-        "     Subtract PENALTIES:\n"
-        "       −0.15 if title is Staff/Principal/Lead/Architect AND candidate has ≤5 YoE\n"
-        "       −0.10 if role has timezone/location constraint incompatible with remote candidate\n"
-        f"       −0.10 if role explicitly requires >{candidate.years_of_experience + 2} years experience\n"
-        "       −0.10 per key skill confirmed absent from the candidate skills list (verify before applying)\n"
-        "     score = base − penalties (floor 0.10). Round to nearest 0.05.\n\n"
-        "2. REASONING: one sentence — ceiling letter (if any) or base tier used, and primary factor.\n"
-        "3. ROLE TYPE: most jobs are permanent. Use 'permanent' unless the description explicitly mentions "
-        "contract, freelance, day rate, outside IR35, B2B, fixed term, or a specific engagement length "
-        "(e.g. '6 month contract'). Use 'contract_to_hire' only if the listing says temp-to-perm or "
-        "contract with view to hire. 'unknown' must be rare — only for listings that cannot be classified "
-        "even after reading the full text.\n"
-        "4. CONTRACT FIELDS (only if contract/freelance): "
-        "day_rate as integer with no currency symbol (null if not stated), "
+        "═══ TASK 1 — FIT SCORE ═══\n"
+        "Score 0.0–1.0: can this candidate do this job?\n"
+        "Judge ONLY on skills, domain, and seniority. Ignore location, salary, and hiring probability.\n"
+        "IMPORTANT: before identifying any skill as a gap, verify it is absent from the candidate's "
+        "skills list above. Do not guess or infer absence — only call something a gap if it is "
+        "clearly not in the list.\n\n"
+        "Hard ceilings (output this value immediately, skip the rubric):\n"
+        "  • Role is NOT primarily software development — QA/testing, HR, finance, sales,\n"
+        "    storage/backup infrastructure, civil/mechanical engineering → 0.05\n"
+        "  • Job requires a primary coding language entirely absent from candidate skills\n"
+        "    (C#/.NET, PHP, Ruby, Swift, COBOL as the MAIN language, not incidental) → 0.05\n\n"
+        "Rubric (if no ceiling):\n"
+        "  0.90  Has virtually everything required; domain, stack, and seniority all match\n"
+        "  0.75  Strong overlap, 1–2 minor gaps, right seniority level\n"
+        "  0.60  Good overlap but real gaps (missing key frameworks/tools) or seniority off by 1 level\n"
+        "  0.40  Partial overlap — wrong specialisation (e.g. data engineer vs backend) or multiple gaps\n"
+        "  0.20  Significant mismatch — mostly wrong stack or wrong engineering discipline\n"
+        "Round to nearest 0.05.\n\n"
+        "═══ TASK 2 — INTERVIEW SCORE ═══\n"
+        "Score 0.0–1.0: if this candidate applied, what is the probability of a shortlist call?\n"
+        "Assess INDEPENDENTLY from fit. A strong fit candidate can still have low interview probability.\n\n"
+        "Hard blockers (output 0.05 immediately):\n"
+        "  • Role is on-site only AND the job city is not in the candidate's listed locations\n"
+        "  • Role is not what the title claims (description reveals QA, storage ops, non-dev work)\n\n"
+        "Rubric:\n"
+        "  0.85  Strong candidate — skills match well, right level, no meaningful blockers\n"
+        "  0.70  Good shot — solid match, one uncertainty but nothing fatal\n"
+        "  0.50  Competitive — decent fit but real screening risk\n"
+        "  0.30  Long shot — significant blocker present\n"
+        "  0.05  Hard blocker (see above)\n\n"
+        "Reduce within bands for:\n"
+        f"  • Title is Senior/Principal/Staff/Lead AND candidate has ≤5 YoE → significant reduction\n"
+        "  • Listing via a recruitment agency, not direct employer → small reduction\n"
+        "  • Stated salary below candidate floor → large reduction (they won't call)\n"
+        "  • Key skills confirmed absent from candidate list → reduction per missing skill\n"
+        "  • Timezone constraint that makes the remote arrangement impractical → moderate reduction\n"
+        "Increase within bands for:\n"
+        "  • Candidate has a rare/specific skill explicitly called out in the JD → small boost\n"
+        "Round to nearest 0.05.\n\n"
+        "═══ REMAINING TASKS ═══\n"
+        "ROLE TYPE: use 'permanent' unless the description explicitly mentions contract, freelance, "
+        "day rate, outside IR35, B2B, fixed term, or a specific engagement length. "
+        "'contract_to_hire' only if the listing says temp-to-perm or contract with view to hire. "
+        "'unknown' only for listings that genuinely cannot be classified after reading the full text.\n\n"
+        "CONTRACT FIELDS (only if contract/freelance): "
+        "day_rate as integer no currency symbol (null if not stated), "
         "contract_length e.g. '6 months' (null if not stated), "
-        "inside_ir35: true=inside IR35, false=outside, null=not applicable.\n"
-        "5. SKILLS: list up to 15 specific technical skills, tools, or technologies "
-        "explicitly required or strongly preferred (e.g. Python, React, Kubernetes, dbt). "
-        "Use short canonical names. Omit soft skills and generic terms like 'communication'."
+        "inside_ir35: true/false/null.\n\n"
+        "SKILLS: up to 15 specific technical skills/tools/technologies explicitly required or strongly "
+        "preferred. Short canonical names only. No soft skills."
     )
 
     schema = {
         "type": "object",
         "properties": {
-            "score":           {"type": "number", "minimum": 0.0, "maximum": 1.0},
-            "reasoning":       {"type": "string"},
-            "role_type":       {"type": "string", "enum": ["permanent", "contract", "contract_to_hire", "unknown"]},
-            "day_rate":        {"type": ["integer", "null"]},
-            "contract_length": {"type": ["string", "null"]},
-            "inside_ir35":     {"type": ["boolean", "null"]},
-            "skills":          {"type": "array", "items": {"type": "string"}, "maxItems": 15},
+            "fit_score":            {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "fit_reasoning":        {"type": "string"},
+            "interview_score":      {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            "interview_reasoning":  {"type": "string"},
+            "role_type":            {"type": "string", "enum": ["permanent", "contract", "contract_to_hire", "unknown"]},
+            "day_rate":             {"type": ["integer", "null"]},
+            "contract_length":      {"type": ["string", "null"]},
+            "inside_ir35":          {"type": ["boolean", "null"]},
+            "skills":               {"type": "array", "items": {"type": "string"}, "maxItems": 15},
         },
-        "required": ["score", "reasoning", "role_type"],
+        "required": ["fit_score", "fit_reasoning", "interview_score", "interview_reasoning", "role_type"],
     }
 
     try:
         result = llm.complete_structured(prompt=prompt, schema=schema)
         raw_skills = result.get("skills") or []
         skills = [s.strip() for s in raw_skills if isinstance(s, str) and s.strip()][:15]
-        llm_score = max(0.0, min(1.0, float(result.get("score", 0.5))))
-        final_score = _apply_hard_score_caps(llm_score, job, candidate)
-        # Freelancer and Twine projects are always contract by definition — don't let
-        # the LLM classify them as permanent because the description doesn't say "contract"
+
+        llm_fit = max(0.0, min(1.0, float(result.get("fit_score", 0.5))))
+        llm_interview = max(0.0, min(1.0, float(result.get("interview_score", 0.5))))
+
+        fit_score, interview_score = _apply_hard_score_caps(llm_fit, llm_interview, job, candidate)
+
+        # Final score weights interview probability higher — the goal is shortlist calls,
+        # not just demonstrating capability.
+        final_score = round(fit_score * 0.3 + interview_score * 0.7, 2)
+
+        # Freelancer/Twine/Truelancer/Upwork are always contract — don't let LLM override.
         inferred_role_type = (
             "contract"
-            if getattr(job, "source", None) in ("freelancer", "twine", "truelancer")
+            if getattr(job, "source", None) in ("freelancer", "twine", "truelancer", "upwork")
             else result.get("role_type", "unknown")
         )
         return {
-            "role_type":       inferred_role_type,
-            "day_rate":        result.get("day_rate"),
-            "contract_length": result.get("contract_length"),
-            "inside_ir35":     result.get("inside_ir35"),
-            "score":           final_score,
-            "reasoning":       result.get("reasoning", ""),
-            "skills":          skills,
+            "role_type":           inferred_role_type,
+            "day_rate":            result.get("day_rate"),
+            "contract_length":     result.get("contract_length"),
+            "inside_ir35":         result.get("inside_ir35"),
+            "fit_score":           fit_score,
+            "interview_score":     interview_score,
+            "score":               final_score,
+            "reasoning":           result.get("interview_reasoning", ""),
+            "fit_reasoning":       result.get("fit_reasoning", ""),
+            "interview_reasoning": result.get("interview_reasoning", ""),
+            "skills":              skills,
         }
     except Exception as exc:
         logger.warning("LLM analysis failed for job %r: %s", getattr(job, "external_id", "?"), exc)

@@ -24,17 +24,15 @@ no Claude/MCP dependency in core infrastructure.
 | 2.2c  | Company Enrichment History           | Complete    | —        |
 | 2.3   | Discovery Adapters                   | Complete    | —        |
 | 2.3f  | Contract Role Classification at Discovery | Complete | —      |
-| 2.3a  | Automated Job Board Research         | Pending     | Low      |
 | 2.3e  | Remaining job board adapters         | Complete    | —        |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Complete    | —        |
-| 2.3c  | IP Rotation — harden & validate      | Pending     | Low      |
 | 2.3d  | Glassdoor SA support in JobSpy       | Removed     | —        |
 | 2.4   | RAG Search — Vector Embeddings       | Pending     | Normal   |
 | 2.4a  | RAG — Daily Digest Report (Overview) | Pending     | Normal   |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
 | 3d    | ATS Block Detection + Dashboard Retry | Pending    | Normal   |
-| 3e    | Workday ATS Adapter                  | Pending     | Normal   |
+| 3e    | Workday ATS Adapter                  | Complete    | —        |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
@@ -74,7 +72,6 @@ no Claude/MCP dependency in core infrastructure.
 | 11b   | Inbound Outreach — Draft Reply Generation | Pending | Normal  |
 | 11c   | Inbound Outreach — Agency Entity + Enrichment | Pending | Normal |
 | 11d   | Inbound Outreach — Agency Intelligence | Pending   | Low      |
-| 11e   | Inbound Outreach — Candidate Portal  | Pending     | Low      |
 | 9     | Self-Improvement (LLM Feedback Loop) | Pending     | Low      |
 | 10a   | Application Timing Optimisation      | Pending     | Low      |
 | 10b   | Cover Letter Generation              | Complete    | —        |
@@ -87,13 +84,16 @@ no Claude/MCP dependency in core infrastructure.
 | 10i   | Stale Listing Detection              | Pending     | Low      |
 | 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
 | RQ    | Review Queue — Human-in-the-loop UI  | Complete    | —        |
+| GH    | GitHub Org Monitor — Pre-hiring Signals | Complete | —        |
 | OZ    | OfferZen Visibility Monitor          | Complete    | —        |
 | PPH   | PeoplePerHour Discovery + Proposals  | Complete    | —        |
 | WF    | Wellfound Discovery Adapter          | Complete    | —        |
 | FL    | Freelancer.com Discovery + ATS Adapter | Complete  | —        |
 | TW    | Twine.net Discovery + ATS Adapter      | Complete  | —        |
 | TL    | Truelancer Discovery + ATS Adapter     | Complete  | —        |
+| UP    | Upwork Discovery + ATS Adapter         | Complete  | —        |
 | DC    | Data Controls — Backup + Delete      | Complete    | —        |
+| HM    | Hitmarker Discovery Adapter          | Complete    | —        |
 
 Always check this table before starting work. Do not implement ahead of the
 current phase without being explicitly asked.
@@ -189,7 +189,6 @@ envoy/
   platforms/
     offerzen.py          ← OfferZenMonitor — visibility polling + auto-reapply
   utils/
-    ip_rotator.py        ← IPRotator — shell-command-based VPN/proxy rotation
     currency.py          ← exchange rate fetching + salary floor conversion
   credentials/
     store.py             ← CredentialsStore (get/set/delete, encrypted)
@@ -700,6 +699,54 @@ Truelancer (truelancer.com) is a global freelance marketplace with a fully publi
 **Config (`discovery.truelancer`):** `max_pages: 3`, `max_jobs: 60`.
 **Files:** `envoy/discovery/adapters/truelancer.py`, `envoy/ats/truelancer.py`.
 
+### Upwork Discovery + ATS Adapter (Phase UP)
+
+Upwork is the world's largest freelance marketplace. No API exists for job search — the REST API was deprecated December 2024, the new GraphQL API has no job search query, and RSS feeds were deprecated August 2024. Discovery must scrape the React SPA via Playwright.
+
+**Bot level:** 2 — Cloudflare JS challenge auto-resolves within ~5s with a real Chrome persistent session. Plain httpx hits the challenge immediately.
+
+**Discovery:** Playwright (BrowserManager). Search URL: `https://www.upwork.com/nx/jobs/search/?q={term}&sort=recency&page={n}`. Two-pass: parse job card stubs from search results (BeautifulSoup), then navigate to each job detail page for full description. `external_id = "upwork_{hex_job_id}"` (alphanumeric UID after `~` in job URL).
+
+**Connects constraint:** Each proposal costs 6 Connects (~$0.90 at $0.15/Connect). Never auto-submits. All applications land in `awaiting_approval`. `UpworkATSAdapter.submit()` raises `NotImplementedError`.
+
+**Proposal form:** `cover_letter` (textarea, required) + `bid_amount` (input_text, optional). `content_type="proposal"` triggers the freelance pitch generator in ApplicationRunner.
+
+**Competition signals (`job.raw`):** `num_proposals`, `project_age_hours`, `rate_type`, `experience_level`.
+
+**Hard score caps (interview_score, calibrated to Freelancer thresholds):**
+- ≥50 proposals AND ≥168h old → cap at 0.10 (dead project)
+- ≥50 proposals → interview_score − 0.20 (floor 0.10)
+- ≥20 proposals → interview_score − 0.10 (floor 0.10)
+
+LLM prompt labels: < 20 = "low competition", 20–49 = "competitive", ≥ 50 = "saturated".
+
+**`role_type`:** always `"contract"` — forced in `llm_fit.py` source tuple; set on Job at discovery time.
+**`currency`:** `"USD"` (Upwork default). **`company_name`:** `"Upwork Client"` (identity hidden until hired).
+
+**Files:** `envoy/discovery/adapters/upwork.py`, `envoy/ats/upwork.py`.
+
+### Hitmarker Discovery Adapter (Phase HM)
+
+Hitmarker (hitmarker.net) is one of the largest dedicated game dev and esports job boards (~5,900 active listings). Discovered during market research (2026-04-10) to use a Typesense search backend whose API key is injected server-side into every public page — no login, no browser, no scraping required.
+
+**What it does:** Fetches all active game dev listings from Hitmarker's Typesense search API and maps them to `Job` objects. `apply_url` is the direct employer ATS URL — existing classifiers (Greenhouse, Lever, Workday, SmartRecruiters) handle it automatically. No new ATS adapter required.
+
+**How it works:**
+1. `GET https://hitmarker.net/jobs` → extract `TSSK` (Typesense scoped API key) from inline `<script>TSSK = "..."</script>` tag using regex
+2. `POST https://search.hitmarker.com/multi_search?x-typesense-api-key={TSSK}` with `collection=hitmarker_jobs_open`, `q=*`, `sort_by=postDate:desc`, `per_page=250`, paginated
+3. `results[0]["found"]` gives total; paginate until exhausted or `_MAX_PAGES` (40) reached
+4. Each hit's `document` maps directly: `jobApplicationUrl` → `apply_url`, `jobDescriptionHtml` → description (HTML-stripped), `postDate` (unix timestamp) → `posted_at`, `jobLocation[].type=="remote"` → `remote=True`, `jobSalary` string → salary_min/max/currency/period via regex
+
+**Key dependencies:** `httpx` (Level 1, no browser). `_TSSK_RE = re.compile(r'TSSK\s*=\s*"([^"]+)"')`.
+
+**Caveats:**
+- TSSK is a read-only search key injected publicly — it may rotate between runs. Re-fetched fresh on every discovery cycle.
+- 401 from Typesense = key rotated; adapter logs a warning and returns `[]` (non-fatal).
+- ATS distribution in top 250 listings: Workday 30%, Greenhouse 13%, SmartRecruiters 4%, Workable 4% — all handled by existing classifiers.
+- `external_id = f"hitmarker_{doc['id']}"` — Typesense IDs are numeric strings in the 1.6M+ range.
+
+**Files:** `envoy/discovery/adapters/hitmarker.py`.
+
 ### Review Queue — Human-in-the-loop UI (Phase RQ)
 
 General-purpose review queue for any item that requires candidate approval before
@@ -722,6 +769,44 @@ a type-specific action (e.g. send email via GmailClient for `outreach_draft`).
 **Key dependencies:** `DatabaseTracker.create_review_item()`, `GmailClient` (for send on approve).
 **Files:** `dashboard/api/routes/review.py`, `dashboard/frontend/src/views/ReviewView.vue`,
 `envoy/discovery/adapters/hn_drafter.py`.
+
+### GitHub Org Monitor (Phase GH)
+
+Polls the GitHub Events API for companies mapped in the DB and writes pre-hiring
+signals into `company.risk_signals` (alongside web_search signals). The LLM scorer
+reads `risk_signals` without changes — GitHub signals flow into scoring automatically.
+
+**What it does:** Watches GitHub org activity (new repos, new members, public repo
+events, releases) for companies already in the `companies` table. Signals fire 2–8
+weeks before a formal job posting, giving the candidate a head start.
+
+**How it works:**
+- `github_org` and `github_org_checked_at` columns added to `companies` table
+- `github_events_cursor` table stores ETag + last event ID per org (incremental polling)
+- Org discovery: slug probe (`GET /users/{slug}`) + GitHub Search API fallback; result
+  cached as org slug or `""` sentinel (retried after `org_retry_days = 30` days)
+- Event polling: `GET /orgs/{org}/events?per_page=100` with `If-None-Match` ETag header;
+  HTTP 304 = no new events, zero parsing cost; page 1 only (sufficient for 24h cadence)
+- Signal classification: rule-based, no LLM call. Events → signal dicts with
+  `source: "github"` field so they coexist with web_search signals in the same JSON list
+- `_merge_signals()` helper in `web_search.py` preserves non-web_search signals on each
+  enrichment run; GitHub signals use the same merge approach in the opposite direction
+- Runs as a separate orchestrator stage `github_monitor` (not inside EnrichmentRunner)
+  to avoid blocking the discovery pipeline
+
+**Signal types classified:**
+- `MemberEvent` added → "Engineering team member added" (positive, conf 0.75)
+- `MemberEvent` removed → "Engineering team member removed" (negative, conf 0.70)
+- `CreateEvent` (repo) matching candidate skills → "New {tech} repo: {name}" (positive medium, conf 0.85)
+- `CreateEvent` (repo) matching `_TECH_KEYWORDS` → "New tech repo: {name}" (positive low, conf 0.72)
+- `PublicEvent` → "Repository made public: {name}" (positive low, conf 0.70)
+- `ReleaseEvent` → "Release published: {tag}" (positive low, conf 0.65)
+
+**Key dependencies:** `httpx`, `CredentialsStore` key `github_token`, `company_enrichment_history`
+(already exists), `CandidateProfile.skills` (for relevance cross-reference).
+**Files:** `envoy/github/monitor.py`, `envoy/github/__init__.py`.
+**Credential:** `github_token` in CredentialsStore — personal access token, 5,000 req/hr free.
+**Config:** `github_monitor.enabled: false` default (enabled via dashboard toggle once token is set).
 
 ### Data Controls — Backup + Delete (Phase DC)
 
@@ -746,70 +831,63 @@ Nuclear reset (`all`) requires `{"confirm": "RESET"}` in the request body.
 
 ### Workday ATS Adapter (Phase 3e)
 Workday is the dominant ATS at enterprise companies — banks, telecoms, large
-corps — and the most common `ats_type` discovered via PNet listings.
-Bot difficulty: **Level 3** (Cloudflare + Angular SPA + shadow DOM).
+corps. Bot difficulty: **Level 2–3** (Cloudflare + React SPA; `data-automation-id`
+attributes are stable selectors across tenants and pierce shadow DOM cleanly).
 
-**What it does:** Automates `get_form()` and `submit()` against Workday career
-pages (`myworkdayjobs.com` or company-hosted `wd3.myworkdayjobs.com`).
+**What it does:** `get_form()` discovers form questions for Workday career pages.
+`submit()` is TODO — all applications are manual under the awaiting_approval model.
 
-**Apply flow (general Workday pattern):**
-1. Apply URL: `https://{company}.wd3.myworkdayjobs.com/en-US/{board}/job/{slug}/apply`
-2. Step 1 — My Information: name, address, phone, work auth, source
-3. Step 2 — My Experience: resume upload, work history, education (often pre-filled from profile)
-4. Step 3 — Application Questions: custom screening questions (varies by company)
-5. Step 4 — Self Identify: EEO/diversity fields (optional, skippable)
+**Apply flow (confirmed via live audit on workday.wd5.myworkdayjobs.com, 2026-04-09):**
+1. Apply URL: `https://{tenant}.wd3.myworkdayjobs.com/en-US/{board}/job/{slug}/{id}/apply/applyManually`
+2. Step 1 — My Information: name, address, phone, source, prior worker flag
+3. Step 2 — My Experience: resume upload, work history (often pre-filled from resume OCR)
+4. Step 3 — Application Questions: custom per-company screening questions
+5. Step 4 — Self Identify: optional EEO/diversity fields
 6. Step 5 — Review + Submit
 
-**Technical challenges:**
-- **Shadow DOM** — Workday renders all inputs inside `<wd-input>` / `<wd-select>`
-  custom elements with shadow roots. Normal Playwright selectors don't reach them.
-  Use `page.locator("css=wd-input >> shadow=input")` or evaluate JS directly:
-  `element.shadowRoot.querySelector('input')`
-- **Angular SPA routing** — page advances without navigation events. Poll for
-  `aria-current="step"` progression or URL hash changes instead of
-  `wait_for_navigation()`
-- **Resume upload** — Workday accepts PDF via a standard `<input type="file">`
-  inside a shadow root. Set the file path via `input_handle.set_input_files(path)`
-  after piercing the shadow root
-- **Work history pre-fill** — many Workday forms parse the uploaded resume via
-  their own OCR and pre-fill work history fields. Wait for the parse to complete
-  (spinner disappears) before proceeding
-- **EEO/diversity fields** — always optional; answer "Prefer not to say" /
-  "Decline to state" for all fields unless the candidate has a preference
+**Session and auth:**
+- **Google SSO via persistent Chrome profile** — no credentials in `CredentialsStore`
+- Log into Workday once in Chrome via Google; session cookies persist in `~/.envoy/chrome-profile`
+- Sessions are tenant-specific — Google login on `cenovus.wd3` does NOT carry to `workday.wd5`
+- If session expires, `_assert_not_blocked` raises `ATSSessionExpiredError` → ApplicationRunner shows "re-authenticate in Chrome" in the dashboard
+- API endpoint for future session check (requires browser cookies, not httpx): `GET /wday/calypso/cxs/candidatehome/{tenant}/careers/userprofile`
 
-**`get_form()` strategy:**
-Navigate step by step, scraping each step's questions into a flat `FormSpec`.
-Tag each question with `step` metadata so `submit()` knows which page to fill it
-on. Workday does not expose a JSON schema for questions — scraping is the only path.
+**Key technical facts (confirmed from live research):**
+- **React SPA, no `name` attributes** — all selectors use `data-automation-id`
+- **`page.fill()` is mandatory** — `nativeInputValueSetter` sets DOM value but does NOT update React internal state, causing validation to block step advancement
+- **Dropdown pattern:** click `input[type="text"]` inside `[data-automation-id="formField-{field}"]` → wait for `[data-automation-id="promptOption"]` → click target option
+- **Each field auto-saves** via individual POST to `/wday/calypso/cxs/jobapplication/{tenant}/jobapplication/{appId}/{fieldName}` — no single form submit for Step 1
+- **Application Questions gated** — direct API access returns 404 until Steps 1+2 are completed via the UI
 
-**`submit()` strategy:**
-Replay the step sequence, filling answers from `FilledForm`. On the Review page,
-assert the summary matches expected values before clicking Submit.
+**`get_form()` implementation:**
+1. Parse tenant from URL hostname (`cenovus.wd3.myworkdayjobs.com` → `"cenovus"`)
+2. Append `/apply/applyManually` if URL doesn't already point to the apply flow
+3. Check auth via userprofile API; login via Playwright if session expired
+4. Navigate; wait out Cloudflare (auto-resolves within ~5s for real Chrome sessions)
+5. Return static Step 1 fields + any additional screening questions scraped from the DOM
+6. Fallback: if navigation fails, return the static Step 1 list so `ApplicationRunner` always gets a usable `FormSpec`
 
-**ATS classifier:**
-```python
-if "myworkdayjobs.com" in host or "workday.com" in host:
-    return "workday", None
-```
+**Step 1 standard fields** (static, consistent across all tenants):
+`step1.source`, `step1.previousWorker`, `step1.country`, `step1.legalName--firstName`,
+`step1.legalName--middleName`, `step1.legalName--lastName`, `step1.addressLine1`,
+`step1.citySubdivision1`, `step1.postalCode`, `step1.phoneType`, `step1.countryPhoneCode`,
+`step1.phoneNumber`. Dynamically scraped extras are prefixed `screening.*`.
 
-**Board token:** Workday has no board token concept — the full apply URL is the
-identifier. Store `None` as the board token; the full `apply_url` on the job
-record is used directly.
+**`board_token`:** set to the tenant string (e.g. `"cenovus"`).
 
-**Key dependencies:** `BrowserManager` (persistent Chrome profile), `CaptchaSolver`
-(Turnstile on some Workday instances), `envoy/ats/resolver.py` (L1 mappings for
-work auth, EEO fields).
+**L1 resolver mappings added:**
+- `"previously worked"` / `"previous worker"` / `"worked here before"` → `"No"` (hardcoded default)
+- `"race"` / `"ethnicity"` / `"self identify"` → `"Prefer not to say"`
+- `"how did you hear"` / `"referral"` → handled by existing resolver special case
 
-**New L1 mappings needed:**
-- `"authorized to work"` / `"work authorization"` → `work_authorization`
-- `"how did you hear"` / `"source"` → `"LinkedIn"` (hardcoded default)
-- `"race"` / `"ethnicity"` / `"gender"` / `"veteran"` / `"disability"` →
-  `"Prefer not to say"` / `"Decline to state"` (hardcoded defaults)
+**`submit()` strategy (TODO Phase 3e-submit):**
+Fill each step via Playwright `page.fill()`. Use dropdown pattern. Advance via
+"Save and Continue" button in `[data-automation-id="pageFooter"]`. Steps 1+2 must
+be re-played to reach Application Questions even if filled in a prior `get_form()` call.
 
-**Caveat:** Workday customisation varies heavily per company. A phased approach
-is recommended — implement against 2–3 target companies first, then generalise.
-Use the ATS playbook Step 0 (classify bot difficulty, map flow in DevTools) for
-each new company before assuming the general adapter handles it.
+**Key dependencies:** `BrowserManager` (persistent Chrome profile), `httpx` (auth check),
+`envoy/ats/resolver.py` (EEO + prior worker L1 mappings).
+**File:** `envoy/ats/workday.py`.
 
 ### ATS two-phase apply (Phase 3)
 Every ATS adapter exposes two methods, not one:
@@ -1001,11 +1079,6 @@ Settings exposed in the dashboard UI:
 | `min_match_score` application threshold | Slider |
 | `max_applications_per_day` | Number input (not enforced — all submissions are manual) |
 | Discovery source enable/disable (12 boards) | Toggles |
-
-### IP rotation
-Mullvad VPN rotation script available for rate-limited sources. Interface:
-`IPRotator(command, wait_seconds).rotate()` — standalone utility, not coupled
-to any specific adapter.
 
 ### Cyberpunk Dark Theme (Phase 6a)
 
@@ -1261,6 +1334,14 @@ calls `parse_all()` exclusively.
   source ran first.
   Relative dates ("Today", "N days ago", "N months ago") resolved against `received_at` header.
   Salary parsing handles: empty/"Market related" → null; "up to R X million"; "R MIN – R MAX"; "R X".
+
+**`TwineAlertAdapter`** (`name = "twine_alert"`):
+- `detect()`: sender must contain `@twinehq.com`.
+- `parse_all()` (overridden — multi-job digest): each email contains 1 featured job + up to 4 recommended jobs (5 total).
+  Extracts project IDs from redirect-wrapped `href` attributes: `redirect.twinehq.com/CL0/https:%2F%2Fwww.twine.net%2Fprojects%2F{id}-{slug}...` — group 2 is the 6-char base-62 project ID (e.g. `b9f6d0`). Title from anchor link text (HTML-unescaped).
+  Strips HTML to plain text and parses the block below each title for: budget (`💰 $N`), duration (`⏱️ ...`), description snippet (first substantive non-metadata line ≥ 20 chars).
+  `external_id = "twine_{project_id}"` — matches the discovery adapter's `"twine_{collab_id}"` so dedup fires across both sources.
+  `apply_url` = `twine.net/projects/{id}-{slug}` (project page); can't determine native vs external from email alone. `remote = True`, `role_type = "contract"`, `currency = "GBP"`. `posted_at` from email `Date:` header.
 
 **Adding a new board alert adapter:**
 1. Create `envoy/email/adapters/<board>.py`, subclass `BaseJobAlertAdapter`, apply `@register_alert`
@@ -2094,6 +2175,7 @@ and update the matching `_delete_*` helper in `dashboard/api/routes/settings.py`
 | `orchestrator_runs`        | job-app   | 9            | run_events already gone (step 1)                            |
 | `wellfound_role_slugs`         | job-app   | 10           | Standalone discovery cache                                  |
 | `company_enrichment_history`   | job-app   | 11           | FK → companies (no cascade) — delete after companies        |
+| `github_events_cursor`         | system    | —            | ETag + event ID cursor per org — re-populated on next poll  |
 | `candidate_profile`        | candidate | —            | Single-row profile JSON                                     |
 | `portfolio_items`          | candidate | —            | Standalone                                                  |
 | `learned_answers`          | candidate | —            | Answer bank; standalone                                     |
@@ -2171,10 +2253,6 @@ discovery:
   mock_board:
     base_url: "http://localhost:8889"
     board_token: "mock"
-  ip_rotation:
-    enabled: false
-    command: ""
-    wait_seconds: 10
   company_cache_ttl_days: 7
 
 enrichment:
@@ -2763,12 +2841,3 @@ CredentialsStore().set("airtable_layoffs_api_key", "<key>")
 2. Copy `Authorization: Bearer <KEY>` from any request
 3. `CredentialsStore().set("airtable_layoffs_api_key", "<key>")`
 
-### Validate IP rotation end-to-end (future subtask)
-`IPRotator` does a blind `time.sleep(wait_seconds)` after running the rotation
-command — it does not verify the new IP is actually reachable before returning.
-If the VPN takes longer than `wait_seconds` to reconnect, the next scrape
-request will fail. To harden:
-1. Poll for connectivity after the command (e.g. `mullvad status` or ping a
-   known host) with a timeout instead of sleeping blindly
-2. Run a live end-to-end test: enable rotation with a real Mullvad command,
-   run two search terms, confirm the outgoing IP changed between them

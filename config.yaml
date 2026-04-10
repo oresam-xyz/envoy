@@ -49,9 +49,11 @@ discovery:
     freelancer: false            # Freelancer.com marketplace — Level 1 REST API, manual-approve only
     twine: false                 # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
     truelancer: false            # Truelancer freelance marketplace — Level 1 public JSON API, manual-approve only
+    upwork: false                # Upwork freelance marketplace — Playwright Level 2, manual-approve only
     weworkremotely: true         # We Work Remotely RSS feed — Level 1, high-quality remote jobs
     indeed: false                # Indeed ZA — Level 2 Playwright, manual-approve only
     working_nomads: false        # Working Nomads remote job board — Level 1 public JSON API
+    hitmarker: true              # Hitmarker game dev job board — Typesense API, Level 1 httpx
   smartrecruiters:
     location: ""            # e.g. "South Africa" — passed as ?location= param
     results_wanted: 100     # per candidate role; max 100 per API page
@@ -98,6 +100,9 @@ discovery:
   truelancer:
     max_pages: 3            # pages per skill slug (~15 projects/page = 45 max)
     max_jobs: 60            # cap per skill slug
+  upwork:
+    max_pages: 3            # pages per search term (~50 jobs/page = 150 max)
+    max_jobs: 60            # cap per search term
   indeed:
     max_pages: 3            # pages per search term (~15 results/page = 45 max)
     max_jobs: 60            # cap per search term

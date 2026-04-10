@@ -588,6 +588,7 @@ function formatDateRange(item: PortfolioItem): string {
 // Scoring weights (stored in /api/settings, logically a candidate preference)
 // ------------------------------------------------------------------
 const scoringForm = reactive({
+  min_match_score: 0.6,
   company_job_blend: 0.5,
   weights: {
     stability: 0.35,
@@ -644,6 +645,8 @@ async function loadScoringSettings() {
   const res = await fetch(`${API}/api/settings`)
   if (!res.ok) return
   const data = await res.json()
+  if (data.limits?.min_match_score !== undefined)
+    scoringForm.min_match_score = data.limits.min_match_score
   if (data.scoring?.company_job_blend !== undefined)
     scoringForm.company_job_blend = data.scoring.company_job_blend
   if (data.scoring?.weights)
@@ -654,7 +657,10 @@ async function saveScoringSettings() {
   const res = await fetch(`${API}/api/settings`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scoring: scoringForm }),
+    body: JSON.stringify({
+      scoring: { company_job_blend: scoringForm.company_job_blend, weights: scoringForm.weights },
+      limits: { min_match_score: scoringForm.min_match_score },
+    }),
   })
   if (res.ok) {
     showToast('Scoring preferences saved', 'success')
@@ -1213,6 +1219,22 @@ onMounted(async () => {
         <p class="text-xs text-gray-500">
           Adjust how much each signal matters when ranking jobs. These express your priorities — what you care about in a role and a company.
         </p>
+
+        <!-- Min match score -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Application Threshold</h3>
+          <div class="flex items-center gap-4 mb-1">
+            <label class="w-28 text-sm text-gray-300 font-cyber tracking-wide">Min score to apply</label>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="scoringForm.min_match_score"
+              @input="scoringForm.min_match_score = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="w-10 text-right text-sm text-cyber-cyan font-mono">{{ scoringForm.min_match_score.toFixed(2) }}</span>
+          </div>
+          <p class="text-xs text-gray-600 ml-32 font-mono">Jobs scoring below this threshold are skipped</p>
+        </div>
 
         <!-- Company signals -->
         <div>

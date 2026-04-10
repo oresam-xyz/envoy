@@ -99,6 +99,10 @@ def classify_ats(apply_url: str) -> str:
     if "truelancer.com/freelance-project/" in apply_url:
         return "truelancer"
 
+    # Upwork — job listing page IS the apply URL
+    if "upwork.com/jobs/" in apply_url:
+        return "upwork"
+
     # Indeed ZA — viewjob and search pages
     if "indeed.com" in host:
         return "indeed"

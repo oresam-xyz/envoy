@@ -101,6 +101,15 @@ async def approve_item(
     # Type-specific approval actions
     if item_type in ("outreach_draft", "inbound_reply"):
         _send_email(db, review_id, payload, item_type)
+    elif item_type == "ats_blocked":
+        app_id = payload.get("app_id")
+        if app_id:
+            target = db.reset_application_from_blocked(int(app_id))
+            if target is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot retry — no blocked_from_state recorded for this application",
+                )
 
     db.resolve_review_item(review_id, "approved")
     return {"ok": True}

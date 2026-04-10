@@ -43,6 +43,8 @@ from envoy.ats.peopleperhour import PeoplePerHourATSAdapter
 from envoy.ats.freelancer import FreelancerATSAdapter
 from envoy.ats.indeed import IndeedATSAdapter
 from envoy.ats.twine import TwineATSAdapter
+from envoy.ats.upwork import UpworkATSAdapter
+from envoy.ats.workday import WorkdayATSAdapter
 from envoy.ats.greenhouse import GreenhouseAdapter
 from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
@@ -71,6 +73,7 @@ logger = logging.getLogger("envoy.orchestrator")
 # systemd timer units so the daemon only handles discovery-adjacent work.
 _DAEMON_DEFAULT_STEPS: frozenset[str] = frozenset({
     "discovery", "pph_notify", "hn_contact_lookup", "hn_outreach_drafts",
+    "github_monitor",
 })
 
 
@@ -226,7 +229,9 @@ class Orchestrator:
             PeoplePerHourATSAdapter(),
             FreelancerATSAdapter(),
             TwineATSAdapter(),
+            UpworkATSAdapter(),
             IndeedATSAdapter(),
+            WorkdayATSAdapter(self._browser),
             EmailATSAdapter(),
         ]
 
@@ -349,6 +354,25 @@ class Orchestrator:
                     self._tracker.add_error("scoring", str(exc))
                     scoring_summary = {"rescored": 0, "disqualified": 0}
                     logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
+
+            # GitHub org monitor — pre-hiring signals from org activity
+            if _should("github_monitor"):
+                self._tracker.start_stage("github_monitor")
+                try:
+                    from envoy.github.monitor import GitHubMonitor
+                    gh_summary = GitHubMonitor(
+                        self._config, self._db, self._credentials_store
+                    ).run()
+                    logger.info(
+                        "GitHub monitor complete",
+                        extra={"phase": "orchestrator", "action": "github_monitor_ok", **gh_summary},
+                    )
+                except Exception as exc:
+                    self._tracker.add_error("github_monitor", str(exc))
+                    logger.exception(
+                        "GitHub monitor failed",
+                        extra={"phase": "orchestrator", "action": "github_monitor_error"},
+                    )
 
             # PPH high-score match notifications
             if _should("pph_notify"):
@@ -581,7 +605,7 @@ class Orchestrator:
 _VALID_STEPS = frozenset({
     "discovery", "scoring", "pph_notify",
     "hn_contact_lookup", "hn_outreach_drafts",
-    "retry", "applying", "offerzen",
+    "retry", "applying", "offerzen", "github_monitor",
 })
 
 

@@ -272,11 +272,14 @@ class DiscoveryHandler:
             # 4. Persist score
             c_hash = candidate_fit_hash(candidate, weights=self._config.scoring.weights)
             breakdown = {
-                "final_score": result["score"],
-                "status": "active",
+                "final_score":       result["score"],
+                "fit_score":         result.get("fit_score"),
+                "interview_score":   result.get("interview_score"),
+                "status":            "active",
                 "disqualify_reason": None,
-                "llm_reasoning": result["reasoning"],
-                "signals": [],
+                "llm_reasoning":     result.get("interview_reasoning", result["reasoning"]),
+                "fit_reasoning":     result.get("fit_reasoning", ""),
+                "signals":           [],
             }
             self._db.update_job_score(
                 job_id=job_id,

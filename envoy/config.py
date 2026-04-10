@@ -54,6 +54,7 @@ class EmailConfig(BaseModel):
     alert_adapters_careerjunction_alert: bool = True
     alert_adapters_executiveplacements_alert: bool = True
     alert_adapters_fiverr_alert: bool = True
+    alert_adapters_twine_alert: bool = True
     # Classifier settings — overridable via dashboard settings
     classifier_confidence_threshold: float = 0.7
     classifier_llm_fallback: bool = True
@@ -123,6 +124,11 @@ class TruelancerConfig(BaseModel):
     max_jobs: int = Field(default=60, ge=1)   # cap per skill slug
 
 
+class UpworkConfig(BaseModel):
+    max_pages: int = Field(default=3, ge=1)   # pages per search term (~50 jobs/page)
+    max_jobs: int = Field(default=60, ge=1)   # cap per search term
+
+
 class IndeedConfig(BaseModel):
     max_pages: int = Field(default=3, ge=1)   # pages per search term (~15 results/page)
     max_jobs: int = Field(default=60, ge=1)   # cap per search term
@@ -162,17 +168,15 @@ class DiscoverySourcesConfig(BaseModel):
     freelancer: bool = False     # Freelancer.com marketplace — Level 1 REST API, manual-approve only
     twine: bool = False          # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
     truelancer: bool = False     # Truelancer freelance marketplace — Level 1 public JSON API, manual-approve only
+    upwork: bool = False         # Upwork freelance marketplace — Playwright Level 2, manual-approve only
     jobicy: bool = False         # Jobicy remote job board — Level 1 public JSON API
     weworkremotely: bool = False  # We Work Remotely RSS feed — Level 1 httpx, no credentials
     working_nomads: bool = False  # Working Nomads remote job board — Level 1 public JSON API
     arc_dev: bool = False        # Arc.dev remote developer marketplace — Level 1 httpx, __NEXT_DATA__
     indeed: bool = False         # Indeed ZA — Level 2 Playwright, manual-approve only
-
-
-class IPRotationConfig(BaseModel):
-    enabled: bool = False
-    command: str = ""
-    wait_seconds: int = 10
+    mozilla: bool = False        # Mozilla Careers — Greenhouse Boards API, Level 1 httpx
+    anthropic_jobs: bool = False  # Anthropic Careers — Greenhouse Boards API, Level 1 httpx
+    hitmarker: bool = False       # Hitmarker game dev job board — Typesense API, Level 1 httpx
 
 
 class MockBoardConfig(BaseModel):
@@ -188,7 +192,6 @@ class DiscoveryConfig(BaseModel):
     smartrecruiters: SmartRecruitersConfig = Field(default_factory=SmartRecruitersConfig)
     careerjunction: CareerJunctionConfig = Field(default_factory=CareerJunctionConfig)
     pnet: PNetConfig = Field(default_factory=PNetConfig)
-    ip_rotation: IPRotationConfig = Field(default_factory=IPRotationConfig)
     mock_board: MockBoardConfig = Field(default_factory=MockBoardConfig)
     executive_placements: ExecutivePlacementsConfig = Field(default_factory=ExecutivePlacementsConfig)
     emerge: EmergeConfig = Field(default_factory=EmergeConfig)
@@ -200,6 +203,7 @@ class DiscoveryConfig(BaseModel):
     freelancer: FreelancerConfig = Field(default_factory=FreelancerConfig)
     twine: TwineConfig = Field(default_factory=TwineConfig)
     truelancer: TruelancerConfig = Field(default_factory=TruelancerConfig)
+    upwork: UpworkConfig = Field(default_factory=UpworkConfig)
     indeed: IndeedConfig = Field(default_factory=IndeedConfig)
 
 
@@ -254,6 +258,13 @@ class OfferZenConfig(BaseModel):
     candidate_name: str = "Samuel"
 
 
+class GitHubMonitorConfig(BaseModel):
+    enabled: bool = False        # off until github_token credential is set
+    poll_interval_hours: int = 24
+    max_orgs_per_run: int = 200
+    org_retry_days: int = 30     # re-attempt org discovery after N days
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig = Field(default_factory=CandidateConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
@@ -265,6 +276,7 @@ class AppConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     offerzen: OfferZenConfig = Field(default_factory=OfferZenConfig)
+    github_monitor: GitHubMonitorConfig = Field(default_factory=GitHubMonitorConfig)
 
 
 def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfig:
@@ -316,18 +328,26 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.freelancer           = get("discovery.sources.freelancer",           s.freelancer)
     s.twine                = get("discovery.sources.twine",                s.twine)
     s.truelancer           = get("discovery.sources.truelancer",           s.truelancer)
+    s.upwork               = get("discovery.sources.upwork",               s.upwork)
     s.jobicy               = get("discovery.sources.jobicy",               s.jobicy)
     s.weworkremotely       = get("discovery.sources.weworkremotely",       s.weworkremotely)
     s.working_nomads       = get("discovery.sources.working_nomads",       s.working_nomads)
     s.arc_dev              = get("discovery.sources.arc_dev",              s.arc_dev)
     s.indeed               = get("discovery.sources.indeed",               s.indeed)
+    s.mozilla              = get("discovery.sources.mozilla",              s.mozilla)
+    s.anthropic_jobs       = get("discovery.sources.anthropic_jobs",       s.anthropic_jobs)
+    s.hitmarker            = get("discovery.sources.hitmarker",            s.hitmarker)
 
     # Email alert adapter toggles + classifier settings
     cfg.email.alert_adapters_careerjunction_alert    = get("email.alert_adapters.careerjunction_alert",    cfg.email.alert_adapters_careerjunction_alert)
     cfg.email.alert_adapters_executiveplacements_alert = get("email.alert_adapters.executiveplacements_alert", cfg.email.alert_adapters_executiveplacements_alert)
     cfg.email.alert_adapters_fiverr_alert            = get("email.alert_adapters.fiverr_alert",            cfg.email.alert_adapters_fiverr_alert)
+    cfg.email.alert_adapters_twine_alert             = get("email.alert_adapters.twine_alert",             cfg.email.alert_adapters_twine_alert)
     cfg.email.classifier_confidence_threshold        = get("email.classifier.confidence_threshold",        cfg.email.classifier_confidence_threshold)
     cfg.email.classifier_llm_fallback                = get("email.classifier.llm_fallback",                cfg.email.classifier_llm_fallback)
+
+    # GitHub monitor
+    cfg.github_monitor.enabled = get("github_monitor.enabled", cfg.github_monitor.enabled)
 
     return cfg
 

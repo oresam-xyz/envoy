@@ -23,6 +23,7 @@ _KNOWN_CREDENTIALS: list[dict[str, str]] = [
     {"key": "twocaptcha_api_key",            "label": "API Key",          "category": "CAPTCHA (2captcha)"},
     {"key": "offerzen_email",                "label": "Email",            "category": "Job Boards"},
     {"key": "offerzen_password",             "label": "Password",         "category": "Job Boards"},
+    {"key": "github_token",                  "label": "Personal Access Token", "category": "GitHub"},
 ]
 
 _KNOWN_KEYS: set[str] = {c["key"] for c in _KNOWN_CREDENTIALS}

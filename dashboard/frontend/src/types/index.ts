@@ -335,6 +335,7 @@ export type QueueItemKind =
   | 'inbound_reply'    // ReviewItem.type === 'inbound_reply'
   | 'interview_slot'   // ReviewItem.type === 'interview_slot'
   | 'session_expired'  // ReviewItem.type === 'session_expired'
+  | 'ats_blocked'      // ReviewItem.type === 'ats_blocked'
   | 'blocked_app'      // BlockedApplication (state: needs_input)
   | 'pending_approval' // PendingApprovalApp (state: awaiting_approval)
   | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)
@@ -366,17 +367,22 @@ export interface DiscoverySources {
   freelancer: boolean
   twine: boolean
   truelancer: boolean
+  upwork: boolean
   weworkremotely: boolean
   jobicy: boolean
   working_nomads: boolean
   arc_dev: boolean
   indeed: boolean
+  mozilla: boolean
+  anthropic_jobs: boolean
+  hitmarker: boolean
 }
 
 export interface EmailAlertAdapters {
   careerjunction_alert: boolean
   executiveplacements_alert: boolean
   fiverr_alert: boolean
+  twine_alert: boolean
 }
 
 export interface EmailSettings {
@@ -406,4 +412,7 @@ export interface Settings {
     sources: DiscoverySources
   }
   email?: EmailSettings
+  github_monitor?: {
+    enabled: boolean
+  }
 }

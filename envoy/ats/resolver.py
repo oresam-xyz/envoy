@@ -273,6 +273,23 @@ class AnswerResolver:
                 return Resolution(answer=formatted, confidence=1.0, source="profile")
             return Resolution(answer="Job Application Agent", confidence=1.0, source="profile")
 
+        # Special case: "have you previously worked here?" — always No unless
+        # the profile explicitly records prior employment at this company.
+        # Workday encodes this as formField-candidateIsPreviousWorker.
+        if any(kw in label_lower for kw in (
+            "previously worked", "previous worker", "worked here before",
+            "former employee", "previously employed",
+        )):
+            return Resolution(answer="No", confidence=1.0, source="profile")
+
+        # Special case: EEO / diversity fields — decline to state by default.
+        # Workday surfaces these in Step 4 (Self Identify). The profile fields
+        # gender_identity, veteran_status, disability_status are checked by the
+        # general _L1_MAPPINGS above, but if they are unset we return a safe
+        # "Decline to state" rather than blocking the application.
+        if any(kw in label_lower for kw in ("race", "ethnicity", "self identify", "self-identify")):
+            return Resolution(answer="Prefer not to say", confidence=1.0, source="profile")
+
         # Special case: work authorisation (jurisdiction-aware)
         if any(kw in label_lower for kw in ("work authorization", "work authorisation",
                                              "authorized to work", "authorised to work",

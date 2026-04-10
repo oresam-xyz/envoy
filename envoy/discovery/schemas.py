@@ -134,3 +134,6 @@ class Company(BaseModel):
     # Web search enrichment — Phase 2.2a.2
     # None = provider never ran (don't penalise); [] = ran, no signals found (neutral)
     risk_signals: list[dict] | None = None
+
+    # GitHub monitor
+    github_org: str | None = None

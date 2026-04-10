@@ -41,6 +41,18 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("envoy.enrichment.providers.web_search")
 
+
+def _merge_signals(
+    existing: list[dict] | None,
+    new_signals: list[dict],
+    source: str,
+) -> list[dict]:
+    """Replace all signals from ``source`` with ``new_signals``; preserve others."""
+    kept = [s for s in (existing or []) if s.get("source") != source]
+    tagged = [{**s, "source": source} for s in new_signals]
+    return kept + tagged
+
+
 _MAX_RETRIES = 3
 _RETRY_SLEEP = 3.0
 _MAX_SNIPPETS = 10
@@ -222,7 +234,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
 
         if not results:
             # Ran successfully but found nothing — mark as searched (not None)
-            company.risk_signals = []
+            company.risk_signals = _merge_signals(company.risk_signals, [], "web_search")
             elapsed_ms = int((time.monotonic() - start) * 1000)
             return EnrichmentResult(
                 provider=self.name,
@@ -245,7 +257,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
 
         urls, snippets = self._format_snippets_split(results, url_source)
         signals, domain, domain_confidence = self._extract_signals(company.name, urls, snippets)
-        company.risk_signals = signals
+        company.risk_signals = _merge_signals(company.risk_signals, signals, "web_search")
 
         fields_updated = ["risk_signals"]
 

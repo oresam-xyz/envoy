@@ -26,10 +26,13 @@ const _defaultSources: DiscoverySources = {
   remotive: false, hn_who_is_hiring: false, greenhouse: false,
   lever: false, smartrecruiters: false,
   careerjunction: false, pnet: false, executive_placements: false,
-  emerge: false, hire_resolve: false, jobspresso: false, wellfound: false, peopleperhour: false, freelancer: false, twine: false, truelancer: false,
+  emerge: false, hire_resolve: false, jobspresso: false, wellfound: false, peopleperhour: false, freelancer: false, twine: false, truelancer: false, upwork: false,
   weworkremotely: false, jobicy: false, working_nomads: false,
   arc_dev: false,
   indeed: false,
+  mozilla: false,
+  anthropic_jobs: false,
+  hitmarker: false,
 }
 
 const form = reactive<Omit<Settings, 'scoring'>>({
@@ -51,11 +54,15 @@ const form = reactive<Omit<Settings, 'scoring'>>({
       careerjunction_alert: true,
       executiveplacements_alert: true,
       fiverr_alert: true,
+      twine_alert: true,
     } as EmailAlertAdapters,
     classifier: {
       confidence_threshold: 0.7,
       llm_fallback: true,
     },
+  },
+  github_monitor: {
+    enabled: false,
   },
 })
 
@@ -150,7 +157,8 @@ const isDeleting = ref(false)
 
 const _CATEGORY_LABELS: Record<string, string> = {
   candidate: 'candidate data',
-  jobs: 'all job & application data',
+  applications: 'application data',
+  jobs: 'job & company data',
   system: 'system caches & settings',
   all: 'EVERYTHING',
 }
@@ -199,11 +207,15 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'freelancer',          label: 'Freelancer.com' },
   { key: 'twine',               label: 'Twine' },
   { key: 'truelancer',          label: 'Truelancer' },
+  { key: 'upwork',              label: 'Upwork' },
   { key: 'jobicy',              label: 'Jobicy' },
   { key: 'weworkremotely',      label: 'We Work Remotely' },
   { key: 'working_nomads',      label: 'Working Nomads' },
   { key: 'arc_dev',             label: 'Arc.dev' },
   { key: 'indeed',              label: 'Indeed ZA' },
+  { key: 'mozilla',             label: 'Mozilla Careers' },
+  { key: 'anthropic_jobs',     label: 'Anthropic Careers' },
+  { key: 'hitmarker',          label: 'Hitmarker' },
 ]
 
 const allSourcesEnabled = computed(() =>
@@ -214,6 +226,7 @@ const emailAlertAdapterList: { key: keyof EmailAlertAdapters; label: string }[] 
   { key: 'careerjunction_alert',      label: 'Career Junction Alerts' },
   { key: 'executiveplacements_alert', label: 'Executive Placements Alerts' },
   { key: 'fiverr_alert',              label: 'Fiverr Inquiries' },
+  { key: 'twine_alert',               label: 'Twine Job Alerts' },
 ]
 
 function toggleAllSources() {
@@ -244,6 +257,9 @@ async function loadSettings() {
     if (data.email.classifier) {
       Object.assign(form.email!.classifier, data.email.classifier)
     }
+  }
+  if (data.github_monitor) {
+    Object.assign(form.github_monitor, data.github_monitor)
   }
 }
 
@@ -304,18 +320,6 @@ onMounted(() => { loadSettings(); loadCredentials() })
         <!-- Limits -->
         <div>
           <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Limits</h3>
-
-          <div class="flex items-center gap-4 mb-2">
-            <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Min match score to apply</label>
-            <input
-              type="range" min="0" max="1" step="0.05"
-              :value="form.limits.min_match_score"
-              @input="form.limits.min_match_score = parseFloat(($event.target as HTMLInputElement).value)"
-              class="flex-1 accent-cyber-cyan"
-            />
-            <span class="w-10 text-right text-sm text-cyber-cyan font-mono">{{ form.limits.min_match_score.toFixed(2) }}</span>
-          </div>
-          <p class="text-xs text-gray-600 mb-5 ml-52 font-mono">Jobs scoring below this threshold are skipped</p>
 
           <div class="flex items-center gap-4">
             <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Max applications / day</label>
@@ -398,6 +402,30 @@ onMounted(() => { loadSettings(); loadCredentials() })
             </button>
           </div>
         </div>
+
+        <!-- GitHub Org Monitor -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">GitHub Org Monitor</h3>
+          <p class="text-xs text-gray-600 mb-4">
+            Polls GitHub org activity (new repos, team changes) for companies in the DB and adds pre-hiring signals to scoring.
+            Requires a <code class="text-cyber-cyan">github_token</code> credential to be set.
+          </p>
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-300 font-cyber tracking-wide">Enabled</span>
+            <button
+              type="button"
+              class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
+              :class="form.github_monitor!.enabled ? 'bg-cyber-cyan' : 'bg-gray-700'"
+              @click="form.github_monitor!.enabled = !form.github_monitor!.enabled"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                :class="form.github_monitor!.enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+              />
+            </button>
+          </div>
+        </div>
+
         <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
       </div>
 
@@ -563,8 +591,23 @@ onMounted(() => { loadSettings(); loadCredentials() })
 
           <div class="dz-row">
             <div class="dz-row-text">
-              <h3 class="dz-row-title">Delete Job &amp; Application Data</h3>
-              <p class="dz-row-desc">Clears all discovered jobs, applications, email logs, companies, enrichment data, and pipeline history. Profile is preserved.</p>
+              <h3 class="dz-row-title">Delete Application Data</h3>
+              <p class="dz-row-desc">Clears applications, email logs, review queue, and pipeline run history. Discovered jobs and companies are preserved.</p>
+            </div>
+            <div class="dz-confirm-wrap">
+              <template v-if="confirmPending === 'applications'">
+                <span class="dz-confirm-label">Are you sure?</span>
+                <button class="dz-btn-cancel" @click="confirmPending = null">Cancel</button>
+                <button class="dz-btn-danger" :disabled="isDeleting" @click="executeDelete('applications')">Confirm</button>
+              </template>
+              <button v-else class="dz-btn-danger" @click="confirmPending = 'applications'">Delete</button>
+            </div>
+          </div>
+
+          <div class="dz-row">
+            <div class="dz-row-text">
+              <h3 class="dz-row-title">Delete Jobs &amp; Companies</h3>
+              <p class="dz-row-desc">Clears all discovered jobs, companies, enrichment data, and Wellfound slug cache. Also clears application data (FK dependency). Profile is preserved.</p>
             </div>
             <div class="dz-confirm-wrap">
               <template v-if="confirmPending === 'jobs'">

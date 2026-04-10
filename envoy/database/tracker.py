@@ -457,6 +457,41 @@ class DatabaseTracker:
             "SELECT * FROM applications WHERE id = ?", (application_id,)
         ).fetchone()
 
+    def set_application_blocked(
+        self, app_id: int, from_state: str, reason: str
+    ) -> None:
+        """Transition an application to ats_blocked, recording where it came from."""
+        self._conn.execute(
+            """UPDATE applications
+               SET state = 'ats_blocked',
+                   blocked_from_state = ?,
+                   blocked_at = ?,
+                   block_reason = ?
+               WHERE id = ?""",
+            (from_state, datetime.now(timezone.utc).isoformat(), reason[:500], app_id),
+        )
+        self._conn.commit()
+
+    def reset_application_from_blocked(self, app_id: int) -> str | None:
+        """Reset an ats_blocked application to its pre-block state.
+
+        Returns the target state string, or None if blocked_from_state is unset.
+        """
+        row = self._conn.execute(
+            "SELECT blocked_from_state FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        if not row or not row["blocked_from_state"]:
+            return None
+        target = row["blocked_from_state"]
+        self._conn.execute(
+            "UPDATE applications"
+            " SET state = ?, blocked_from_state = NULL, blocked_at = NULL, block_reason = NULL"
+            " WHERE id = ?",
+            (target, app_id),
+        )
+        self._conn.commit()
+        return target
+
     def get_pending_applications(self) -> list[sqlite3.Row]:
         """Return applications not yet in a terminal state (rejected/offer)."""
         return self._conn.execute(
@@ -1019,18 +1054,26 @@ class DatabaseTracker:
         _add("discovery.sources.freelancer",          config.discovery.sources.freelancer)
         _add("discovery.sources.twine",               config.discovery.sources.twine)
         _add("discovery.sources.truelancer",          config.discovery.sources.truelancer)
+        _add("discovery.sources.upwork",              config.discovery.sources.upwork)
         _add("discovery.sources.jobicy",              config.discovery.sources.jobicy)
         _add("discovery.sources.weworkremotely",      config.discovery.sources.weworkremotely)
         _add("discovery.sources.working_nomads",      config.discovery.sources.working_nomads)
         _add("discovery.sources.arc_dev",             config.discovery.sources.arc_dev)
         _add("discovery.sources.indeed",              config.discovery.sources.indeed)
+        _add("discovery.sources.mozilla",             config.discovery.sources.mozilla)
+        _add("discovery.sources.anthropic_jobs",      config.discovery.sources.anthropic_jobs)
+        _add("discovery.sources.hitmarker",           config.discovery.sources.hitmarker)
 
         # Email alert adapter toggles + classifier settings
         _add("email.alert_adapters.careerjunction_alert",    config.email.alert_adapters_careerjunction_alert)
         _add("email.alert_adapters.executiveplacements_alert", config.email.alert_adapters_executiveplacements_alert)
         _add("email.alert_adapters.fiverr_alert",            config.email.alert_adapters_fiverr_alert)
+        _add("email.alert_adapters.twine_alert",             config.email.alert_adapters_twine_alert)
         _add("email.classifier.confidence_threshold",        config.email.classifier_confidence_threshold)
         _add("email.classifier.llm_fallback",                config.email.classifier_llm_fallback)
+
+        # GitHub monitor
+        _add("github_monitor.enabled",                       config.github_monitor.enabled)
 
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",

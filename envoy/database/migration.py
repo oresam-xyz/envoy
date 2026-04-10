@@ -775,3 +775,69 @@ def apply_enrichment_history_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_github_monitor_migration(db_path)
+
+
+def apply_github_monitor_migration(db_path: Path) -> None:
+    """Add GitHub monitor schema.
+
+    - github_org, github_org_checked_at columns on companies
+    - github_events_cursor table for ETag-based incremental polling
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(companies)")}
+        if "github_org" not in existing:
+            conn.execute("ALTER TABLE companies ADD COLUMN github_org TEXT")
+        if "github_org_checked_at" not in existing:
+            conn.execute(
+                "ALTER TABLE companies ADD COLUMN github_org_checked_at TEXT"
+            )
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS github_events_cursor (
+                github_org      TEXT PRIMARY KEY,
+                etag            TEXT,
+                last_event_id   TEXT,
+                last_polled_at  TEXT NOT NULL
+            )
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_ats_blocked_migration(db_path)
+
+
+def apply_ats_blocked_migration(db_path: Path) -> None:
+    """Add ATS block tracking columns to applications.
+
+    - blocked_from_state: the state the application was in before it was blocked
+    - blocked_at:         when the block occurred
+    - block_reason:       short description of the block (e.g. CF challenge URL)
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(applications)")}
+        if "blocked_from_state" not in existing:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN blocked_from_state TEXT"
+            )
+        if "blocked_at" not in existing:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN blocked_at TIMESTAMP"
+            )
+        if "block_reason" not in existing:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN block_reason TEXT"
+            )
+        conn.commit()
+    finally:
+        conn.close()

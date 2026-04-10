@@ -1,7 +1,7 @@
 """
 GET  /api/settings
 PUT  /api/settings
-DELETE /api/settings/data/{category}   — candidate | jobs | system | all
+DELETE /api/settings/data/{category}   — candidate | applications | jobs | system | all
 GET  /api/settings/backup              — SQLite snapshot download
 """
 
@@ -31,12 +31,15 @@ _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
     "jobspresso",
-    "wellfound", "peopleperhour", "freelancer", "twine", "truelancer",
+    "wellfound", "peopleperhour", "freelancer", "twine", "truelancer", "upwork",
     "weworkremotely", "jobicy", "working_nomads",
     "arc_dev",
     "indeed",
+    "mozilla",
+    "anthropic_jobs",
+    "hitmarker",
 )  # mock_board excluded — dev-only
-_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert")
+_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "twine_alert")
 
 
 def _read_settings(db: DatabaseTracker) -> dict:
@@ -83,6 +86,9 @@ def _read_settings(db: DatabaseTracker) -> dict:
                 "confidence_threshold": get("email.classifier.confidence_threshold", 0.7),
                 "llm_fallback":         get("email.classifier.llm_fallback", True),
             },
+        },
+        "github_monitor": {
+            "enabled": get("github_monitor.enabled", False),
         },
     }
 
@@ -144,6 +150,10 @@ def _validate_settings(body: dict) -> list[str]:
         llm_fallback = email["classifier"].get("llm_fallback")
         if llm_fallback is not None and not isinstance(llm_fallback, bool):
             errors.append("email.classifier.llm_fallback must be a boolean")
+
+    gh = body.get("github_monitor", {})
+    if "enabled" in gh and not isinstance(gh["enabled"], bool):
+        errors.append("github_monitor.enabled must be a boolean")
 
     return errors
 
@@ -233,6 +243,10 @@ async def put_settings(
     if "llm_fallback" in classifier:
         db.set_setting("email.classifier.llm_fallback", bool(classifier["llm_fallback"]))
 
+    gh = body.get("github_monitor", {})
+    if "enabled" in gh:
+        db.set_setting("github_monitor.enabled", bool(gh["enabled"]))
+
     # Keep app-level config in sync so future in-process scoring uses new weights
     request.app.state.config = load_config_from_db(db)
 
@@ -269,24 +283,33 @@ def _delete_candidate(conn: sqlite3.Connection) -> dict[str, int]:
     return result
 
 
-def _delete_jobs(conn: sqlite3.Connection) -> dict[str, int]:
-    """All pipeline data: jobs, applications, email, companies, caches."""
-    # Delete in FK-safe order. Cascades handle status_history (from applications)
-    # and llm_score_cache (from jobs) automatically.
+def _delete_applications(conn: sqlite3.Connection) -> dict[str, int]:
+    """Application-level data only — discovered jobs and companies are preserved."""
     result = _delete_rows(
         conn,
-        "run_events",          # before orchestrator_runs
-        "email_log",           # before applications
-        "outreach_log",        # before review_queue
+        "run_events",          # FK → orchestrator_runs, delete before parent
+        "email_log",           # FK → applications
+        "outreach_log",        # FK → review_queue
         "review_queue",
-        "blocked_questions",   # before applications + jobs
+        "blocked_questions",   # FK → applications + jobs
         "applications",        # → status_history cascades
-        "jobs",                # → llm_score_cache cascades
-        "company_enrichment_history",  # before companies
-        "companies",
         "orchestrator_runs",
-        "wellfound_role_slugs",
     )
+    conn.commit()
+    return result
+
+
+def _delete_jobs(conn: sqlite3.Connection) -> dict[str, int]:
+    """Job and company discovery data. Clears applications first (FK dependency)."""
+    # Applications must go before jobs due to FK constraint.
+    result = _delete_applications(conn)
+    result.update(_delete_rows(
+        conn,
+        "jobs",                          # → llm_score_cache cascades
+        "company_enrichment_history",    # FK → companies
+        "companies",
+        "wellfound_role_slugs",
+    ))
     conn.commit()
     return result
 
@@ -321,7 +344,7 @@ async def delete_data(
     body: dict[str, Any] = Body(default={}),
     db: DatabaseTracker = Depends(get_db),
 ):
-    if category not in ("candidate", "jobs", "system", "all"):
+    if category not in ("candidate", "applications", "jobs", "system", "all"):
         raise HTTPException(status_code=404, detail="Unknown category")
 
     if category == "all" and body.get("confirm") != "RESET":
@@ -335,6 +358,8 @@ async def delete_data(
 
     if category in ("candidate", "all"):
         deleted.update(_delete_candidate(conn))
+    if category == "applications":
+        deleted.update(_delete_applications(conn))
     if category in ("jobs", "all"):
         deleted.update(_delete_jobs(conn))
     if category in ("system", "all"):

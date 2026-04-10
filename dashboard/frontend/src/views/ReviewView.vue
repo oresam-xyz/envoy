@@ -31,6 +31,7 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   inbound_reply:   'Inbound Reply',
   interview_slot:  'Interview Slot',
   session_expired: 'Session Expired',
+  ats_blocked:     'ATS Blocked',
   blocked_app:     'Blocked',
   pending_approval:'Pending Approval',
   attention_email: 'Email',
@@ -41,6 +42,7 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
   inbound_reply:    'inbound_reply',
   interview_slot:   'interview_slot',
   session_expired:  'session_expired',
+  ats_blocked:      'ats_blocked',
 }
 
 function mapReviewItem(r: ReviewItem): QueueItem {
@@ -48,10 +50,14 @@ function mapReviewItem(r: ReviewItem): QueueItem {
   const kind = REVIEW_KIND_MAP[r.type] ?? 'outreach_draft'
   const title = r.type === 'session_expired'
     ? String(p?.board ?? 'Unknown board')
-    : (p?.company_name as string ?? `#${r.entity_id}`)
+    : r.type === 'ats_blocked'
+      ? String(p?.board ?? 'Unknown ATS')
+      : (p?.company_name as string ?? `#${r.entity_id}`)
   const subtitle = r.type === 'session_expired'
     ? 'Session expired — re-login required'
-    : (p?.to as string ?? '')
+    : r.type === 'ats_blocked'
+      ? 'Bot detection — resolve in Chrome'
+      : (p?.to as string ?? '')
   return {
     key:       `review_${r.id}`,
     kind,
@@ -104,6 +110,7 @@ const KIND_PRIORITY: Record<QueueItemKind, number> = {
   pending_approval: 0,
   blocked_app:      1,
   session_expired:  1,
+  ats_blocked:      1,
   attention_email:  2,
   outreach_draft:   3,
   inbound_reply:    3,
@@ -404,6 +411,7 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   pending_approval: 'color:#e040fb;border-color:rgba(224,64,251,0.4)',
   blocked_app:      'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   session_expired:  'color:#ffab00;border-color:rgba(255,171,0,0.4)',
+  ats_blocked:      'color:#e040fb;border-color:rgba(224,64,251,0.4)',
   attention_email:  'color:#e040fb;border-color:rgba(224,64,251,0.25)',
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
@@ -464,9 +472,11 @@ onMounted(fetchAll)
             <option value="">All kinds</option>
             <option value="pending_approval">Pending Approval</option>
             <option value="blocked_app">Blocked</option>
+            <option value="ats_blocked">ATS Blocked</option>
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
             <option value="inbound_reply">Inbound Reply</option>
+            <option value="session_expired">Session Expired</option>
             <option value="interview_slot">Interview Slot</option>
           </select>
           <button
@@ -803,6 +813,39 @@ onMounted(fetchAll)
             </div>
           </template>
 
+          <!-- ── ats_blocked ────────────────────────────────────── -->
+          <template v-else-if="selected.kind === 'ats_blocked'">
+            <div>
+              <div class="font-cyber" style="color:#e040fb;">🚫 ATS Blocked</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ (asReview(selected).payload_original as any).board || 'Unknown ATS' }}
+              </div>
+            </div>
+            <div>
+              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
+                <strong style="color:#fff;">{{ (asReview(selected).payload_original as any).board || 'The ATS' }}</strong>
+                blocked this session with a bot-detection challenge.
+              </p>
+              <ol class="text-xs font-mono mt-2 space-y-1" style="color:#aaa;list-style:decimal;padding-left:1.25rem;">
+                <li>Open the apply link in Chrome</li>
+                <li>Complete the Cloudflare / bot challenge</li>
+                <li>Click <strong style="color:#fff;">RETRY</strong> to re-queue the application</li>
+              </ol>
+              <p v-if="(asReview(selected).payload_original as any).message" class="text-xs font-mono mt-2 opacity-50">
+                {{ (asReview(selected).payload_original as any).message }}
+              </p>
+            </div>
+            <div>
+              <a
+                :href="(asReview(selected).payload_original as any).apply_url || (asReview(selected).payload_original as any).board_url"
+                target="_blank"
+                rel="noopener"
+                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors"
+                style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
+              >Open apply link ↗</a>
+            </div>
+          </template>
+
         </div><!-- /panel body -->
 
         <!-- Panel actions -->
@@ -873,8 +916,26 @@ onMounted(fetchAll)
             >{{ actionPending ? '…' : 'MARK RESOLVED' }}</button>
           </template>
 
+          <!-- ats_blocked actions -->
+          <template v-else-if="selected.kind === 'ats_blocked' && asReview(selected).status === 'pending'">
+            <div class="flex gap-3">
+              <button
+                @click="approveReview"
+                :disabled="actionPending"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
+              >{{ actionPending ? '…' : 'RETRY' }}</button>
+              <button
+                @click="rejectReview"
+                :disabled="actionPending"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(100,100,100,0.1);color:#888;border:1px solid rgba(100,100,100,0.4);"
+              >{{ actionPending ? '…' : 'DISMISS' }}</button>
+            </div>
+          </template>
+
           <!-- resolved review item -->
-          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired'].includes(selected.kind)">
+          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked'].includes(selected.kind)">
             <span
               class="text-xs font-mono uppercase tracking-widest"
               :class="asReview(selected).status === 'approved' ? 'text-cyber-green' : 'text-gray-500'"

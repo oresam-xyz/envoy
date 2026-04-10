@@ -4,6 +4,7 @@ GET  /api/applications/blocked
 POST /api/applications/{id}/resolve
 POST /api/applications/{id}/approve
 POST /api/applications/{id}/reject
+POST /api/applications/{id}/retry
 """
 
 from __future__ import annotations
@@ -422,6 +423,33 @@ async def reject_application(
         )
         conn.commit()
     return {"state": "rejected"}
+
+
+# ------------------------------------------------------------------
+# POST /api/applications/{id}/retry  (ats_blocked → blocked_from_state)
+# ------------------------------------------------------------------
+
+@router.post("/{app_id}/retry")
+async def retry_blocked_application(
+    app_id: int,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Reset an ats_blocked application to its pre-block state so it can be re-queued."""
+    row = db.get_application(app_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if (row["state"] or "pending") != "ats_blocked":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application is in state '{row['state']}', not 'ats_blocked'",
+        )
+    target = db.reset_application_from_blocked(app_id)
+    if target is None:
+        raise HTTPException(
+            status_code=400,
+            detail="No blocked_from_state recorded — cannot retry",
+        )
+    return {"ok": True, "reset_to": target}
 
 
 # ------------------------------------------------------------------

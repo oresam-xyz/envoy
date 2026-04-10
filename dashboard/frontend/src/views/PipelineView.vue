@@ -213,6 +213,25 @@ function closePanel() {
 }
 
 const deleteConfirming = ref(false)
+const preparing = ref(false)
+
+async function prepareApp(jobId: number) {
+  preparing.value = true
+  try {
+    const res = await fetch(`/api/jobs/${jobId}/prepare`, { method: 'POST' })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      console.error('Prepare failed:', err.detail ?? res.statusText)
+      return
+    }
+    // Refresh the panel to show the new application state
+    await openByJobId(jobId)
+    loadJobs()
+    store.fetch()
+  } finally {
+    preparing.value = false
+  }
+}
 
 async function deleteJob(jobId: number) {
   if (!deleteConfirming.value) {
@@ -595,6 +614,21 @@ onMounted(async () => {
 
         <!-- Details tab content -->
         <template v-if="detailTab === 'details'">
+
+          <!-- Prepare Application (no active application, or stuck in an unprepped state) -->
+          <div v-if="!selectedApp || ['pending', 'rejected', 'unknown_ats'].includes(selectedApp.state)">
+            <button
+              class="w-full py-2 text-xs rounded border font-cyber font-medium tracking-wide transition-colors"
+              :class="preparing
+                ? 'bg-cyber-cyan/5 border-cyber-cyan/20 text-cyber-cyan/40 cursor-not-allowed'
+                : 'bg-cyber-cyan/10 hover:bg-cyber-cyan/20 border-cyber-cyan/40 text-cyber-cyan'"
+              :disabled="preparing"
+              @click="prepareApp(selectedJob!.id)"
+            >
+              <span v-if="preparing">Preparing…</span>
+              <span v-else>Prepare Application</span>
+            </button>
+          </div>
 
           <!-- Approve / Reject (manual mode) -->
           <div v-if="selectedApp?.state === 'awaiting_approval'" class="flex gap-2">

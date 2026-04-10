@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from envoy.ats.base import ATSSessionExpiredError
+from envoy.ats.base import ATSBlockedError, ATSSessionExpiredError
 from envoy.ats.resolver import AnswerResolver
 from envoy.ats.schemas import FilledForm
 
@@ -45,6 +45,8 @@ _BOARD_URLS: dict[str, str] = {
     "smartrecruiters": "https://jobs.smartrecruiters.com",
     "pnet":            "https://www.pnet.co.za",
     "wellfound":       "https://wellfound.com",
+    "workday":         "https://myworkdayjobs.com",
+    "lever":           "https://jobs.lever.co",
 }
 
 
@@ -74,6 +76,9 @@ class ApplicationRunner:
             return self._run_inner(job_id)
         except ATSSessionExpiredError as exc:
             self._handle_session_expired(job_id, exc)
+            return "failed"
+        except ATSBlockedError as exc:
+            self._handle_ats_blocked(job_id, exc)
             return "failed"
         except Exception:
             logger.exception("ApplicationRunner failed for job_id=%s", job_id)
@@ -350,6 +355,73 @@ class ApplicationRunner:
             "Session expired for board=%s job_id=%s",
             exc.board,
             job_id,
+            extra={"phase": "runner", "job_id": job_id},
+        )
+
+    def _handle_ats_blocked(self, job_id: int, exc: ATSBlockedError) -> None:
+        """Transition to ats_blocked and create a deduped review queue item."""
+        app_id = self._get_pending_application_id(job_id)
+        if app_id is None:
+            # Also check ats_blocked state — the app may already be in that state on retry
+            row = self._db._conn.execute(
+                "SELECT id, state FROM applications WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            if row:
+                app_id = row["id"]
+
+        if app_id is None:
+            logger.warning(
+                "ATSBlockedError for job_id=%s but no application found", job_id,
+                extra={"phase": "runner", "job_id": job_id},
+            )
+            return
+
+        # Get the current state so we can restore it on retry
+        state_row = self._db._conn.execute(
+            "SELECT state FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        current_state = (state_row["state"] or "pending") if state_row else "pending"
+
+        # Transition application to ats_blocked (no-op if already blocked)
+        if current_state != "ats_blocked":
+            self._db.set_application_blocked(app_id, current_state, str(exc))
+
+        # Deduplicate: one pending review item per application
+        existing = self._db.get_pending_review_items(type="ats_blocked")
+        for item in existing:
+            if item["entity_id"] == app_id and item["entity_table"] == "applications":
+                logger.warning(
+                    "ATS blocked for app_id=%s (review item already pending)", app_id,
+                    extra={"phase": "runner", "job_id": job_id},
+                )
+                return
+
+        job_row = self._db.get_job(job_id)
+        job = dict(job_row) if job_row else {}
+        apply_url = job.get("apply_url") or ""
+        ats_type = job.get("ats_type") or ""
+        board_url = _BOARD_URLS.get(ats_type, apply_url)
+
+        self._db.create_review_item(
+            type="ats_blocked",
+            payload_original={
+                "app_id":    app_id,
+                "job_id":    job_id,
+                "apply_url": apply_url,
+                "board":     ats_type,
+                "board_url": board_url,
+                "message":   str(exc),
+            },
+            entity_id=app_id,
+            entity_table="applications",
+            reason=f"ATS blocked — {ats_type or apply_url}",
+        )
+        if self._notifier is not None:
+            self._notifier.notify("ats_blocked", apply_url, job.get("title") or "", job.get("company") or "")
+        logger.warning(
+            "ATS blocked for job_id=%s app_id=%s board=%s",
+            job_id, app_id, ats_type,
             extra={"phase": "runner", "job_id": job_id},
         )
 
