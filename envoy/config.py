@@ -55,6 +55,7 @@ class EmailConfig(BaseModel):
     alert_adapters_executiveplacements_alert: bool = True
     alert_adapters_fiverr_alert: bool = True
     alert_adapters_twine_alert: bool = True
+    alert_adapters_generic_alert: bool = True
     # Classifier settings — overridable via dashboard settings
     classifier_confidence_threshold: float = 0.7
     classifier_llm_fallback: bool = True
@@ -343,6 +344,7 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     cfg.email.alert_adapters_executiveplacements_alert = get("email.alert_adapters.executiveplacements_alert", cfg.email.alert_adapters_executiveplacements_alert)
     cfg.email.alert_adapters_fiverr_alert            = get("email.alert_adapters.fiverr_alert",            cfg.email.alert_adapters_fiverr_alert)
     cfg.email.alert_adapters_twine_alert             = get("email.alert_adapters.twine_alert",             cfg.email.alert_adapters_twine_alert)
+    cfg.email.alert_adapters_generic_alert           = get("email.alert_adapters.generic_alert",           cfg.email.alert_adapters_generic_alert)
     cfg.email.classifier_confidence_threshold        = get("email.classifier.confidence_threshold",        cfg.email.classifier_confidence_threshold)
     cfg.email.classifier_llm_fallback                = get("email.classifier.llm_fallback",                cfg.email.classifier_llm_fallback)
 

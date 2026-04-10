@@ -29,7 +29,6 @@ from envoy.discovery.company import normalise_company_name, resolve_company
 from envoy.discovery.dedup import (
     compute_dedup_hash,
     find_cross_source_duplicate,
-    is_duplicate,
     normalise_title,
     _source_rank,
 )
@@ -110,7 +109,8 @@ class DiscoveryHandler:
                 continue
 
             dedup_hash = compute_dedup_hash(job.company_name, job.title, job.apply_url)
-            if is_duplicate(self._db, dedup_hash):
+            existing = self._db.get_job_by_dedup_hash(dedup_hash)
+            if existing is not None:
                 result.duplicates += 1
                 logger.debug(
                     "Duplicate job skipped: %s @ %s",
@@ -118,6 +118,9 @@ class DiscoveryHandler:
                     job.company_name,
                     extra={"phase": "discovery", "action": "dedup_skip"},
                 )
+                # Email alert bump: job already in DB but now confirmed via alert
+                if job.source.endswith("_alert"):
+                    self._db.mark_via_email_alert(existing["id"])
                 continue
 
             ats_type = classify_ats(job.apply_url)
@@ -163,6 +166,8 @@ class DiscoveryHandler:
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
             self._score_and_persist(job_id, job, company, candidate, llm)
+            if job.source.endswith("_alert"):
+                self._db.mark_via_email_alert(job_id)
 
             # Phase 10g: cross-source duplicate detection
             if job.posted_at and company.id is not None:

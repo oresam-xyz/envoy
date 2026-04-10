@@ -190,6 +190,7 @@ class EmailMonitor:
                 "executiveplacements_alert": config.email.alert_adapters_executiveplacements_alert,
                 "fiverr_alert":            config.email.alert_adapters_fiverr_alert,
                 "twine_alert":             config.email.alert_adapters_twine_alert,
+                "generic_alert":           config.email.alert_adapters_generic_alert,
             }
         self._alert_adapters: list[BaseJobAlertAdapter] = get_alert_adapters(_enabled_adapters)
         for _adapter in self._alert_adapters:

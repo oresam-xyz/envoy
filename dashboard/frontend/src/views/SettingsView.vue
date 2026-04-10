@@ -9,12 +9,13 @@ const { show: showToast } = useToast()
 // ------------------------------------------------------------------
 // Tab navigation
 // ------------------------------------------------------------------
-type SettingsTab = 'application' | 'discovery' | 'email' | 'credentials' | 'data'
+type SettingsTab = 'application' | 'discovery' | 'email' | 'platforms' | 'credentials' | 'data'
 const activeTab = ref<SettingsTab>('application')
 const tabs: { id: SettingsTab; label: string }[] = [
   { id: 'application', label: 'Application' },
   { id: 'discovery',   label: 'Discovery' },
   { id: 'email',       label: 'Email' },
+  { id: 'platforms',   label: 'Platforms' },
   { id: 'credentials', label: 'Credentials' },
   { id: 'data',        label: 'Data' },
 ]
@@ -55,6 +56,7 @@ const form = reactive<Omit<Settings, 'scoring'>>({
       executiveplacements_alert: true,
       fiverr_alert: true,
       twine_alert: true,
+      generic_alert: true,
     } as EmailAlertAdapters,
     classifier: {
       confidence_threshold: 0.7,
@@ -149,6 +151,107 @@ async function clearCredential(entry: CredentialEntry) {
 }
 
 // ------------------------------------------------------------------
+// Freelance platform bid budgets
+// ------------------------------------------------------------------
+
+interface BidBudget {
+  platform: string
+  proposals_remaining: number
+  proposals_per_period: number
+  period_days: number
+  period_start: string
+  updated_at: string
+}
+
+const PLATFORM_LABELS: Record<string, string> = {
+  upwork:        'Upwork',
+  freelancer:    'Freelancer.com',
+  truelancer:    'Truelancer',
+  peopleperhour: 'PeoplePerHour',
+}
+
+const bidBudgets = ref<BidBudget[]>([])
+const bidEditState = ref<Record<string, { remaining: number; per_period: number; saving: boolean }>>({})
+
+async function loadBidBudgets() {
+  try {
+    const res = await fetch('/api/settings/bid-budgets')
+    if (!res.ok) return
+    const data = await res.json()
+    bidBudgets.value = data.budgets ?? []
+    for (const b of bidBudgets.value) {
+      bidEditState.value[b.platform] = {
+        remaining:  b.proposals_remaining,
+        per_period: b.proposals_per_period,
+        saving: false,
+      }
+    }
+  } catch { /* network error — silently ignore */ }
+}
+
+function daysLeftInPeriod(budget: BidBudget): number {
+  const start = new Date(budget.period_start)
+  const end = new Date(start)
+  end.setDate(end.getDate() + budget.period_days)
+  const now = new Date()
+  return Math.max(0, Math.ceil((end.getTime() - now.getTime()) / 86_400_000))
+}
+
+async function saveBidBudget(platform: string) {
+  const edit = bidEditState.value[platform]
+  if (!edit) return
+  edit.saving = true
+  try {
+    const res = await fetch(`/api/settings/bid-budgets/${platform}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        proposals_remaining:  edit.remaining,
+        proposals_per_period: edit.per_period,
+      }),
+    })
+    if (res.ok) {
+      const updated: BidBudget = await res.json()
+      const idx = bidBudgets.value.findIndex(b => b.platform === platform)
+      if (idx !== -1) bidBudgets.value[idx] = updated
+      showToast(`${PLATFORM_LABELS[platform] ?? platform} budget saved`, 'success')
+    } else {
+      showToast('Failed to save bid budget', 'error')
+    }
+  } catch {
+    showToast('Network error', 'error')
+  } finally {
+    edit.saving = false
+  }
+}
+
+async function resetBidPeriod(platform: string) {
+  const edit = bidEditState.value[platform]
+  if (!edit) return
+  edit.saving = true
+  try {
+    const res = await fetch(`/api/settings/bid-budgets/${platform}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reset_period: true, proposals_remaining: edit.per_period }),
+    })
+    if (res.ok) {
+      const updated: BidBudget = await res.json()
+      const idx = bidBudgets.value.findIndex(b => b.platform === platform)
+      if (idx !== -1) bidBudgets.value[idx] = updated
+      edit.remaining = updated.proposals_remaining
+      showToast(`${PLATFORM_LABELS[platform] ?? platform} period reset`, 'success')
+    } else {
+      showToast('Failed to reset period', 'error')
+    }
+  } catch {
+    showToast('Network error', 'error')
+  } finally {
+    edit.saving = false
+  }
+}
+
+// ------------------------------------------------------------------
 // Data management
 // ------------------------------------------------------------------
 const confirmPending = ref<string | null>(null)
@@ -227,6 +330,7 @@ const emailAlertAdapterList: { key: keyof EmailAlertAdapters; label: string }[] 
   { key: 'executiveplacements_alert', label: 'Executive Placements Alerts' },
   { key: 'fiverr_alert',              label: 'Fiverr Inquiries' },
   { key: 'twine_alert',               label: 'Twine Job Alerts' },
+  { key: 'generic_alert',             label: 'Generic Job Alert (LLM catch-all)' },
 ]
 
 function toggleAllSources() {
@@ -286,7 +390,7 @@ async function saveSettings() {
   }
 }
 
-onMounted(() => { loadSettings(); loadCredentials() })
+onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
 </script>
 
 <template>
@@ -500,6 +604,82 @@ onMounted(() => { loadSettings(); loadCredentials() })
         </div>
 
         <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
+      </div>
+
+      <!-- ============================================================ -->
+      <!-- Tab: Platforms — Freelance bid budgets                       -->
+      <!-- ============================================================ -->
+      <div v-else-if="activeTab === 'platforms'" class="space-y-6">
+        <p class="text-xs text-gray-500">
+          Track how many proposals you have left for each bid-limited freelance platform.
+          The orchestrator skips a platform's jobs when the budget hits zero and resets
+          the count automatically when the period rolls over.
+        </p>
+
+        <div v-if="bidBudgets.length === 0" class="text-xs text-gray-600 font-mono py-4 text-center">
+          No budget data — run the orchestrator once to initialise.
+        </div>
+
+        <div v-for="budget in bidBudgets" :key="budget.platform" class="border border-gray-800 rounded p-4 space-y-4">
+          <!-- Header row -->
+          <div class="flex items-center justify-between">
+            <span class="text-sm font-cyber font-semibold tracking-wide"
+                  :class="budget.proposals_remaining === 0 ? 'text-cyber-magenta' : 'text-cyber-cyan'">
+              {{ PLATFORM_LABELS[budget.platform] ?? budget.platform }}
+            </span>
+            <span class="font-mono text-xs"
+                  :class="budget.proposals_remaining === 0 ? 'text-cyber-magenta' : 'text-cyber-green'">
+              {{ budget.proposals_remaining === 0 ? 'EXHAUSTED' : `${budget.proposals_remaining} remaining` }}
+            </span>
+          </div>
+
+          <!-- Progress bar -->
+          <div class="w-full bg-gray-800 rounded-full h-1.5">
+            <div
+              class="h-1.5 rounded-full transition-all"
+              :class="budget.proposals_remaining === 0 ? 'bg-cyber-magenta' : 'bg-cyber-cyan'"
+              :style="`width: ${Math.round((budget.proposals_remaining / budget.proposals_per_period) * 100)}%`"
+            />
+          </div>
+
+          <!-- Stats row -->
+          <div class="flex gap-6 text-xs font-mono text-gray-500">
+            <span>Period: {{ budget.period_days }} days</span>
+            <span>Resets in: {{ daysLeftInPeriod(budget) }} days</span>
+            <span>Allocation: {{ budget.proposals_per_period }}/period</span>
+          </div>
+
+          <!-- Edit fields -->
+          <div v-if="bidEditState[budget.platform]" class="flex flex-wrap items-end gap-3 pt-1">
+            <div class="flex flex-col gap-1">
+              <label class="text-xs text-gray-500 font-cyber tracking-wide">Remaining now</label>
+              <input
+                v-model.number="bidEditState[budget.platform].remaining"
+                type="number" min="0" :max="bidEditState[budget.platform].per_period * 5"
+                class="input w-24"
+              />
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-xs text-gray-500 font-cyber tracking-wide">Per period</label>
+              <input
+                v-model.number="bidEditState[budget.platform].per_period"
+                type="number" min="1" max="500"
+                class="input w-24"
+              />
+            </div>
+            <button
+              class="btn-primary text-sm px-4 py-2 self-end"
+              :disabled="bidEditState[budget.platform].saving"
+              @click="saveBidBudget(budget.platform)"
+            >{{ bidEditState[budget.platform].saving ? '…' : 'Save' }}</button>
+            <button
+              class="text-xs font-cyber tracking-wide text-gray-500 hover:text-cyber-amber border border-gray-700 hover:border-cyber-amber rounded px-3 py-2 self-end transition-colors"
+              :disabled="bidEditState[budget.platform].saving"
+              @click="resetBidPeriod(budget.platform)"
+              title="Restart the period from today and refill to current Per Period value"
+            >Reset period</button>
+          </div>
+        </div>
       </div>
 
       <!-- ============================================================ -->

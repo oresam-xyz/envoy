@@ -383,6 +383,7 @@ export interface EmailAlertAdapters {
   executiveplacements_alert: boolean
   fiverr_alert: boolean
   twine_alert: boolean
+  generic_alert: boolean
 }
 
 export interface EmailSettings {

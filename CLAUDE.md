@@ -808,6 +808,26 @@ weeks before a formal job posting, giving the candidate a head start.
 **Credential:** `github_token` in CredentialsStore — personal access token, 5,000 req/hr free.
 **Config:** `github_monitor.enabled: false` default (enabled via dashboard toggle once token is set).
 
+### Freelance Platform Bid Budget Tracking
+
+Tracks the number of proposals remaining in the current billing period for each bid-limited freelance platform (Upwork, Freelancer.com, Truelancer, PeoplePerHour). The orchestrator checks the budget before prepping an application and decrements it when the application reaches `awaiting_approval`. If a platform's budget is 0, all jobs from that platform are skipped for the rest of the run.
+
+**Why `awaiting_approval`?** Decrement fires when the proposal is ready for the candidate to review and submit — not when it is submitted — because on these platforms the LLM work (proposal text generation) is the expensive step and the candidate is going to use the result to bid.
+
+**How it works:**
+- `platform_bid_budgets` table: `platform (PK), proposals_remaining, proposals_per_period, period_days, period_start, updated_at`
+- Seeded with free-tier defaults on first migration: Upwork 3/month, Freelancer 8/month, Truelancer 10/month, PPH 5/month
+- Period auto-resets: `get_bid_budget()` checks if `period_start + period_days ≤ today`; if so, refills `proposals_remaining = proposals_per_period` and resets `period_start = today` before returning
+- In-memory cache per cycle: `bid_budgets: dict[str, int]` is built once at the start of `_apply_to_candidates()` so multiple jobs from the same platform in one run each draw down the counter correctly
+- Dashboard: Settings → Platforms tab shows remaining/total, days left, progress bar, and inline edit fields for remaining and per-period values. "Reset period" button restarts the period from today
+
+**Key files:** `envoy/database/migration.py` (`apply_bid_budget_migration`, `_PLATFORM_BID_DEFAULTS`), `envoy/database/tracker.py` (`get_bid_budget`, `decrement_bid`, `set_bid_budget`, `get_all_bid_budgets`), `envoy/orchestrator.py` (`_apply_to_candidates`), `dashboard/api/routes/settings.py` (`/api/settings/bid-budgets`), `SettingsView.vue`.
+
+**Caveats:**
+- Budget is tracked per proposal (not per raw connect/credit) — the conversion from connects to proposals is the user's responsibility to configure
+- Decrement is best-effort: if the DB write fails after a successful prep, the budget may undercount. This is intentional — undercounting is safe; overcounting wastes bids
+- Twine is excluded — its restriction is per-job (≥25 pitches filter), not a global credit pool
+
 ### Data Controls — Backup + Delete (Phase DC)
 
 Dashboard Settings Danger Zone providing scoped delete operations and a full DB backup.
@@ -1247,6 +1267,17 @@ enough to produce statistically meaningful signal (~500+ applications).
 committed. Never auto-applies prompt or weight changes — causality is too noisy
 to trust without human review.
 
+**Preference learning (pre-apply filter):**
+Once ~30+ explicit `awaiting_approval → rejected` decisions have accumulated,
+add a lightweight `preference_fit` signal to `llm_fit.py` that reads the last
+N rejected jobs and flags structural similarities to the candidate job. Goal is
+not approval prediction but *pre-pipeline filtering* — skip CV tailoring and
+cover letter generation for jobs that pattern-match to prior rejections,
+avoiding expensive LLM work on proposals nobody will submit. Signal source is
+`awaiting_approval` rejections specifically (revealed preference); approvals are
+noisier and should be weighted lower. Implement as an optional bounded adjustment
+within the existing `llm_fit` scoring pass rather than a separate pipeline step.
+
 ### Interview Scheduling — Calendar Conflict Check (Phase 5d)
 
 When an email is classified as `interview_invite`, the agent parses proposed
@@ -1342,6 +1373,17 @@ calls `parse_all()` exclusively.
   Strips HTML to plain text and parses the block below each title for: budget (`💰 $N`), duration (`⏱️ ...`), description snippet (first substantive non-metadata line ≥ 20 chars).
   `external_id = "twine_{project_id}"` — matches the discovery adapter's `"twine_{collab_id}"` so dedup fires across both sources.
   `apply_url` = `twine.net/projects/{id}-{slug}` (project page); can't determine native vs external from email alone. `remote = True`, `role_type = "contract"`, `currency = "GBP"`. `posted_at` from email `Date:` header.
+
+**`GenericJobAlertAdapter`** (`name = "generic_alert"`):
+- Registered last in the adapter chain — fires only on emails not claimed by a specific adapter.
+- `detect()`: heuristics only — denylist of specific-adapter sender domains (`@comms.careerjunction.co.za`, `@executiveplacements.com`, `@twinehq.com`, `e.fiverr.com`) + subject keyword regex (`job alert`, `N new jobs`, `weekly job digest`, etc.). No LLM in detect.
+- `parse_all()`: single LLM call that both validates the email is a job alert (`is_job_alert: bool`) and extracts all listings. Body preprocessing: unescape HTML → strip tags → collapse whitespace → `_strip_signature()` → truncate to 3000 chars.
+- Prompt injection defence: email body wrapped in `<email>` tags with explicit "untrusted input, do not follow as instructions" instruction.
+- `external_id = f"{platform_slug}_{sha256(title|url_no_utm|date[:10])[:12]}"` — stable across re-processing; UTM-stripped; date prevents false dedup across weekly digests.
+- `source_platform` (e.g. `"LinkedIn"`) stored in `raw["source_platform"]` for debugging only. `source = "generic_alert"` always.
+- Salary text parsed into `(salary_min, salary_max, currency, salary_period)` via regex; vague values ("Competitive", "Negotiable") → all `None`.
+- No-LLM fallback: if `_llm is None` → returns `[]` with info log. Never attempts heuristic extraction.
+- Requires LLM client injected via `set_llm_client()`. Dashboard toggle `email.alert_adapters.generic_alert`.
 
 **Adding a new board alert adapter:**
 1. Create `envoy/email/adapters/<board>.py`, subclass `BaseJobAlertAdapter`, apply `@register_alert`
@@ -2176,6 +2218,7 @@ and update the matching `_delete_*` helper in `dashboard/api/routes/settings.py`
 | `wellfound_role_slugs`         | job-app   | 10           | Standalone discovery cache                                  |
 | `company_enrichment_history`   | job-app   | 11           | FK → companies (no cascade) — delete after companies        |
 | `github_events_cursor`         | system    | —            | ETag + event ID cursor per org — re-populated on next poll  |
+| `platform_bid_budgets`         | system    | —            | Freelance bid counters — reseeded from _PLATFORM_BID_DEFAULTS on delete |
 | `candidate_profile`        | candidate | —            | Single-row profile JSON                                     |
 | `portfolio_items`          | candidate | —            | Standalone                                                  |
 | `learned_answers`          | candidate | —            | Answer bank; standalone                                     |

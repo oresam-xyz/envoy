@@ -841,3 +841,125 @@ def apply_ats_blocked_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_bid_budget_migration(db_path)
+    apply_email_alert_migration(db_path)
+
+
+# Free-tier default bid allocations per platform (proposals per period).
+# These are the limits you get without paying for extra credits.
+# Upwork: 10 connects/month ÷ 6 per proposal = ~1, but earned connects
+#         typically bring it to 3 in practice.
+_PLATFORM_BID_DEFAULTS: dict[str, dict] = {
+    "upwork":        {"proposals_per_period": 3,  "period_days": 30},
+    "freelancer":    {"proposals_per_period": 8,  "period_days": 30},
+    "truelancer":    {"proposals_per_period": 10, "period_days": 30},
+    "peopleperhour": {"proposals_per_period": 5,  "period_days": 30},
+}
+
+
+def apply_bid_budget_migration(db_path: Path) -> None:
+    """Add platform_bid_budgets table — freelance platform proposal tracking.
+
+    Tracks how many proposals remain in the current billing period for each
+    bid-limited freelance platform (Upwork, Freelancer, Truelancer, PPH).
+    The orchestrator checks this table before prepping an application and
+    decrements it when an application reaches awaiting_approval.
+
+    Idempotent: safe to call on any existing database.
+    """
+    import datetime as _dt
+
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS platform_bid_budgets (
+                platform             TEXT PRIMARY KEY,
+                proposals_remaining  INTEGER NOT NULL,
+                proposals_per_period INTEGER NOT NULL,
+                period_days          INTEGER NOT NULL DEFAULT 30,
+                period_start         TEXT NOT NULL,
+                updated_at           TEXT NOT NULL
+            )
+        """)
+
+        # Seed defaults — INSERT OR IGNORE so existing user values are kept.
+        today = _dt.date.today().isoformat()
+        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+        for platform, defaults in _PLATFORM_BID_DEFAULTS.items():
+            conn.execute(
+                """INSERT OR IGNORE INTO platform_bid_budgets
+                   (platform, proposals_remaining, proposals_per_period, period_days, period_start, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    platform,
+                    defaults["proposals_per_period"],
+                    defaults["proposals_per_period"],
+                    defaults["period_days"],
+                    today,
+                    now,
+                ),
+            )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def apply_email_alert_migration(db_path: Path) -> None:
+    """Add via_email_alert flag to jobs.
+
+    Set to 1 when a job arrives (or is matched) via an email alert adapter.
+    A small score bump is applied at that point. Idempotent.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "via_email_alert" not in existing:
+            conn.execute(
+                "ALTER TABLE jobs ADD COLUMN via_email_alert INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_slug_resolver_migration(db_path)
+
+
+def apply_slug_resolver_migration(db_path: Path) -> None:
+    """Add platform_categories and platform_slug_selections tables.
+
+    platform_categories: cached slug/ID universe per platform (TTL 7 days).
+    platform_slug_selections: LLM-selected slugs per (platform, candidate_hash).
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS platform_categories (
+                platform    TEXT NOT NULL,
+                slug        TEXT NOT NULL,
+                label       TEXT NOT NULL,
+                category    TEXT,
+                fetched_at  TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (platform, slug)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_platform_categories_platform
+            ON platform_categories(platform, fetched_at);
+
+            CREATE TABLE IF NOT EXISTS platform_slug_selections (
+                platform        TEXT NOT NULL,
+                candidate_hash  TEXT NOT NULL,
+                slugs_json      TEXT NOT NULL,
+                cached_at       TEXT NOT NULL DEFAULT (datetime('now')),
+                PRIMARY KEY (platform, candidate_hash)
+            );
+        """)
+        conn.commit()
+    finally:
+        conn.close()

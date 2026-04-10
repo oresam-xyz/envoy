@@ -39,7 +39,7 @@ _SOURCE_KEYS = (
     "anthropic_jobs",
     "hitmarker",
 )  # mock_board excluded — dev-only
-_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "twine_alert")
+_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "twine_alert", "generic_alert")
 
 
 def _read_settings(db: DatabaseTracker) -> dict:
@@ -323,6 +323,7 @@ def _delete_system(conn: sqlite3.Connection, db: DatabaseTracker) -> dict[str, A
         "location_compat_cache",
         "exchange_rates",
         "salary_floor_conversions",
+        "platform_bid_budgets",
     )
     conn.commit()
     try:
@@ -331,6 +332,15 @@ def _delete_system(conn: sqlite3.Connection, db: DatabaseTracker) -> dict[str, A
         result["settings_reseeded"] = True
     except Exception:
         result["settings_reseeded"] = False
+    # Reseed bid budgets with free-tier defaults
+    try:
+        from envoy.database.migration import apply_bid_budget_migration, _DEFAULT_DB as _MIG_DB
+        from pathlib import Path as _Path
+        _db_path = _Path(str(db.path))
+        apply_bid_budget_migration(_db_path)
+        result["bid_budgets_reseeded"] = True
+    except Exception:
+        result["bid_budgets_reseeded"] = False
     return result
 
 
@@ -366,6 +376,79 @@ async def delete_data(
         deleted.update(_delete_system(conn, db))
 
     return {"category": category, "deleted": deleted}
+
+
+# ------------------------------------------------------------------
+# GET  /api/settings/bid-budgets
+# PUT  /api/settings/bid-budgets/{platform}
+# ------------------------------------------------------------------
+
+from envoy.database.migration import _PLATFORM_BID_DEFAULTS as _BID_DEFAULTS
+
+_BID_LIMITED_PLATFORMS = set(_BID_DEFAULTS.keys())
+
+
+@router.get("/bid-budgets")
+async def get_bid_budgets(db: DatabaseTracker = Depends(get_db)):
+    """Return current bid budget state for all bid-limited freelance platforms.
+
+    Includes period auto-reset: if a platform's period has expired it is
+    refilled before the value is returned.
+    """
+    budgets = []
+    for platform in sorted(_BID_LIMITED_PLATFORMS):
+        try:
+            row = db.get_bid_budget(platform)
+            if row is not None:
+                budgets.append(row)
+        except Exception:
+            pass  # table may not exist on old DBs — return empty list gracefully
+    return {"budgets": budgets}
+
+
+@router.put("/bid-budgets/{platform}")
+async def update_bid_budget(
+    platform: str,
+    body: dict[str, Any],
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Update a platform's bid budget.
+
+    Accepted body fields (all optional):
+      proposals_remaining  — override remaining count for the current period
+      proposals_per_period — change the default allocation for future periods
+      period_days          — change the period length (default 30)
+      reset_period         — if true, restart the period from today
+
+    Returns the updated budget row.
+    """
+    if platform not in _BID_LIMITED_PLATFORMS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Platform {platform!r} is not bid-limited. "
+                   f"Valid platforms: {sorted(_BID_LIMITED_PLATFORMS)}",
+        )
+
+    remaining = body.get("proposals_remaining")
+    per_period = body.get("proposals_per_period")
+    period_days = body.get("period_days")
+    reset_period = bool(body.get("reset_period", False))
+
+    if remaining is not None and (not isinstance(remaining, int) or remaining < 0):
+        raise HTTPException(status_code=422, detail="proposals_remaining must be a non-negative integer")
+    if per_period is not None and (not isinstance(per_period, int) or per_period < 1):
+        raise HTTPException(status_code=422, detail="proposals_per_period must be a positive integer")
+    if period_days is not None and (not isinstance(period_days, int) or period_days < 1):
+        raise HTTPException(status_code=422, detail="period_days must be a positive integer")
+
+    db.set_bid_budget(
+        platform,
+        proposals_remaining=remaining,
+        proposals_per_period=per_period,
+        period_days=period_days,
+        reset_period=reset_period,
+    )
+    return db.get_bid_budget(platform)
 
 
 # ------------------------------------------------------------------
