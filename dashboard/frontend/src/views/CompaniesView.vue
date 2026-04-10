@@ -5,9 +5,11 @@ import type { Company } from '../types'
 import SidePanel from '../components/SidePanel.vue'
 
 const search = ref('')
+const sourceType = ref('')
+const hasSignals = ref('')
 const page = ref(1)
 
-const companies = ref<Company[]>([])
+const companies = ref<(Company & { company_type?: string })[]>([])
 const total = ref(0)
 const loading = ref(false)
 
@@ -38,6 +40,8 @@ async function loadCompanies() {
   loading.value = true
   const params = new URLSearchParams({ page: String(page.value), per_page: String(PER_PAGE) })
   if (search.value) params.set('search', search.value)
+  if (sourceType.value) params.set('source_type', sourceType.value)
+  if (hasSignals.value) params.set('has_signals', hasSignals.value)
   try {
     const res = await fetch(`/api/companies?${params}`)
     const data = await res.json()
@@ -65,6 +69,8 @@ watch(search, () => {
   clearTimeout(searchTimer)
   searchTimer = setTimeout(() => { page.value = 1; loadCompanies() }, 350)
 })
+watch(sourceType, () => { page.value = 1; loadCompanies() })
+watch(hasSignals, () => { page.value = 1; loadCompanies() })
 watch(page, loadCompanies)
 onMounted(loadCompanies)
 </script>
@@ -83,6 +89,50 @@ onMounted(loadCompanies)
           placeholder="Name / domain…"
           class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono placeholder:text-gray-700"
         />
+      </div>
+
+      <!-- Source type filter -->
+      <div class="space-y-1.5">
+        <label class="text-xs text-gray-500 font-cyber tracking-wide">Source</label>
+        <div class="flex flex-col gap-1">
+          <button
+            v-for="opt in [
+              { value: '', label: 'All' },
+              { value: 'board', label: 'Board' },
+              { value: 'outreach', label: 'Outreach' },
+              { value: 'seeded', label: 'Seeded' },
+            ]"
+            :key="opt.value"
+            class="w-full text-left px-2 py-1 rounded text-xs font-cyber tracking-wide transition-colors"
+            :class="sourceType === opt.value
+              ? 'bg-cyber-cyan/10 text-cyber-cyan border border-cyber-cyan/40'
+              : 'text-gray-500 border border-transparent hover:text-gray-300 hover:border-gray-700'"
+            @click="sourceType = opt.value"
+          >{{ opt.label }}</button>
+        </div>
+      </div>
+
+      <!-- Signals filter -->
+      <div class="space-y-1.5">
+        <label class="text-xs text-gray-500 font-cyber tracking-wide">Signals</label>
+        <div class="flex flex-col gap-1">
+          <button
+            v-for="opt in [
+              { value: '', label: 'All' },
+              { value: 'any', label: 'Has signals' },
+              { value: 'github', label: 'GitHub' },
+              { value: 'gitlab', label: 'GitLab' },
+              { value: 'web_search', label: 'Web search' },
+              { value: 'none', label: 'No signals' },
+            ]"
+            :key="opt.value"
+            class="w-full text-left px-2 py-1 rounded text-xs font-cyber tracking-wide transition-colors"
+            :class="hasSignals === opt.value
+              ? 'bg-cyber-cyan/10 text-cyber-cyan border border-cyber-cyan/40'
+              : 'text-gray-500 border border-transparent hover:text-gray-300 hover:border-gray-700'"
+            @click="hasSignals = opt.value"
+          >{{ opt.label }}</button>
+        </div>
       </div>
 
     </aside>
@@ -109,20 +159,31 @@ onMounted(loadCompanies)
             @click="openCompany(c.id)"
           >
             <td class="px-4 py-3">
-              <div class="text-gray-100 font-cyber font-medium truncate max-w-[180px] tracking-wide">{{ c.name }}</div>
+              <div class="flex items-center gap-2">
+                <div class="text-gray-100 font-cyber font-medium truncate max-w-[160px] tracking-wide">{{ c.name }}</div>
+                <span v-if="c.company_type === 'outreach'" class="shrink-0 text-[10px] px-1.5 py-0.5 rounded font-cyber tracking-wide border border-cyber-magenta/40 text-cyber-magenta">outreach</span>
+                <span v-else-if="c.company_type === 'seeded'" class="shrink-0 text-[10px] px-1.5 py-0.5 rounded font-cyber tracking-wide border border-cyber-amber/40 text-cyber-amber">seeded</span>
+              </div>
               <div v-if="c.domain" class="text-gray-600 text-xs font-mono">{{ c.domain }}</div>
             </td>
             <!-- Signals summary -->
             <td class="px-4 py-3">
-              <div v-if="c.risk_signals && c.risk_signals.length" class="flex gap-0.5 flex-wrap">
-                <span
-                  v-for="s in c.risk_signals.slice(0, 3)"
-                  :key="s.label"
-                  :title="`${s.valence} [${s.severity}]: ${s.label}`"
-                  :class="signalDotClass(s.valence)"
-                  class="text-xs"
-                >●</span>
-                <span v-if="c.risk_signals.length > 3" class="text-gray-700 text-xs">+{{ c.risk_signals.length - 3 }}</span>
+              <div v-if="c.risk_signals && c.risk_signals.length" class="space-y-1">
+                <div class="flex gap-0.5 flex-wrap">
+                  <span
+                    v-for="s in c.risk_signals.slice(0, 3)"
+                    :key="s.label"
+                    :title="`${s.valence} [${s.severity}]: ${s.label}`"
+                    :class="signalDotClass(s.valence)"
+                    class="text-xs"
+                  >●</span>
+                  <span v-if="c.risk_signals.length > 3" class="text-gray-700 text-xs">+{{ c.risk_signals.length - 3 }}</span>
+                </div>
+                <div class="flex gap-1 flex-wrap">
+                  <span v-if="c.risk_signals.some((s: any) => s.source === 'github')" class="text-[9px] px-1 py-0.5 rounded border border-cyber-green/30 text-cyber-green font-cyber tracking-wide">gh</span>
+                  <span v-if="c.risk_signals.some((s: any) => s.source === 'gitlab')" class="text-[9px] px-1 py-0.5 rounded border border-orange-700/40 text-orange-500 font-cyber tracking-wide">gl</span>
+                  <span v-if="c.risk_signals.some((s: any) => s.source === 'web_search')" class="text-[9px] px-1 py-0.5 rounded border border-cyan-700/40 text-cyan-600 font-cyber tracking-wide">web</span>
+                </div>
               </div>
               <span v-else-if="c.risk_signals !== null" class="text-gray-700 text-xs font-mono">none</span>
               <span v-else class="text-gray-800 text-xs font-mono">—</span>
@@ -228,7 +289,7 @@ onMounted(loadCompanies)
             <RouterLink
               v-for="j in selectedCompany.jobs"
               :key="j.id"
-              to="/jobs"
+              :to="{ path: '/pipeline', query: { job: j.id } }"
               class="flex items-center justify-between rounded px-2 py-1.5 bg-gray-800 hover:bg-cyan-900/20 border border-transparent hover:border-cyan-900/40 transition-colors"
               @click="panelOpen = false"
             >

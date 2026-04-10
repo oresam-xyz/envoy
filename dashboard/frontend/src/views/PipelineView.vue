@@ -164,9 +164,7 @@ async function loadJobs() {
   if (roleType.value)           params.set('role_type', roleType.value)
   if (emailStatusFilter.value)  params.set('email_status', emailStatusFilter.value)
   if (minScore.value !== null)  params.set('min_score', String(minScore.value))
-  if (activeTab.value === 'qualifying') {
-    params.set('min_score', String(qualifyingThreshold.value))
-  } else if (activeTab.value !== 'all') {
+  if (activeTab.value !== 'all' && activeTab.value !== 'qualifying') {
     params.set('stage', activeTab.value)
   }
 
@@ -273,9 +271,13 @@ watch(search, () => {
   searchTimer = setTimeout(() => { page.value = 1; loadJobs() }, 350)
 })
 
-watch(activeTab, () => {
+watch(activeTab, (newTab) => {
   page.value = 1
-  loadJobs()
+  if (newTab === 'qualifying' && minScore.value !== qualifyingThreshold.value) {
+    minScore.value = qualifyingThreshold.value  // resets slider; minScore watcher calls loadJobs
+  } else {
+    loadJobs()
+  }
 })
 
 watch([source, atsType, roleType, emailStatusFilter, minScore], () => {
@@ -314,7 +316,14 @@ onMounted(async () => {
     activeTab.value = tabParam as Tab
   }
 
-  loadJobs()
+  await loadJobs()
+
+  // Honour ?job= query param (e.g. from Companies view job link)
+  const jobParam = route.query.job as string | undefined
+  if (jobParam) {
+    const jobId = parseInt(jobParam, 10)
+    if (!isNaN(jobId)) await openByJobId(jobId)
+  }
 })
 </script>
 
@@ -432,7 +441,9 @@ onMounted(async () => {
         >
           <template v-if="tab === 'qualifying'">
             Qualifying
-            <span class="ml-1 text-xs font-mono text-cyber-cyan/70">{{ store.data?.qualifying ?? '' }}</span>
+            <span class="ml-1 text-xs font-mono text-cyber-cyan/70">
+              {{ store.data ? (store.data.scored === store.data.discovered ? store.data.qualifying : `${store.data.qualifying} / ${store.data.scored}`) : '' }}
+            </span>
           </template>
           <template v-else>
             {{ tab === 'active' ? 'Interview / Offer' : tab.charAt(0).toUpperCase() + tab.slice(1) }}
