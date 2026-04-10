@@ -148,7 +148,33 @@ def _band_label(score: float) -> str:
 async def get_overview(db: DatabaseTracker = Depends(get_db)):
     conn = db._conn
 
-    discovered = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+    # Disabled discovery sources — computed first; used throughout to exclude their jobs
+    _disabled_sources: set[str] = set()
+    try:
+        _src_rows = conn.execute(
+            "SELECT key, value FROM settings WHERE key LIKE 'discovery.sources.%'"
+        ).fetchall()
+        _disabled_sources = {
+            row["key"].removeprefix("discovery.sources.")
+            for row in _src_rows
+            if json.loads(row["value"]) is False
+        }
+    except Exception:
+        pass
+    # SQL fragments reused in every job-table query
+    if _disabled_sources:
+        _ph = ",".join("?" * len(_disabled_sources))
+        _xp = list(_disabled_sources)          # params for source NOT IN (...)
+        _xs  = f"AND source NOT IN ({_ph})"    # appended after existing WHERE
+        _xs0 = f"WHERE source NOT IN ({_ph})"  # used when there is no WHERE yet
+        _xs_j = f"AND j.source NOT IN ({_ph})" # j-aliased variant
+    else:
+        _xp = []
+        _xs = _xs0 = _xs_j = ""
+
+    discovered = conn.execute(
+        f"SELECT COUNT(*) FROM jobs {_xs0}", _xp
+    ).fetchone()[0]
 
     # Jobs scored above the application threshold
     try:
@@ -159,25 +185,26 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     except Exception:
         min_score = 0.6
     qualifying = conn.execute(
-        "SELECT COUNT(*) FROM jobs WHERE score >= ? AND status = 'active'",
-        (min_score,),
+        f"SELECT COUNT(*) FROM jobs WHERE score >= ? AND status = 'active' {_xs}",
+        [min_score, *_xp],
     ).fetchone()[0]
     scored = conn.execute(
-        "SELECT COUNT(*) FROM jobs WHERE score IS NOT NULL AND status != 'disqualified'"
+        f"SELECT COUNT(*) FROM jobs WHERE score IS NOT NULL AND status != 'disqualified' {_xs}",
+        _xp,
     ).fetchone()[0]
     qualifying_jobs = [
         dict(r) for r in conn.execute(
-            """
+            f"""
             SELECT j.id, j.title, COALESCE(c.name, j.company) AS company_name,
                    j.score, j.salary_min, j.salary_max, j.salary_currency AS currency, j.remote,
                    j.source, j.role_type
             FROM jobs j
             LEFT JOIN companies c ON j.company_id = c.id
-            WHERE j.score >= ? AND j.status = 'active'
+            WHERE j.score >= ? AND j.status = 'active' {_xs_j}
             ORDER BY j.score DESC
             LIMIT 50
             """,
-            (min_score,),
+            [min_score, *_xp],
         ).fetchall()
     ]
 
@@ -233,13 +260,16 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     # ── 7a: Funnel over time (last 8 ISO weeks) ──────────────────────────────
     funnel_over_time: list[dict] = []
     try:
-        disc_rows = conn.execute("""
+        disc_rows = conn.execute(
+            f"""
             SELECT strftime('%Y-W%W', discovered_at) as week, COUNT(*) as discovered
-            FROM jobs
+            FROM jobs {_xs0}
             GROUP BY week
             ORDER BY week DESC
             LIMIT 8
-        """).fetchall()
+            """,
+            _xp,
+        ).fetchall()
         applied_rows = conn.execute("""
             SELECT strftime('%Y-W%W', applied_at) as week, COUNT(*) as applied
             FROM applications
@@ -270,6 +300,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         by_source = [
             {"source": r["source"], "count": r["count"], "avg_score": r["avg_score"]}
             for r in rows
+            if r["source"] not in _disabled_sources
         ]
     except Exception:
         pass
@@ -277,14 +308,17 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     # ── 2.3f: By Role Type ───────────────────────────────────────────────────
     by_role_type: list[dict] = []
     try:
-        rows = conn.execute("""
+        rows = conn.execute(
+            f"""
             SELECT COALESCE(role_type, 'unknown') as role_type,
                    COUNT(*) as count,
                    ROUND(AVG(score), 3) as avg_score
-            FROM jobs
+            FROM jobs {_xs0}
             GROUP BY role_type
             ORDER BY count DESC
-        """).fetchall()
+            """,
+            _xp,
+        ).fetchall()
         by_role_type = [
             {"role_type": r["role_type"], "count": r["count"], "avg_score": r["avg_score"]}
             for r in rows
@@ -295,17 +329,20 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     # ── 7f.4: ATS Distribution ────────────────────────────────────────────────
     ats_distribution: list[dict] = []
     try:
-        rows = conn.execute("""
+        _ats_rows = conn.execute(
+            f"""
             SELECT COALESCE(ats_type, 'unknown') as ats_type, COUNT(*) as count
-            FROM jobs
+            FROM jobs {_xs0}
             GROUP BY ats_type
             ORDER BY count DESC
             LIMIT 10
-        """).fetchall()
-        total_ats = sum(r["count"] for r in rows) or 1
+            """,
+            _xp,
+        ).fetchall()
+        total_ats = sum(r["count"] for r in _ats_rows) or 1
         ats_distribution = [
             {"ats_type": r["ats_type"], "count": r["count"], "pct": round(r["count"] / total_ats, 4)}
-            for r in rows
+            for r in _ats_rows
         ]
     except Exception:
         pass
@@ -314,7 +351,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     score_distribution: list[dict] = []
     try:
         score_rows = conn.execute(
-            "SELECT score FROM jobs WHERE score IS NOT NULL"
+            f"SELECT score FROM jobs WHERE score IS NOT NULL {_xs}", _xp
         ).fetchall()
         buckets: dict[str, int] = defaultdict(int)
         for r in score_rows:
@@ -330,13 +367,16 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     # ── 7f.7: Disqualifier Hit Rate ───────────────────────────────────────────
     disqualifier_hit_rates: list[dict] = []
     try:
-        rows = conn.execute("""
+        rows = conn.execute(
+            f"""
             SELECT disqualify_reason, COUNT(*) as count
             FROM jobs
-            WHERE status = 'disqualified' AND disqualify_reason IS NOT NULL
+            WHERE status = 'disqualified' AND disqualify_reason IS NOT NULL {_xs}
             GROUP BY disqualify_reason
             ORDER BY count DESC
-        """).fetchall()
+            """,
+            _xp,
+        ).fetchall()
         total_disq = sum(r["count"] for r in rows) or 1
         # normalise: "company_blacklisted: reason" → "company_blacklisted"
         signal_counts: dict[str, int] = defaultdict(int)
@@ -353,16 +393,19 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     # ── 7f.8: Score Band vs. Application Rate ─────────────────────────────────
     score_band_stats: list[dict] = []
     try:
-        rows = conn.execute("""
+        rows = conn.execute(
+            f"""
             SELECT j.id, j.score,
                    COUNT(a.id) as applied,
                    SUM(CASE WHEN a.state IN ('interview_scheduled', 'offer_received') THEN 1 ELSE 0 END) as responses
             FROM jobs j
             LEFT JOIN applications a ON a.job_id = j.id
                 AND a.applied_at IS NOT NULL
-            WHERE j.score IS NOT NULL
+            WHERE j.score IS NOT NULL {_xs_j}
             GROUP BY j.id
-        """).fetchall()
+            """,
+            _xp,
+        ).fetchall()
         band_totals: dict[str, dict] = {
             label: {"total_jobs": 0, "applied": 0, "responses": 0}
             for label, _, _ in _SCORE_BANDS
@@ -400,18 +443,22 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         if profile_row:
             cand_currency = (json.loads(profile_row["data_json"] or "{}").get("salary_currency") or "").upper() or None
 
-        salary_rows = conn.execute("""
+        salary_rows = conn.execute(
+            f"""
             SELECT salary_min, salary_max, salary_period,
                    UPPER(COALESCE(salary_currency, '')) AS currency,
                    score
             FROM jobs
             WHERE (salary_min IS NOT NULL OR salary_max IS NOT NULL)
-              AND status != 'disqualified'
-        """).fetchall()
+              AND status != 'disqualified' {_xs}
+            """,
+            _xp,
+        ).fetchall()
 
         total_with_salary = len(salary_rows)
         no_salary_count = conn.execute(
-            "SELECT COUNT(*) FROM jobs WHERE salary_min IS NULL AND salary_max IS NULL AND status != 'disqualified'"
+            f"SELECT COUNT(*) FROM jobs WHERE salary_min IS NULL AND salary_max IS NULL AND status != 'disqualified' {_xs}",
+            _xp,
         ).fetchone()[0]
 
         if total_with_salary > 0 and cand_currency and cand_currency in _SALARY_BANDS:
@@ -503,7 +550,8 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     by_domain: list[dict] = []
     try:
         title_rows = conn.execute(
-            "SELECT title FROM jobs WHERE title IS NOT NULL AND status != 'disqualified'"
+            f"SELECT title FROM jobs WHERE title IS NOT NULL AND status != 'disqualified' {_xs}",
+            _xp,
         ).fetchall()
         domain_counts: dict[str, int] = defaultdict(int)
         for r in title_rows:
@@ -520,7 +568,8 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     skills_gap: list[dict] = []
     try:
         tag_rows = conn.execute(
-            "SELECT tags FROM jobs WHERE tags IS NOT NULL AND tags != '[]' AND status != 'disqualified'"
+            f"SELECT tags FROM jobs WHERE tags IS NOT NULL AND tags != '[]' AND status != 'disqualified' {_xs}",
+            _xp,
         ).fetchall()
         tag_counts: dict[str, int] = defaultdict(int)
         for r in tag_rows:
