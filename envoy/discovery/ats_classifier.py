@@ -30,7 +30,7 @@ def classify_ats(apply_url: str) -> str:
       *.lever.co            → "lever"
       mailto:               → "email"
       plain email address   → "email"
-      anything else         → "unknown"
+      anything else         → domain name (e.g. "jobs.ashbyhq.com")
     """
     if not apply_url:
         return "unknown"
@@ -111,7 +111,8 @@ def classify_ats(apply_url: str) -> str:
     if parsed.netloc.startswith("localhost:8889") or parsed.netloc.startswith("127.0.0.1:8889"):
         return "mock_board"
 
-    return "unknown"
+    # Fall back to the domain as the ATS type so the distribution chart is meaningful
+    return host if host else "unknown"
 
 
 def extract_board_token(apply_url: str, ats_type: str) -> str | None:

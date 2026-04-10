@@ -1,12 +1,12 @@
 """
 LLM-powered portfolio enrichment utilities.
 
-extract_tech_stack() — infer a normalised tech stack list from a project
-description or README, used as a background task when a portfolio item is
-saved with a description but no tech_stack.
+extract_tech_stack_batch() — infer a normalised tech stack list from a project
+README, used as a background task when a portfolio item is saved with a readme
+but no tech_stack.
 
-generate_summary_batch() — generate a plain-text CV summary (1-2 sentences)
-for each item that lacks one, using the README as source. Loops per item until
+generate_description_batch() — generate a plain-text CV description (1-2 sentences)
+for each item that lacks one, using the readme as source. Loops per item until
 confidence >= 0.80 or 3 attempts are exhausted.
 """
 
@@ -28,7 +28,8 @@ def extract_tech_stack_batch(
 ) -> dict[int, list[str]]:
     """Extract tech stacks from multiple portfolio items in a single LLM call.
 
-    Each item dict must have 'id' (int) and 'description' (str).
+    Each item dict must have 'id' (int) and 'readme' (str, full README content).
+    Falls back to 'description' if 'readme' is absent.
     Returns {item_id: [tech_names]} for each item that yielded results.
     """
     if not items:
@@ -36,7 +37,9 @@ def extract_tech_stack_batch(
 
     parts: list[str] = []
     for item in items:
-        desc = (item.get("description") or "")[:max_chars_per_readme]
+        # Prefer readme (full content) for tech extraction; fall back to description.
+        source = item.get("readme") or item.get("description") or ""
+        desc = source[:max_chars_per_readme]
         if not desc.strip():
             continue
         parts.append(f"PROJECT {item['id']} ({item.get('title', 'Untitled')}):\n{desc}")
@@ -99,13 +102,13 @@ _BLOCKLIST = frozenset(s.lower() for s in [
 ])
 
 
-_SUMMARY_SCHEMA = {"summary": "string", "confidence": 0.0}
+_DESCRIPTION_SCHEMA = {"description": "string", "confidence": 0.0}
 
-_SUMMARY_PROMPT = """\
-You are writing project summaries for a software developer's CV.
+_DESCRIPTION_PROMPT = """\
+You are writing project descriptions for a software developer's CV.
 
 Given the project name and README excerpt below, write a 1-2 sentence plain-text \
-summary suitable for a CV. Requirements:
+description suitable for a CV. Requirements:
 - No markdown: no #, *, **, `, backticks, hyphens as bullets, or any other markdown syntax
 - No headers, no bullet lists — only flowing prose
 - State what the project does and the primary technology or domain
@@ -113,23 +116,23 @@ summary suitable for a CV. Requirements:
 - If the README is mostly setup instructions or boilerplate, focus on the purpose \
 described at the top
 
-Also rate your confidence that this summary meets all requirements (0.0 to 1.0). \
-Be critical: penalise yourself if any markdown leaked in, the summary is vague, \
+Also rate your confidence that this description meets all requirements (0.0 to 1.0). \
+Be critical: penalise yourself if any markdown leaked in, the description is vague, \
 or it reads like a README heading rather than a CV description.
 
-Return JSON only: {{"summary": "...", "confidence": 0.0}}
+Return JSON only: {{"description": "...", "confidence": 0.0}}
 
 PROJECT: {name}
 README:
 {readme}
 """
 
-_SUMMARY_RETRY_PROMPT = """\
-Your previous summary had issues: {feedback}
+_DESCRIPTION_RETRY_PROMPT = """\
+Your previous description had issues: {feedback}
 
-Try again. Write a 1-2 sentence plain-text CV summary for the project below.
+Try again. Write a 1-2 sentence plain-text CV description for the project below.
 No markdown whatsoever — plain prose only.
-Return JSON only: {{"summary": "...", "confidence": 0.0}}
+Return JSON only: {{"description": "...", "confidence": 0.0}}
 
 PROJECT: {name}
 README:
@@ -140,31 +143,31 @@ _CONFIDENCE_THRESHOLD = 0.80
 _MAX_ATTEMPTS = 3
 
 
-def _grade_summary(summary: str) -> tuple[bool, str]:
+def _grade_description(description: str) -> tuple[bool, str]:
     """Quick deterministic pre-check before storing. Returns (ok, feedback)."""
     issues = []
     for char in ("#", "**", "*", "`", "##"):
-        if char in summary:
+        if char in description:
             issues.append(f"contains markdown char {char!r}")
-    if len(summary) < 30:
+    if len(description) < 30:
         issues.append("too short")
-    if len(summary) > 300:
+    if len(description) > 300:
         issues.append("too long")
     return (not issues), "; ".join(issues)
 
 
-def generate_summary_batch(
+def generate_description_batch(
     items: list[dict],
     llm: "LLMClient",
     max_chars_per_readme: int = 1500,
 ) -> dict[int, str]:
-    """Generate plain-text CV summaries for portfolio items that lack one.
+    """Generate plain-text CV descriptions for portfolio items that lack one.
 
-    Each item dict must have 'id' (int), 'title' (str), and 'description' (str, README).
-    Items with a non-empty 'summary' field are skipped.
+    Each item dict must have 'id' (int), 'title' (str), and 'readme' (str, README content).
+    Items with a non-empty 'description' field are skipped.
 
     Loops per item until LLM confidence >= 0.80 or 3 attempts exhausted.
-    Returns {item_id: summary_text} for items that produced a usable result.
+    Returns {item_id: description_text} for items that produced a usable result.
     """
     out: dict[int, str] = {}
 
@@ -172,9 +175,9 @@ def generate_summary_batch(
         item_id = item.get("id")
         if not item_id:
             continue
-        if item.get("summary", "").strip():
+        if (item.get("description") or "").strip():
             continue  # already has one
-        readme = (item.get("description") or "").strip()[:max_chars_per_readme]
+        readme = (item.get("readme") or "").strip()[:max_chars_per_readme]
         if not readme:
             continue
 
@@ -185,22 +188,22 @@ def generate_summary_batch(
 
         for attempt in range(_MAX_ATTEMPTS):
             if attempt == 0:
-                prompt = _SUMMARY_PROMPT.format(name=name, readme=readme)
+                prompt = _DESCRIPTION_PROMPT.format(name=name, readme=readme)
             else:
-                prompt = _SUMMARY_RETRY_PROMPT.format(
+                prompt = _DESCRIPTION_RETRY_PROMPT.format(
                     name=name, readme=readme, feedback=feedback
                 )
 
             try:
-                raw = llm.complete_structured(prompt, _SUMMARY_SCHEMA)
+                raw = llm.complete_structured(prompt, _DESCRIPTION_SCHEMA)
             except Exception:
                 logger.debug("LLM call failed for item %d attempt %d", item_id, attempt + 1)
                 break
 
-            summary = (raw.get("summary") or "").strip()
+            description = (raw.get("description") or "").strip()
             conf = float(raw.get("confidence") or 0.0)
 
-            ok, det_issues = _grade_summary(summary)
+            ok, det_issues = _grade_description(description)
             if not ok:
                 # Deterministic failure overrides LLM confidence
                 conf = min(conf, 0.5)
@@ -212,13 +215,13 @@ def generate_summary_batch(
             else:
                 feedback = f"confidence only {conf:.2f} — be more specific or precise"
 
-            if summary and conf > best_conf:
-                best = summary
+            if description and conf > best_conf:
+                best = description
                 best_conf = conf
 
             logger.debug(
-                "Item %d attempt %d: conf=%.2f summary=%r",
-                item_id, attempt + 1, conf, summary[:80],
+                "Item %d attempt %d: conf=%.2f description=%r",
+                item_id, attempt + 1, conf, description[:80],
             )
 
             if ok and conf >= _CONFIDENCE_THRESHOLD:
@@ -228,11 +231,15 @@ def generate_summary_batch(
             out[item_id] = best
             if best_conf < _CONFIDENCE_THRESHOLD:
                 logger.warning(
-                    "Item %d: stored summary with best conf=%.2f (below threshold) after %d attempts",
+                    "Item %d: stored description with best conf=%.2f (below threshold) after %d attempts",
                     item_id, best_conf, _MAX_ATTEMPTS,
                 )
 
     return out
+
+
+# Keep old name as alias so any direct callers continue to work during transition.
+generate_summary_batch = generate_description_batch
 
 
 def extract_tech_stack(description: str, llm: "LLMClient") -> list[str]:

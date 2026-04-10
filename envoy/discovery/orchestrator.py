@@ -54,6 +54,15 @@ class DiscoveryOrchestrator:
         self._db = db
         self._handler = handler
         self._browser = browser
+        self._llm = None
+        try:
+            from envoy.llm.client import LLMClient
+            self._llm = LLMClient(config.llm.base_url, config.llm.model)
+        except Exception as exc:
+            logger.warning(
+                "LLM unavailable — slug resolver will use static fallback (%s)", exc,
+                extra={"phase": "discovery", "action": "llm_init_skip"},
+            )
 
     def run(self, limit: int | None = None) -> DiscoverySummary:
         """Run discovery and return an aggregated summary.
@@ -71,7 +80,7 @@ class DiscoveryOrchestrator:
         summary = DiscoverySummary()
         max_workers = getattr(self._config.discovery, "max_workers", 4)
         primaries, secondaries = get_enabled_adapters(
-            self._config, browser=self._browser, db=self._db
+            self._config, browser=self._browser, db=self._db, llm=self._llm
         )
 
         logger.info(

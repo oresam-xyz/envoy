@@ -57,6 +57,16 @@ class FilledAnswer:
 
 
 @dataclass
+class ApplicationResult:
+    """Result returned by ATSAdapter.submit()."""
+
+    success: bool
+    notes: str | None = None
+    external_id: str | None = None  # adapter-assigned submission ID (e.g. Lever response ID)
+    adapter: str | None = None      # adapter name (e.g. "email", "hire_resolve")
+
+
+@dataclass
 class FilledForm:
     """A completed form ready to submit to an ATS."""
 

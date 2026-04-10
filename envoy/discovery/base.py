@@ -69,6 +69,7 @@ def get_enabled_adapters(
     config: AppConfig,
     browser=None,
     db=None,
+    llm=None,
 ) -> tuple[list[BaseDiscoveryAdapter], list[BaseDiscoveryAdapter]]:
     """Return (primary_adapters, secondary_adapters) for all sources enabled in config.
 
@@ -102,6 +103,8 @@ def get_enabled_adapters(
         kwargs: dict = {}
         if "browser" in sig.parameters and browser is not None:
             kwargs["browser"] = browser
+        if "llm" in sig.parameters and llm is not None:
+            kwargs["llm"] = llm
         if "db" in sig.parameters:
             if db is not None:
                 kwargs["db"] = db

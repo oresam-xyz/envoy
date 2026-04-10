@@ -345,6 +345,28 @@ def apply_settings_migration(db_path: Path) -> None:
         except sqlite3.OperationalError:
             pass  # already exists
 
+        # Phase GL: rename description→readme, summary→description for portfolio items.
+        # description now holds the short CV-facing text; readme holds the full README.
+        try:
+            conn.execute("ALTER TABLE portfolio_items ADD COLUMN readme TEXT")
+            # Move existing README content to the new readme column.
+            conn.execute(
+                "UPDATE portfolio_items SET readme = description WHERE readme IS NULL"
+            )
+            # Move existing clean summaries into description (the CV-facing field).
+            conn.execute(
+                "UPDATE portfolio_items SET description = summary "
+                "WHERE summary IS NOT NULL AND summary != ''"
+            )
+            # Items that had no summary: clear description (README is now in readme;
+            # enrichment will regenerate description from readme).
+            conn.execute(
+                "UPDATE portfolio_items SET description = NULL "
+                "WHERE (summary IS NULL OR summary = '') AND readme IS NOT NULL"
+            )
+        except sqlite3.OperationalError:
+            pass  # readme column already exists — migration already ran
+
         # Phase 4a.1: resume_structured_json on candidate_profile
         existing_profile_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(candidate_profile)")
@@ -926,6 +948,7 @@ def apply_email_alert_migration(db_path: Path) -> None:
         conn.close()
 
     apply_slug_resolver_migration(db_path)
+    apply_gitlab_monitor_migration(db_path)
 
 
 def apply_slug_resolver_migration(db_path: Path) -> None:
@@ -958,6 +981,62 @@ def apply_slug_resolver_migration(db_path: Path) -> None:
                 slugs_json      TEXT NOT NULL,
                 cached_at       TEXT NOT NULL DEFAULT (datetime('now')),
                 PRIMARY KEY (platform, candidate_hash)
+            );
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def apply_gitlab_monitor_migration(db_path: Path) -> None:
+    """Add GitLab org monitor columns to companies and the gitlab_events_cursor table.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(companies)")}
+
+        if "gitlab_org" not in existing_cols:
+            conn.execute("ALTER TABLE companies ADD COLUMN gitlab_org TEXT")
+
+        if "gitlab_org_checked_at" not in existing_cols:
+            conn.execute("ALTER TABLE companies ADD COLUMN gitlab_org_checked_at TEXT")
+
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS gitlab_events_cursor (
+                gitlab_org      TEXT PRIMARY KEY,
+                etag            TEXT,
+                last_event_id   TEXT,
+                last_project_id INTEGER,
+                last_polled_at  TEXT NOT NULL
+            );
+        """)
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_llm_usage_migration(db_path)
+
+
+def apply_llm_usage_migration(db_path: Path) -> None:
+    """Add llm_usage_log table for per-day LLM token usage tracking.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS llm_usage_log (
+                date           TEXT NOT NULL,
+                model          TEXT NOT NULL,
+                input_tokens   INTEGER NOT NULL DEFAULT 0,
+                output_tokens  INTEGER NOT NULL DEFAULT 0,
+                call_count     INTEGER NOT NULL DEFAULT 0,
+                updated_at     TEXT NOT NULL,
+                PRIMARY KEY (date, model)
             );
         """)
         conn.commit()

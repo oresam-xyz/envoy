@@ -52,9 +52,14 @@ from urllib.parse import urljoin
 
 import httpx
 
+from typing import TYPE_CHECKING
+
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+
+if TYPE_CHECKING:
+    from envoy.llm.client import LLMClient
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.freelancer")
@@ -148,9 +153,18 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
 
     name = "freelancer"
 
-    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        db: "DatabaseTracker | None" = None,
+        llm: "LLMClient | None" = None,
+    ) -> None:
         self._config = config
         self._db = db
+        self._resolver = None
+        if db is not None:
+            from envoy.discovery.slug_resolver import SlugResolver
+            self._resolver = SlugResolver("freelancer", db, llm)
 
         # Load session cookies from CredentialsStore — optional, enables bid detail fetch
         cookie_header = self._build_cookie_header()
@@ -224,22 +238,34 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         fl_cfg = self._config.discovery.freelancer
-        search_terms = self._get_search_terms()
-        if not search_terms:
-            return []
 
-        skill_ids = _keywords_to_skill_ids(search_terms)
+        if self._resolver is not None:
+            from envoy.candidate.profile import load_profile
+            profile = load_profile(self._db)
+            if not profile or not profile.roles:
+                logger.warning(
+                    "Freelancer: no profile/roles available — skipping",
+                    extra={"phase": "discovery", "action": "fetch_skip"},
+                )
+                return []
+            slug_strs = self._resolver.get_slugs(profile)
+            skill_ids = [int(s) for s in slug_strs if s.isdigit()]
+        else:
+            search_terms = self._get_search_terms()
+            if not search_terms:
+                return []
+            skill_ids = _keywords_to_skill_ids(search_terms)
+
         if not skill_ids:
             logger.warning(
-                "Freelancer: no skill IDs mapped from roles %r — skipping",
-                search_terms,
+                "Freelancer: no skill IDs resolved — skipping",
                 extra={"phase": "discovery", "action": "fetch_skip"},
             )
             return []
 
         logger.info(
-            "Freelancer: searching %d skill IDs from %d roles",
-            len(skill_ids), len(search_terms),
+            "Freelancer: searching %d skill IDs",
+            len(skill_ids),
             extra={"phase": "discovery", "action": "fetch_start"},
         )
 

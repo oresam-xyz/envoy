@@ -173,13 +173,20 @@ def _apply_hard_score_caps(
         interview = round(min(budget_cap, bid_cap), 2)
 
     # Twine: pitch-count competition applied to interview_score.
+    # The 25-pitch limit is a hard platform constraint (free accounts literally
+    # cannot bid once reached), not just a competitive signal — treat it as a
+    # near-disqualifier rather than a soft penalty.
     if getattr(job, "source", None) == "twine":
         raw = getattr(job, "raw", None) or {}
         n = raw.get("num_of_pitches", 0) or 0
-        if n >= 25:
-            interview = round(max(0.10, interview - 0.20), 2)
-        elif n >= 10:
-            interview = round(max(0.10, interview - 0.10), 2)
+        no_limits = raw.get("no_pitch_limits", False)
+        if not no_limits:
+            if n >= 25:
+                interview = 0.10  # Hard floor: job is unbiddable for free accounts
+            elif n >= 20:
+                interview = round(max(0.10, interview - 0.20), 2)
+            elif n >= 10:
+                interview = round(max(0.10, interview - 0.10), 2)
 
     # Truelancer: proposal-count competition applied to interview_score.
     if getattr(job, "source", None) == "truelancer":
@@ -485,7 +492,8 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "  • Job requires a primary coding language entirely absent from candidate skills\n"
         "    (C#/.NET, PHP, Ruby, Swift, COBOL as the MAIN language, not incidental) → 0.05\n\n"
         "Rubric (if no ceiling):\n"
-        "  0.90  Has virtually everything required; domain, stack, and seniority all match\n"
+        "  1.00  Perfect match — every required skill present, domain and seniority exact\n"
+        "  0.90  Near-perfect — all core requirements met, one trivial gap or minor preference mismatch\n"
         "  0.75  Strong overlap, 1–2 minor gaps, right seniority level\n"
         "  0.60  Good overlap but real gaps (missing key frameworks/tools) or seniority off by 1 level\n"
         "  0.40  Partial overlap — wrong specialisation (e.g. data engineer vs backend) or multiple gaps\n"
@@ -498,6 +506,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "  • Role is on-site only AND the job city is not in the candidate's listed locations\n"
         "  • Role is not what the title claims (description reveals QA, storage ops, non-dev work)\n\n"
         "Rubric:\n"
+        "  0.95  Exceptional match — rare/specific skills explicitly called out, right level, no blockers\n"
         "  0.85  Strong candidate — skills match well, right level, no meaningful blockers\n"
         "  0.70  Good shot — solid match, one uncertainty but nothing fatal\n"
         "  0.50  Competitive — decent fit but real screening risk\n"
@@ -551,9 +560,11 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
 
         fit_score, interview_score = _apply_hard_score_caps(llm_fit, llm_interview, job, candidate)
 
-        # Final score weights interview probability higher — the goal is shortlist calls,
-        # not just demonstrating capability.
-        final_score = round(fit_score * 0.3 + interview_score * 0.7, 2)
+        # Final score blend: configurable interview weight (default 0.7).
+        # interview_weight=0.0 → pure skill fit; 1.0 → pure interview probability.
+        iw = float(getattr(weights, "interview_weight", 0.7)) if weights else 0.7
+        iw = max(0.0, min(1.0, iw))
+        final_score = round(fit_score * (1.0 - iw) + interview_score * iw, 2)
 
         # Freelancer/Twine/Truelancer/Upwork are always contract — don't let LLM override.
         inferred_role_type = (

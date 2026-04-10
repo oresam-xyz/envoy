@@ -22,6 +22,7 @@ export interface SalaryDistribution {
 export interface Overview {
   discovered: number
   qualifying: number
+  scored: number
   qualifying_jobs: {
     id: number
     title: string
@@ -109,6 +110,7 @@ export interface RiskSignal {
   severity: 'high' | 'medium' | 'low'
   date: string
   confidence: number
+  source?: string
 }
 
 export interface Company {
@@ -148,6 +150,7 @@ export interface Company {
   previously_applied: boolean
   previous_application_outcome: string | null
   last_refreshed: string | null
+  company_type?: 'board' | 'outreach' | 'seeded' | null
   job_count?: number
   jobs?: JobRef[]
 }
@@ -283,7 +286,8 @@ export interface CandidateProfile {
 export interface PortfolioItem {
   id?: number
   title: string
-  description?: string | null
+  description?: string | null   // short CV-facing description (generated from readme or GitLab API field)
+  readme?: string | null        // full README content (detail view only, not in CV)
   tech_stack?: string[]
   url?: string | null
   role?: string | null
@@ -306,6 +310,7 @@ export interface ScoringWeights {
   extension_likelihood: number
   ir35_penalty: number
   client_type: number
+  interview_weight: number
 }
 
 export interface ReviewItem {
@@ -397,6 +402,7 @@ export interface EmailSettings {
 export interface Settings {
   scoring: {
     company_job_blend: number
+    source_auto_disable: boolean
     weights: ScoringWeights
   }
   limits: {
@@ -405,6 +411,7 @@ export interface Settings {
     max_per_company: number
     submission_delay_min_seconds: number
     submission_delay_max_seconds: number
+    auto_submit_enabled: boolean
   }
   application: {
     referral_source: string
@@ -414,6 +421,10 @@ export interface Settings {
   }
   email?: EmailSettings
   github_monitor?: {
+    enabled: boolean
+    seed_enabled?: boolean
+  }
+  outreach?: {
     enabled: boolean
   }
 }

@@ -156,15 +156,17 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
             refresh_token=refresh_token,
         )
 
-        to_addr = payload.get("to", "")
-        subject = payload.get("subject", "")
-        body = payload.get("body", "")
+        to_addr    = payload.get("to", "")
+        subject    = payload.get("subject", "")
+        body       = payload.get("body", "")
+        from_addr  = payload.get("from_address")   # set for outreach drafts, None for HN drafts
+        app_id     = payload.get("app_id")         # set for outreach drafts only
 
         if not to_addr:
             logger.warning("No 'to' address in review item %d payload — skipping send", review_id)
             return
 
-        gmail.send_message(to=to_addr, subject=subject, body=body)
+        gmail.send_message(to=to_addr, subject=subject, body=body, from_address=from_addr)
 
         # Mark outreach_log as sent
         if item_type == "outreach_draft":
@@ -174,6 +176,15 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
                     entity_id["entity_id"],
                     "sent",
                     sent_at=datetime.now(timezone.utc).isoformat(),
+                )
+
+        # Advance synthetic outreach application to submitted
+        if app_id:
+            try:
+                db.update_application_state(int(app_id), "submitted")
+            except Exception:
+                logger.warning(
+                    "Could not advance outreach application %s to submitted", app_id
                 )
 
     except Exception as exc:

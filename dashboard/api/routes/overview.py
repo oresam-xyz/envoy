@@ -162,6 +162,9 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "SELECT COUNT(*) FROM jobs WHERE score >= ? AND status = 'active'",
         (min_score,),
     ).fetchone()[0]
+    scored = conn.execute(
+        "SELECT COUNT(*) FROM jobs WHERE score IS NOT NULL AND status != 'disqualified'"
+    ).fetchone()[0]
     qualifying_jobs = [
         dict(r) for r in conn.execute(
             """
@@ -179,7 +182,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     ]
 
     applied = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE state NOT IN ('pending', 'form_fetched', 'needs_input', 'ready_to_submit')"
+        "SELECT COUNT(*) FROM applications WHERE applied_at IS NOT NULL"
     ).fetchone()[0]
     interviews = conn.execute(
         "SELECT COUNT(*) FROM applications WHERE state = 'interview_scheduled'"
@@ -356,7 +359,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
                    SUM(CASE WHEN a.state IN ('interview_scheduled', 'offer_received') THEN 1 ELSE 0 END) as responses
             FROM jobs j
             LEFT JOIN applications a ON a.job_id = j.id
-                AND a.state NOT IN ('pending', 'form_fetched', 'needs_input', 'ready_to_submit', 'awaiting_approval')
+                AND a.applied_at IS NOT NULL
             WHERE j.score IS NOT NULL
             GROUP BY j.id
         """).fetchall()
@@ -543,6 +546,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     return {
         "discovered": discovered,
         "qualifying": qualifying,
+        "scored": scored,
         "qualifying_jobs": qualifying_jobs,
         "applied": applied,
         "responses": responses,

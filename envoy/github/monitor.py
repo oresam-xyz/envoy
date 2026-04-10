@@ -51,6 +51,29 @@ _TECH_KEYWORDS = frozenset([
     "security", "auth", "identity",
 ])
 
+# Candidate skill → GitHub language name for org search seeding.
+_SKILL_TO_GH_LANGUAGE: dict[str, str] = {
+    "python": "Python", "typescript": "TypeScript", "javascript": "JavaScript",
+    "go": "Go", "golang": "Go", "rust": "Rust", "kotlin": "Kotlin",
+    "java": "Java", "swift": "Swift", "ruby": "Ruby", "php": "PHP",
+    "scala": "Scala", "elixir": "Elixir", "dart": "Dart",
+    "flutter": "Dart", "haskell": "Haskell",
+}
+
+# Strip common company legal suffixes before slugging, e.g. "Acme Pty Ltd" → "Acme"
+_SUFFIX_RE = re.compile(
+    r"\s*[\(\[]?pty[\)\]]?\.?\s*ltd\.?$"
+    r"|\s*\blimited\b\.?$"
+    r"|\s*\bltd\.?$"
+    r"|\s*\binc\.?$"
+    r"|\s*\bllc\.?$"
+    r"|\s*\bcorp\.?$"
+    r"|\s*\bgmbh\b$"
+    r"|\s*\bsa\b\.?\s*$"
+    r"|\s*\bco\.?\s*$",
+    re.IGNORECASE,
+)
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -93,6 +116,15 @@ def _domain_stem(domain: str | None) -> str | None:
     return stem if stem else None
 
 
+def _clean_blog_url(url: str | None) -> str | None:
+    """Extract a bare domain from a GitHub org blog/website URL."""
+    if not url:
+        return None
+    url = re.sub(r"^https?://", "", url.strip()).rstrip("/")
+    url = re.sub(r"^www\.", "", url)
+    return url or None
+
+
 class GitHubMonitor:
     """Monitor GitHub org activity for companies in the DB.
 
@@ -121,7 +153,8 @@ class GitHubMonitor:
         Returns a summary dict with keys:
             orgs_polled, signals_added, org_discoveries, errors
         """
-        summary = {"orgs_polled": 0, "signals_added": 0, "org_discoveries": 0, "errors": 0}
+        summary = {"orgs_polled": 0, "signals_added": 0, "org_discoveries": 0,
+                   "seeded_new_orgs": 0, "errors": 0}
 
         if not self._is_enabled():
             return summary
@@ -137,26 +170,56 @@ class GitHubMonitor:
         # Load candidate skills for relevance scoring
         candidate_skills: list[str] = self._load_candidate_skills()
 
-        # Fetch companies ordered by score descending — highest-value first
+        cfg = self._config.github_monitor
+
+        # Seed new company stubs from GitHub search (Option B).
+        # Runs before the main rows query so new stubs are included in this cycle.
+        if cfg.seed_enabled:
+            try:
+                summary["seeded_new_orgs"] = self._seed_orgs_from_github(token, candidate_skills)
+            except Exception as exc:
+                logger.warning(
+                    "GitHub org seeding failed: %s",
+                    exc,
+                    extra={"phase": "github_monitor", "action": "seed_error"},
+                )
+
+        # Fetch one representative row per unique company (by normalised_name).
+        # Without this, recruiter aggregators like "Hire Resolve" (20+ DB rows)
+        # burn discovery API calls for every duplicate record.
         rows = self._db._conn.execute(
             """
             SELECT id, name, domain, github_org, github_org_checked_at
             FROM companies
             WHERE blacklisted = 0
-            ORDER BY company_match_score DESC NULLS LAST
+              AND id IN (
+                SELECT MIN(id)
+                FROM companies
+                WHERE blacklisted = 0
+                GROUP BY normalised_name
+              )
+            ORDER BY
+                -- Companies with a known org slug always come first so seeded stubs
+                -- (which have github_org set but no score yet) are never pushed beyond
+                -- the LIMIT by higher-scored companies still awaiting org discovery.
+                CASE WHEN github_org IS NOT NULL AND github_org != '' THEN 0 ELSE 1 END ASC,
+                company_match_score DESC NULLS LAST
             LIMIT ?
             """,
             (self._config.github_monitor.max_orgs_per_run * 2,),
         ).fetchall()
 
-        cfg = self._config.github_monitor
-        orgs_checked = 0
+        # attempts counts every company processed (including no-org ones) so
+        # org discovery calls count toward the rate budget, not just polls.
+        attempts = 0
+        orgs_polled = 0
 
         for row in rows:
-            if orgs_checked >= cfg.max_orgs_per_run:
+            if attempts >= cfg.max_orgs_per_run:
                 break
 
             company_id = row["id"]
+            attempts += 1
             try:
                 org = self._resolve_org(row, token)
                 if not org:
@@ -165,7 +228,7 @@ class GitHubMonitor:
                 if not self._needs_poll(org, cfg.poll_interval_hours):
                     continue
 
-                orgs_checked += 1
+                orgs_polled += 1
                 events = self._poll_org(token, org)
                 signals = self._classify_events(events, candidate_skills)
                 n = self._merge_github_signals(company_id, signals)
@@ -188,7 +251,7 @@ class GitHubMonitor:
                     extra={"phase": "github_monitor", "action": "company_error"},
                 )
 
-        summary["orgs_polled"] = orgs_checked
+        summary["orgs_polled"] = orgs_polled
         logger.info(
             "GitHub monitor finished",
             extra={"phase": "github_monitor", "action": "run_complete", **summary},
@@ -259,7 +322,7 @@ class GitHubMonitor:
         return org
 
     def _candidate_slugs(self, name: str, domain: str | None) -> list[str]:
-        """Build ≤3 ordered slug candidates to probe on github.com."""
+        """Build ≤4 ordered slug candidates to probe on github.com."""
         seen: set[str] = set()
         result: list[str] = []
 
@@ -276,7 +339,12 @@ class GitHubMonitor:
         if len(words) >= 2:
             _add("".join(w[0] for w in words))
 
-        return result[:3]
+        # Suffix-stripped slug: "Acme Pty Ltd" → "acme", "TechCorp Inc" → "techcorp"
+        clean_name = _SUFFIX_RE.sub("", name).strip()
+        if clean_name.lower() != name.lower():
+            _add(_name_to_slug(clean_name))
+
+        return result[:4]
 
     def _probe_org_by_slug(self, token: str, slugs: list[str]) -> str | None:
         """Call GET /users/{slug} for each candidate; accept if type == Organization."""
@@ -316,13 +384,13 @@ class GitHubMonitor:
             if not items:
                 return None
 
-            # Accept first result only if the login overlaps significantly with the name
-            login = items[0].get("login", "").lower()
+            # Accept first result if login and company name share significant overlap.
+            # Normalize both to alphanumeric-only and check bidirectional substring.
+            login = items[0].get("login", "")
             name_slug = _name_to_slug(company_name)
-
-            # Check for meaningful overlap: login contains name stem or vice versa
-            stem = _domain_stem(None) or name_slug[:4]
-            if name_slug[:4] and (name_slug[:4] in login or login[:4] in name_slug):
+            login_norm = re.sub(r"[^a-z0-9]", "", login.lower())
+            name_norm  = re.sub(r"[^a-z0-9]", "", name_slug)
+            if len(name_norm) >= 4 and (name_norm in login_norm or login_norm in name_norm):
                 return items[0]["login"]
 
         except Exception as exc:
@@ -585,6 +653,170 @@ class GitHubMonitor:
         )
         self._db._conn.commit()
         return len(new_signals)
+
+    # ------------------------------------------------------------------
+    # Org search seeding (Option B)
+    # ------------------------------------------------------------------
+
+    def _seed_orgs_from_github(self, token: str, candidate_skills: list[str]) -> int:
+        """Discover new company orgs via GitHub repo search and seed DB stubs.
+
+        Queries repos by candidate tech stack languages, collects unique org owners,
+        fetches org details, and creates company records with ``github_org`` pre-set
+        so they enter the polling loop without needing separate org discovery.
+
+        Returns the count of new stubs created.  Respects ``seed_interval_days`` gate
+        stored in settings so it only runs once per week by default.
+        """
+        cfg = self._config.github_monitor
+
+        # Interval gate: skip if last seed was recent enough
+        try:
+            settings = self._db.get_settings()
+            last_seeded_str = settings.get("github_monitor.last_seeded_at")
+            if last_seeded_str:
+                last_seeded = _parse_iso(str(last_seeded_str))
+                if last_seeded:
+                    elapsed_days = (datetime.now(timezone.utc) - last_seeded).days
+                    if elapsed_days < cfg.seed_interval_days:
+                        logger.debug(
+                            "GitHub org seeding: last run %d days ago (interval %d) — skipping",
+                            elapsed_days, cfg.seed_interval_days,
+                        )
+                        return 0
+        except Exception as exc:
+            logger.debug("Could not read github_monitor.last_seeded_at: %s", exc)
+
+        # Map candidate skills to GitHub language names (top 5 unique)
+        languages: list[str] = []
+        seen_langs: set[str] = set()
+        for skill in candidate_skills:
+            lang = _SKILL_TO_GH_LANGUAGE.get(skill.lower())
+            if lang and lang not in seen_langs:
+                seen_langs.add(lang)
+                languages.append(lang)
+            if len(languages) >= 5:
+                break
+
+        if not languages:
+            logger.debug("GitHub org seeding: no candidate skills map to GitHub languages")
+            self._db.set_setting("github_monitor.last_seeded_at", _now_iso())
+            return 0
+
+        # Load existing tracked orgs to skip them
+        try:
+            existing_rows = self._db._conn.execute(
+                "SELECT github_org FROM companies WHERE github_org IS NOT NULL AND github_org != ''"
+            ).fetchall()
+            existing_orgs: set[str] = {r["github_org"] for r in existing_rows}
+        except Exception:
+            existing_orgs = set()
+
+        # Search repos by language, collect unique org owners not already tracked
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d")
+        candidate_orgs: list[str] = []
+        seen_candidates: set[str] = set()
+        headers = self._headers(token)
+
+        for language in languages:
+            try:
+                resp = httpx.get(
+                    f"{_GITHUB_API}/search/repositories",
+                    params={
+                        "q": f"language:{language} pushed:>{cutoff}",
+                        "sort": "updated",
+                        "order": "desc",
+                        "per_page": 100,
+                    },
+                    headers=headers,
+                    timeout=_REQUEST_TIMEOUT,
+                )
+                if resp.status_code == 403:
+                    logger.warning(
+                        "GitHub search rate-limited during seeding — stopping early",
+                        extra={"phase": "github_monitor", "action": "seed_rate_limited"},
+                    )
+                    break
+                if resp.status_code == 200:
+                    for item in resp.json().get("items", []):
+                        owner = item.get("owner", {})
+                        if owner.get("type") == "Organization":
+                            login = owner["login"]
+                            if login not in seen_candidates and login not in existing_orgs:
+                                seen_candidates.add(login)
+                                candidate_orgs.append(login)
+            except Exception as exc:
+                logger.debug("GitHub repo search for language %r failed: %s", language, exc)
+
+        if not candidate_orgs:
+            logger.debug("GitHub org seeding: no new candidate orgs found")
+            self._db.set_setting("github_monitor.last_seeded_at", _now_iso())
+            return 0
+
+        # Fetch org details and create company stubs
+        try:
+            from envoy.discovery.dedup import normalise_company_name
+        except ImportError:
+            logger.debug("Could not import normalise_company_name — using fallback")
+            def normalise_company_name(n: str) -> str:  # type: ignore[misc]
+                return re.sub(r"\s+", " ", n.strip().lower())
+
+        new_count = 0
+        for org_login in candidate_orgs:
+            if new_count >= cfg.seed_max_new_orgs:
+                break
+            try:
+                resp = httpx.get(
+                    f"{_GITHUB_API}/users/{org_login}",
+                    headers=headers,
+                    timeout=_REQUEST_TIMEOUT,
+                )
+                if resp.status_code != 200:
+                    continue
+                org_data = resp.json()
+                if org_data.get("public_repos", 0) < cfg.seed_min_repos:
+                    continue
+
+                name = org_data.get("name") or org_login
+                domain = _clean_blog_url(org_data.get("blog"))
+                description = org_data.get("bio") or None
+
+                company_id = self._db.upsert_company({
+                    "name": name,
+                    "normalised_name": normalise_company_name(name),
+                    "domain": domain,
+                    "description": description,
+                })
+                # Set github_org directly — this company skips org discovery
+                self._db._conn.execute(
+                    "UPDATE companies SET github_org = ?, github_org_checked_at = ? WHERE id = ?",
+                    (org_login, _now_iso(), company_id),
+                )
+                self._db._conn.commit()
+
+                new_count += 1
+                logger.info(
+                    "Seeded company stub from GitHub: %r (org=%r, repos=%d)",
+                    name,
+                    org_login,
+                    org_data.get("public_repos", 0),
+                    extra={"phase": "github_monitor", "action": "org_seeded"},
+                )
+            except Exception as exc:
+                logger.debug("Failed to seed org %r: %s", org_login, exc)
+
+        # Record completion timestamp
+        try:
+            self._db.set_setting("github_monitor.last_seeded_at", _now_iso())
+        except Exception as exc:
+            logger.debug("Could not update github_monitor.last_seeded_at: %s", exc)
+
+        logger.info(
+            "GitHub org seeding complete: %d new company stubs",
+            new_count,
+            extra={"phase": "github_monitor", "action": "seeding_complete", "seeded": new_count},
+        )
+        return new_count
 
     # ------------------------------------------------------------------
     # Helpers

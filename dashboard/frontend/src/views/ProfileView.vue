@@ -440,6 +440,11 @@ async function loadResumeStructure() {
 const portfolioItems = ref<(PortfolioItem & { id: number })[]>([])
 const editingItem = ref<Partial<PortfolioItem> | null>(null)
 const deleteConfirmId = ref<number | null>(null)
+const readmeExpandedId = ref<number | null>(null)
+
+function toggleReadme(id: number) {
+  readmeExpandedId.value = readmeExpandedId.value === id ? null : id
+}
 
 // Tag inputs for portfolio editor
 const portfolioTechInput = ref('')
@@ -461,6 +466,7 @@ function startAdd() {
     end_date: '',
     tech_stack: [],
     description: '',
+    readme: '',
     favorite: false,
   }
 }
@@ -510,7 +516,7 @@ async function savePortfolioItem() {
     tech_stack: editingItem.value.tech_stack ?? [],
   }
   // Clean nullish optional fields
-  for (const k of ['end_date', 'url', 'role', 'description', 'start_date']) {
+  for (const k of ['end_date', 'url', 'role', 'description', 'readme', 'start_date']) {
     if (payload[k] === '') payload[k] = null
   }
   if (payload.ongoing) {
@@ -603,6 +609,7 @@ const scoringForm = reactive({
     extension_likelihood: 0.20,
     ir35_penalty: 0.15,
     client_type: 0.05,
+    interview_weight: 0.70,
   } as Record<string, number>,
 })
 
@@ -910,6 +917,13 @@ onMounted(async () => {
               class="bg-gray-900 border border-cyan-900/40 rounded p-4 cursor-grab active:cursor-grabbing transition-all"
               :class="{ 'opacity-50': dragSrcIndex === index, 'border-cyber-cyan/50 glow-cyan-sm': editingItem && (editingItem as any).id === item.id }"
             >
+              <!-- README expanded view -->
+              <div
+                v-if="readmeExpandedId === item.id && item.readme"
+                class="mb-3 rounded p-3 text-xs font-mono text-gray-400 whitespace-pre-wrap overflow-auto max-h-64"
+                style="background: rgba(0,0,0,0.35); border: 1px solid rgba(0,229,255,0.12);"
+              >{{ item.readme }}</div>
+
               <div class="flex items-start justify-between gap-3">
                 <div class="flex-1 min-w-0">
                   <div class="flex items-center gap-2 flex-wrap mb-1">
@@ -934,6 +948,14 @@ onMounted(async () => {
                     <span v-if="(item.tech_stack ?? []).length > 8" class="text-gray-500 text-xs">+{{ (item.tech_stack ?? []).length - 8 }}</span>
                   </div>
                   <p v-if="item.description" class="text-gray-400 text-xs mt-1 line-clamp-2">{{ item.description }}</p>
+                  <!-- README expand toggle -->
+                  <button
+                    v-if="item.readme"
+                    @click.stop="toggleReadme(item.id)"
+                    class="mt-1 text-xs font-mono transition-colors"
+                    style="color: rgba(0,229,255,0.5);"
+                    :style="readmeExpandedId === item.id ? 'color: #00e5ff;' : ''"
+                  >{{ readmeExpandedId === item.id ? '▴ hide readme' : '▾ readme' }}</button>
                 </div>
                 <div class="flex gap-2 shrink-0 items-center">
                   <button
@@ -1012,9 +1034,20 @@ onMounted(async () => {
           </div>
 
           <div>
-            <label class="block text-xs text-gray-400 mb-1">Description</label>
-            <textarea v-model="editingItem.description" rows="3" class="input w-full resize-y" placeholder="Brief description of the project…"></textarea>
+            <label class="block text-xs text-gray-400 mb-1">CV Description</label>
+            <textarea v-model="editingItem.description" rows="2" class="input w-full resize-y" placeholder="1-2 sentence plain-text description for the CV…"></textarea>
+            <p class="text-xs text-gray-600 mt-1">Shown on the CV. Generated automatically from the README if left blank.</p>
           </div>
+
+          <details class="group">
+            <summary class="text-xs text-gray-500 cursor-pointer select-none hover:text-gray-300 transition-colors list-none flex items-center gap-1">
+              <span class="group-open:hidden">▾</span><span class="hidden group-open:inline">▴</span>
+              <span>README / full description</span>
+            </summary>
+            <div class="mt-2">
+              <textarea v-model="(editingItem as any).readme" rows="8" class="input w-full resize-y font-mono text-xs" placeholder="Full README content (used to generate CV description and extract tech stack)…"></textarea>
+            </div>
+          </details>
 
           <div class="flex gap-3 justify-end">
             <button @click="cancelEdit" class="btn-secondary text-sm">Cancel</button>
@@ -1083,9 +1116,20 @@ onMounted(async () => {
           </div>
 
           <div>
-            <label class="block text-xs text-gray-400 mb-1">Description</label>
-            <textarea v-model="editingItem.description" rows="3" class="input w-full resize-y" placeholder="Brief description of the project…"></textarea>
+            <label class="block text-xs text-gray-400 mb-1">CV Description</label>
+            <textarea v-model="editingItem.description" rows="2" class="input w-full resize-y" placeholder="1-2 sentence plain-text description for the CV…"></textarea>
+            <p class="text-xs text-gray-600 mt-1">Shown on the CV. Generated automatically from the README if left blank.</p>
           </div>
+
+          <details class="group">
+            <summary class="text-xs text-gray-500 cursor-pointer select-none hover:text-gray-300 transition-colors list-none flex items-center gap-1">
+              <span class="group-open:hidden">▾</span><span class="hidden group-open:inline">▴</span>
+              <span>README / full description</span>
+            </summary>
+            <div class="mt-2">
+              <textarea v-model="(editingItem as any).readme" rows="8" class="input w-full resize-y font-mono text-xs" placeholder="Full README content (used to generate CV description and extract tech stack)…"></textarea>
+            </div>
+          </details>
 
           <div class="flex gap-3 justify-end">
             <button @click="cancelEdit" class="btn-secondary text-sm">Cancel</button>
@@ -1281,10 +1325,30 @@ onMounted(async () => {
           </div>
         </div>
 
+        <!-- LLM profile score blend -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">LLM Score — Skill Fit vs Interview Probability</h3>
+          <div class="flex items-center gap-4 mb-1">
+            <span class="text-xs text-gray-500 w-28 font-cyber tracking-wide">Skill fit first</span>
+            <input
+              type="range" min="0" max="1" step="0.05"
+              :value="scoringForm.weights.interview_weight"
+              @input="scoringForm.weights.interview_weight = parseFloat(($event.target as HTMLInputElement).value)"
+              class="flex-1 accent-cyber-cyan"
+            />
+            <span class="text-xs text-gray-500 w-28 text-right font-cyber tracking-wide">Shortlist prob first</span>
+          </div>
+          <p class="text-xs text-gray-600 ml-32 font-mono">
+            {{ Math.round((1 - scoringForm.weights.interview_weight) * 100) }}% skill fit
+            + {{ Math.round(scoringForm.weights.interview_weight * 100) }}% interview probability.
+            Default 30 / 70.
+          </p>
+        </div>
+
         <!-- Blend -->
         <div>
           <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Company quality vs Role fit</h3>
-          <div class="flex items-center gap-4">
+          <div class="flex items-center gap-4 mb-1">
             <span class="text-xs text-gray-500 w-28 font-cyber tracking-wide">Role fit first</span>
             <input
               type="range" min="0" max="1" step="0.05"
@@ -1294,6 +1358,11 @@ onMounted(async () => {
             />
             <span class="text-xs text-gray-500 w-28 text-right font-cyber tracking-wide">Company first</span>
           </div>
+          <p class="text-xs text-gray-600 ml-32 font-mono">
+            {{ Math.round((1 - scoringForm.company_job_blend) * 100) }}% role fit
+            + {{ Math.round(scoringForm.company_job_blend * 100) }}% company quality.
+            Default 50 / 50.
+          </p>
         </div>
 
         <button @click="saveScoringSettings" class="btn-primary w-full">Save Scoring Preferences</button>

@@ -25,7 +25,7 @@ from ..deps import get_db
 router = APIRouter()
 
 # Keys exposed by the dashboard settings UI (subset of all seeded settings)
-_WEIGHT_KEYS = ("stability", "culture", "compensation", "funding", "salary", "recency", "remote")
+_WEIGHT_KEYS = ("stability", "culture", "compensation", "funding", "salary", "recency", "remote", "interview_weight")
 _CONTRACT_WEIGHT_KEYS = ("rate_vs_market", "contract_length_score", "extension_likelihood", "ir35_penalty", "client_type")
 _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
@@ -52,6 +52,7 @@ def _read_settings(db: DatabaseTracker) -> dict:
     return {
         "scoring": {
             "company_job_blend": get("scoring.company_job_blend", 0.5),
+            "source_auto_disable": get("scoring.source_auto_disable", False),
             "weights": {
                 "stability":    get("scoring.weights.stability",    0.35),
                 "culture":      get("scoring.weights.culture",      0.35),
@@ -65,6 +66,7 @@ def _read_settings(db: DatabaseTracker) -> dict:
                 "extension_likelihood":  get("scoring.weights.extension_likelihood",  0.20),
                 "ir35_penalty":          get("scoring.weights.ir35_penalty",          0.15),
                 "client_type":           get("scoring.weights.client_type",           0.05),
+                "interview_weight":      get("scoring.weights.interview_weight",      0.70),
             },
         },
         "limits": {
@@ -73,6 +75,7 @@ def _read_settings(db: DatabaseTracker) -> dict:
             "max_per_company":            get("limits.max_per_company", 1),
             "submission_delay_min_seconds": get("limits.submission_delay_min_seconds", 45),
             "submission_delay_max_seconds": get("limits.submission_delay_max_seconds", 90),
+            "auto_submit_enabled":          get("limits.auto_submit_enabled", False),
         },
         "application": {
             "referral_source": get("application.referral_source", ""),
@@ -88,7 +91,14 @@ def _read_settings(db: DatabaseTracker) -> dict:
             },
         },
         "github_monitor": {
-            "enabled": get("github_monitor.enabled", False),
+            "enabled":      get("github_monitor.enabled",      False),
+            "seed_enabled": get("github_monitor.seed_enabled", True),
+        },
+        "gitlab_monitor": {
+            "enabled": get("gitlab_monitor.enabled", False),
+        },
+        "outreach": {
+            "enabled": get("outreach.enabled", False),
         },
     }
 
@@ -109,6 +119,10 @@ def _validate_settings(body: dict) -> list[str]:
         val = scoring["company_job_blend"]
         if not isinstance(val, (int, float)) or not (0.0 <= val <= 1.0):
             errors.append("scoring.company_job_blend must be between 0.0 and 1.0")
+
+    if "source_auto_disable" in scoring:
+        if not isinstance(scoring["source_auto_disable"], bool):
+            errors.append("scoring.source_auto_disable must be a boolean")
 
     limits = body.get("limits", {})
     if "min_match_score" in limits:
@@ -131,6 +145,8 @@ def _validate_settings(body: dict) -> list[str]:
         val = limits["submission_delay_max_seconds"]
         if not isinstance(val, int) or not (0 <= val <= 600):
             errors.append("limits.submission_delay_max_seconds must be an integer between 0 and 600")
+    if "auto_submit_enabled" in limits and not isinstance(limits["auto_submit_enabled"], bool):
+        errors.append("limits.auto_submit_enabled must be a boolean")
 
     sources = body.get("discovery", {}).get("sources", {})
     for key in _SOURCE_KEYS:
@@ -154,6 +170,16 @@ def _validate_settings(body: dict) -> list[str]:
     gh = body.get("github_monitor", {})
     if "enabled" in gh and not isinstance(gh["enabled"], bool):
         errors.append("github_monitor.enabled must be a boolean")
+    if "seed_enabled" in gh and not isinstance(gh["seed_enabled"], bool):
+        errors.append("github_monitor.seed_enabled must be a boolean")
+
+    gl = body.get("gitlab_monitor", {})
+    if "enabled" in gl and not isinstance(gl["enabled"], bool):
+        errors.append("gitlab_monitor.enabled must be a boolean")
+
+    oa = body.get("outreach", {})
+    if "enabled" in oa and not isinstance(oa["enabled"], bool):
+        errors.append("outreach.enabled must be a boolean")
 
     return errors
 
@@ -176,6 +202,24 @@ def _background_rescore(db_path: Path) -> None:
     with DatabaseTracker(db_path) as db:
         config = load_config_from_db(db)
         rescore_stale(config, db, force=True)
+
+
+# ------------------------------------------------------------------
+# GET /api/settings/source-health
+# ------------------------------------------------------------------
+
+@router.get("/llm-cost")
+async def get_llm_cost(db: DatabaseTracker = Depends(get_db)) -> dict:
+    return db.get_llm_cost_summary()
+
+
+@router.get("/source-health")
+async def get_source_health(db: DatabaseTracker = Depends(get_db)) -> dict:
+    config = load_config_from_db(db)
+    min_score = config.limits.min_match_score
+    rows = db.get_source_health(min_score, min_sample=200)
+    sources = [{**r, "flagged": r["pct_below_threshold"] >= 70.0} for r in rows]
+    return {"min_match_score": min_score, "min_sample": 200, "sources": sources}
 
 
 # ------------------------------------------------------------------
@@ -211,6 +255,9 @@ async def put_settings(
     if "company_job_blend" in scoring:
         db.set_setting("scoring.company_job_blend", float(scoring["company_job_blend"]))
 
+    if "source_auto_disable" in scoring:
+        db.set_setting("scoring.source_auto_disable", bool(scoring["source_auto_disable"]))
+
     limits = body.get("limits", {})
     if "min_match_score" in limits:
         db.set_setting("limits.min_match_score", float(limits["min_match_score"]))
@@ -222,6 +269,10 @@ async def put_settings(
         db.set_setting("limits.submission_delay_min_seconds", int(limits["submission_delay_min_seconds"]))
     if "submission_delay_max_seconds" in limits:
         db.set_setting("limits.submission_delay_max_seconds", int(limits["submission_delay_max_seconds"]))
+    if "auto_submit_enabled" in limits:
+        val = bool(limits["auto_submit_enabled"])
+        db.set_setting("limits.auto_submit_enabled", val)
+        request.app.state.config.limits.auto_submit_enabled = val
 
     application = body.get("application", {})
     if "referral_source" in application:
@@ -246,6 +297,16 @@ async def put_settings(
     gh = body.get("github_monitor", {})
     if "enabled" in gh:
         db.set_setting("github_monitor.enabled", bool(gh["enabled"]))
+    if "seed_enabled" in gh:
+        db.set_setting("github_monitor.seed_enabled", bool(gh["seed_enabled"]))
+
+    gl = body.get("gitlab_monitor", {})
+    if "enabled" in gl:
+        db.set_setting("gitlab_monitor.enabled", bool(gl["enabled"]))
+
+    oa = body.get("outreach", {})
+    if "enabled" in oa:
+        db.set_setting("outreach.enabled", bool(oa["enabled"]))
 
     # Keep app-level config in sync so future in-process scoring uses new weights
     request.app.state.config = load_config_from_db(db)
@@ -324,6 +385,8 @@ def _delete_system(conn: sqlite3.Connection, db: DatabaseTracker) -> dict[str, A
         "exchange_rates",
         "salary_floor_conversions",
         "platform_bid_budgets",
+        "github_events_cursor",
+        "gitlab_events_cursor",
     )
     conn.commit()
     try:

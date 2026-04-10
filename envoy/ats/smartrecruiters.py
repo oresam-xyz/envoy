@@ -207,6 +207,14 @@ class SmartRecruitersATSAdapter(ATSAdapter):
             questions=questions,
         )
 
+    def submit(self, job: dict, filled_form: "FilledForm") -> "ApplicationResult":
+        # TODO Phase 3-SR-submit: requires Playwright form-fill against Angular SPA
+        # with shadow DOM — spl-input custom elements host <input> inside shadow roots.
+        raise NotImplementedError(
+            "SmartRecruitersATSAdapter.submit() is not yet implemented — "
+            "Playwright shadow-DOM form-fill required (Phase 3-SR-submit)"
+        )
+
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 

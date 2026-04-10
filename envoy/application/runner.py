@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from envoy.ats.base import ATSBlockedError, ATSSessionExpiredError
+from envoy.ats.base import ATSBlockedError, ATSMaintenanceError, ATSSessionExpiredError
 from envoy.ats.resolver import AnswerResolver
 from envoy.ats.schemas import FilledForm
 
@@ -60,12 +60,14 @@ class ApplicationRunner:
         adapters: list["ATSAdapter"],
         llm_client=None,
         notifier=None,
+        config=None,
     ) -> None:
         self._db = db
         self._candidate = candidate
         self._adapters = adapters
         self._llm = llm_client
         self._notifier = notifier
+        self._config = config  # LimitsConfig (or any object with auto_submit_enabled attr)
 
     def run(self, job_id: int) -> str:
         """Drive a job from 'pending' to 'submitted' or 'needs_input'.
@@ -74,6 +76,17 @@ class ApplicationRunner:
         """
         try:
             return self._run_inner(job_id)
+        except ATSMaintenanceError as exc:
+            # Platform is temporarily down — leave application in pending so the
+            # next orchestrator cycle retries automatically. No review item, no
+            # notification: there is nothing a human can do right now.
+            logger.warning(
+                "ATS maintenance — skipping job_id=%s (will retry next cycle): %s",
+                job_id,
+                exc,
+                extra={"phase": "runner", "job_id": job_id},
+            )
+            return "skipped"
         except ATSSessionExpiredError as exc:
             self._handle_session_expired(job_id, exc)
             return "failed"
@@ -320,6 +333,56 @@ class ApplicationRunner:
             self._db.update_application_state(app_id, "ready_to_submit")
             self._db.save_application_audit(app_id, filled, _tailored_cv)
             self._db.update_application_state(app_id, "awaiting_approval")
+
+            # Auto-submit if the adapter supports it and the setting is on.
+            # ATSBlockedError propagates to outer run() → ats_blocked handling.
+            # Any other exception is caught here: application stays at awaiting_approval
+            # and Discord already fired the awaiting_approval ping above.
+            auto_submit_on = getattr(self._config, "auto_submit_enabled", False)
+            if adapter.can_auto_submit and auto_submit_on:
+                try:
+                    submit_result = adapter.submit(job, filled)
+                    if submit_result.success:
+                        self._db.update_application_state(
+                            app_id,
+                            "submitted",
+                            external_id=submit_result.external_id,
+                            adapter=job.get("ats_type") or "",
+                        )
+                        self._db.update_application_status(
+                            app_id, "applied", notes=submit_result.notes
+                        )
+                        if self._notifier is not None:
+                            self._notifier.notify(
+                                "submitted",
+                                job.get("apply_url") or "",
+                                job.get("title") or "",
+                                job.get("company") or "",
+                            )
+                        logger.info(
+                            "Application %s auto-submitted (job_id=%s adapter=%s)",
+                            app_id,
+                            job_id,
+                            type(adapter).__name__,
+                        )
+                        return "submitted"
+                    else:
+                        logger.warning(
+                            "Application %s auto-submit returned success=False (job_id=%s): %s",
+                            app_id,
+                            job_id,
+                            submit_result.notes,
+                        )
+                except ATSBlockedError:
+                    raise  # outer run() handles → ats_blocked
+                except Exception:
+                    logger.warning(
+                        "Application %s auto-submit failed (job_id=%s) — staying at awaiting_approval",
+                        app_id,
+                        job_id,
+                        exc_info=True,
+                    )
+
             logger.info(
                 "Application %s prepped for manual apply (job_id=%s)", app_id, job_id
             )

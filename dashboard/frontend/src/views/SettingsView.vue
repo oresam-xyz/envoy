@@ -36,13 +36,17 @@ const _defaultSources: DiscoverySources = {
   hitmarker: false,
 }
 
-const form = reactive<Omit<Settings, 'scoring'>>({
+const form = reactive<Omit<Settings, 'scoring'> & { scoring: { source_auto_disable: boolean } }>({
+  scoring: {
+    source_auto_disable: false,
+  },
   limits: {
     max_applications_per_day: 20,
     min_match_score: 0.6,
     max_per_company: 1,
     submission_delay_min_seconds: 45,
     submission_delay_max_seconds: 90,
+    auto_submit_enabled: false,
   },
   application: {
     referral_source: '',
@@ -64,6 +68,13 @@ const form = reactive<Omit<Settings, 'scoring'>>({
     },
   },
   github_monitor: {
+    enabled: false,
+    seed_enabled: true,
+  },
+  gitlab_monitor: {
+    enabled: false,
+  },
+  outreach: {
     enabled: false,
   },
 })
@@ -347,6 +358,9 @@ async function loadSettings() {
   const res = await fetch('/api/settings')
   if (!res.ok) return
   const data: Settings = await res.json()
+  if (data.scoring) {
+    form.scoring.source_auto_disable = data.scoring.source_auto_disable ?? false
+  }
   Object.assign(form.limits, data.limits)
   Object.assign(form.application, {
     referral_source: data.application?.referral_source ?? '',
@@ -364,6 +378,12 @@ async function loadSettings() {
   }
   if (data.github_monitor) {
     Object.assign(form.github_monitor, data.github_monitor)
+  }
+  if (data.gitlab_monitor) {
+    Object.assign(form.gitlab_monitor, data.gitlab_monitor)
+  }
+  if (data.outreach) {
+    Object.assign(form.outreach, data.outreach)
   }
 }
 
@@ -390,7 +410,49 @@ async function saveSettings() {
   }
 }
 
-onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
+// ------------------------------------------------------------------
+// Source health
+// ------------------------------------------------------------------
+interface SourceHealthEntry {
+  scored_count: number
+  avg_score: number
+  pct_below_threshold: number
+  flagged: boolean
+}
+const sourceHealth = ref<Record<string, SourceHealthEntry>>({})
+
+async function loadSourceHealth() {
+  try {
+    const res = await fetch('/api/settings/source-health')
+    if (!res.ok) return
+    const data = await res.json()
+    const map: Record<string, SourceHealthEntry> = {}
+    for (const s of data.sources) map[s.source] = s
+    sourceHealth.value = map
+  } catch { /* silently ignore */ }
+}
+
+// ------------------------------------------------------------------
+// LLM cost tracking
+// ------------------------------------------------------------------
+interface LlmPeriod { input_tokens: number; output_tokens: number; calls: number; cost_usd: number }
+interface LlmCostSummary {
+  today: LlmPeriod
+  this_month: LlmPeriod
+  all_time: LlmPeriod
+  daily: { date: string; calls: number; cost_usd: number }[]
+}
+const llmCost = ref<LlmCostSummary | null>(null)
+
+async function loadLlmCost() {
+  try {
+    const res = await fetch('/api/settings/llm-cost')
+    if (!res.ok) return
+    llmCost.value = await res.json()
+  } catch { /* silently ignore */ }
+}
+
+onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadLlmCost() })
 </script>
 
 <template>
@@ -446,6 +508,27 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
             </div>
           </div>
           <p class="text-xs text-gray-600 mt-2 ml-52 font-mono">Random delay between submissions. Set both to 0 to disable.</p>
+
+          <div class="flex items-center justify-between mt-5">
+            <div>
+              <span class="text-sm text-gray-300 font-cyber tracking-wide">Auto-Submit Applications</span>
+              <p class="text-xs text-gray-600 mt-0.5 font-mono">
+                Automatically submit after prep for Email, Hire Resolve, EP, and Lever.
+                Freelance platforms always require manual approval regardless of this setting.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none ml-4"
+              :class="form.limits.auto_submit_enabled ? 'bg-cyber-cyan' : 'bg-gray-700'"
+              @click="form.limits.auto_submit_enabled = !form.limits.auto_submit_enabled"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                :class="form.limits.auto_submit_enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+              />
+            </button>
+          </div>
         </div>
 
         <!-- Submission -->
@@ -465,6 +548,29 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
           </div>
         </div>
 
+        <!-- LLM Spend -->
+        <div v-if="llmCost && llmCost.all_time.calls > 0">
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">LLM Spend</h3>
+          <div class="grid grid-cols-3 gap-3 mb-3">
+            <div class="bg-gray-900 border border-gray-800 rounded p-3 text-center">
+              <p class="text-xs text-gray-500 font-cyber tracking-wide mb-1">Today</p>
+              <p class="text-lg font-mono text-cyber-cyan">${{ llmCost.today.cost_usd.toFixed(4) }}</p>
+              <p class="text-xs text-gray-600 font-mono">{{ llmCost.today.calls }} calls</p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded p-3 text-center">
+              <p class="text-xs text-gray-500 font-cyber tracking-wide mb-1">This Month</p>
+              <p class="text-lg font-mono text-cyber-cyan">${{ llmCost.this_month.cost_usd.toFixed(4) }}</p>
+              <p class="text-xs text-gray-600 font-mono">{{ llmCost.this_month.calls }} calls</p>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded p-3 text-center">
+              <p class="text-xs text-gray-500 font-cyber tracking-wide mb-1">All Time</p>
+              <p class="text-lg font-mono text-cyber-cyan">${{ llmCost.all_time.cost_usd.toFixed(4) }}</p>
+              <p class="text-xs text-gray-600 font-mono">{{ llmCost.all_time.calls }} calls</p>
+            </div>
+          </div>
+          <p class="text-xs text-gray-700 font-mono text-right">Haiku · $0.80/M in · $4.00/M out</p>
+        </div>
+
         <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>
       </div>
 
@@ -475,6 +581,31 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
         <p class="text-xs text-gray-500">
           Enable or disable job boards. Takes effect on the next discovery run.
         </p>
+
+        <!-- Source health auto-suppression -->
+        <div class="border border-gray-800 rounded p-4 bg-gray-900/50">
+          <div class="flex items-start justify-between gap-4">
+            <div>
+              <span class="text-sm text-gray-300 font-cyber tracking-wide">Auto-suppress low-quality sources</span>
+              <p class="text-xs text-gray-500 mt-1">
+                Skip LLM scoring for sources where ≥70% of jobs score below your threshold (requires ≥200 scored jobs per source).
+                Discovery and storage are unaffected — only the token spend is saved.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="flex-shrink-0 relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none"
+              :class="form.scoring.source_auto_disable ? 'bg-cyber-cyan' : 'bg-gray-700'"
+              @click="form.scoring.source_auto_disable = !form.scoring.source_auto_disable"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                :class="form.scoring.source_auto_disable ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+              />
+            </button>
+          </div>
+        </div>
+
         <div class="space-y-3">
           <!-- Enable all -->
           <div class="flex items-center justify-between pb-3 mb-1 border-b border-gray-800">
@@ -492,10 +623,21 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
             </button>
           </div>
           <div v-for="{ key, label } in sourceList" :key="key" class="flex items-center justify-between">
-            <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
+              <template v-if="sourceHealth[key]">
+                <span
+                  class="text-xs font-mono px-1.5 py-0.5 rounded border"
+                  :class="sourceHealth[key].flagged
+                    ? 'bg-red-900/40 text-red-400 border-red-500/40'
+                    : 'bg-gray-800 text-gray-500 border-gray-700'"
+                >{{ sourceHealth[key].pct_below_threshold }}% below threshold</span>
+                <span class="text-xs text-gray-600 font-mono">avg {{ sourceHealth[key].avg_score?.toFixed(2) }}</span>
+              </template>
+            </div>
             <button
               type="button"
-              class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
+              class="flex-shrink-0 relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none"
               :class="form.discovery!.sources[key] ? 'bg-cyber-cyan' : 'bg-gray-700'"
               @click="form.discovery!.sources[key] = !form.discovery!.sources[key]"
             >
@@ -525,6 +667,69 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets() })
               <span
                 class="inline-block h-4 w-4 transform rounded-full transition-transform"
                 :class="form.github_monitor!.enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+              />
+            </button>
+          </div>
+          <div class="flex items-center justify-between mt-3">
+            <div>
+              <span class="text-sm text-gray-300 font-cyber tracking-wide">Seed from GitHub Search</span>
+              <p class="text-xs text-gray-600 mt-0.5">Weekly: discovers orgs active in your tech stack before they post jobs.</p>
+            </div>
+            <button
+              type="button"
+              class="relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none"
+              :class="form.github_monitor!.seed_enabled ? 'bg-cyber-cyan' : 'bg-gray-700'"
+              @click="form.github_monitor!.seed_enabled = !form.github_monitor!.seed_enabled"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                :class="form.github_monitor!.seed_enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+              />
+            </button>
+          </div>
+        </div>
+
+        <!-- GitLab Org Monitor -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">GitLab Org Monitor</h3>
+          <p class="text-xs text-gray-600 mb-4">
+            Polls GitLab group activity (new projects, member changes) for companies in the DB and adds pre-hiring signals to scoring.
+            Requires a <code class="text-cyber-cyan">gitlab_token</code> credential to be set (PAT with read_api scope).
+          </p>
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-300 font-cyber tracking-wide">Enabled</span>
+            <button
+              type="button"
+              class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
+              :class="form.gitlab_monitor!.enabled ? 'bg-cyber-cyan' : 'bg-gray-700'"
+              @click="form.gitlab_monitor!.enabled = !form.gitlab_monitor!.enabled"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                :class="form.gitlab_monitor!.enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+              />
+            </button>
+          </div>
+        </div>
+
+        <!-- Proactive Outreach -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Proactive Outreach</h3>
+          <p class="text-xs text-gray-600 mb-4">
+            When VCS signals (GitHub or GitLab) fire for a company with no active job posting, finds a contact email,
+            drafts a signal-anchored cold email, and queues it for review. Requires VCS credentials and Gmail credentials.
+          </p>
+          <div class="flex items-center justify-between">
+            <span class="text-sm text-gray-300 font-cyber tracking-wide">Enabled</span>
+            <button
+              type="button"
+              class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none"
+              :class="form.outreach!.enabled ? 'bg-cyber-cyan' : 'bg-gray-700'"
+              @click="form.outreach!.enabled = !form.outreach!.enabled"
+            >
+              <span
+                class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                :class="form.outreach!.enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
               />
             </button>
           </div>

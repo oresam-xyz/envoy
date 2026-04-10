@@ -82,6 +82,14 @@ def resolve_company(
     - age <= TTL              → fresh; return as-is
     - age > TTL               → stale; re-enriched in-place before returning
     """
+    # 0. Blank-name guard — recruiter aggregators (Hire Resolve, EP Recruiter) often
+    #    produce jobs with no discoverable client company. A blank normalised name
+    #    would create a useless row per job. Return an unsaved placeholder instead.
+    normalised = normalise_company_name(company_name)
+    if not normalised:
+        logger.debug("Skipping DB record for blank company name (raw=%r)", company_name)
+        return Company(name=company_name, domain=domain)
+
     # 1. Domain lookup
     if domain:
         row = db.get_company_by_domain(domain)
@@ -90,7 +98,6 @@ def resolve_company(
             return _check_ttl(company, config, db, skip_enrichment)
 
     # 2. Normalised name lookup
-    normalised = normalise_company_name(company_name)
     row = db.get_company_by_normalised_name(normalised)
     if row:
         company = _row_to_company(row)

@@ -48,10 +48,15 @@ from datetime import datetime, timezone
 
 import httpx
 
+from typing import TYPE_CHECKING
+
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
+
+if TYPE_CHECKING:
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.discovery.adapters.twine")
 
@@ -156,9 +161,18 @@ class TwineAdapter(BaseDiscoveryAdapter):
 
     name = "twine"
 
-    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        db: "DatabaseTracker | None" = None,
+        llm: "LLMClient | None" = None,
+    ) -> None:
         self._config = config
         self._db = db
+        self._resolver = None
+        if db is not None:
+            from envoy.discovery.slug_resolver import SlugResolver
+            self._resolver = SlugResolver("twine", db, llm)
 
         cookie_header = self._build_cookie_header()
         self._authenticated = bool(cookie_header)
@@ -224,22 +238,33 @@ class TwineAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         twine_cfg = self._config.discovery.twine
-        search_terms = self._get_search_terms()
-        if not search_terms:
-            return []
 
-        role_slugs = _keywords_to_role_slugs(search_terms)
+        if self._resolver is not None:
+            from envoy.candidate.profile import load_profile
+            profile = load_profile(self._db)
+            if not profile or not profile.roles:
+                logger.warning(
+                    "Twine: no profile/roles available — skipping",
+                    extra={"phase": "discovery", "action": "fetch_skip"},
+                )
+                return []
+            role_slugs = self._resolver.get_slugs(profile)
+        else:
+            search_terms = self._get_search_terms()
+            if not search_terms:
+                return []
+            role_slugs = _keywords_to_role_slugs(search_terms)
+
         if not role_slugs:
             logger.warning(
-                "Twine: no role slugs mapped from roles %r — skipping",
-                search_terms,
+                "Twine: no role slugs resolved — skipping",
                 extra={"phase": "discovery", "action": "fetch_skip"},
             )
             return []
 
         logger.info(
-            "Twine: searching %d role slugs from %d roles",
-            len(role_slugs), len(search_terms),
+            "Twine: searching %d role slugs",
+            len(role_slugs),
             extra={"phase": "discovery", "action": "fetch_start"},
         )
 

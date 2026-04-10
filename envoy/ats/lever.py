@@ -12,8 +12,10 @@ Bot detection: raises ATSBlockedError on HTTP 403/429 or Cloudflare challenge.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -21,6 +23,8 @@ from bs4 import BeautifulSoup
 
 from envoy.ats.base import ATSAdapter, ATSBlockedError
 from envoy.ats.schemas import (
+    ApplicationResult,
+    FilledForm,
     FormQuestion,
     FormSpec,
     QuestionOption,
@@ -64,6 +68,8 @@ class LeverATSAdapter(ATSAdapter):
     hard-coded). Submits via multipart POST to the same URL.
     """
 
+    can_auto_submit = True
+
     def detect(self, apply_url: str) -> bool:
         return "jobs.lever.co" in apply_url
 
@@ -72,6 +78,8 @@ class LeverATSAdapter(ATSAdapter):
 
         Standard questions are always included. Custom questions are parsed
         from ``div.application-question`` elements in the apply page HTML.
+        Hidden form fields (including any CSRF tokens) are captured in
+        board_token as JSON so submit() can replay them without a second GET.
         """
         apply_url = job.get("apply_url", "")
         slug, posting_id = _parse_apply_url(apply_url)
@@ -93,14 +101,108 @@ class LeverATSAdapter(ATSAdapter):
             if q is not None:
                 questions.append(q)
 
+        # Capture hidden fields (CSRF token etc.) for submit()
+        hidden: dict[str, str] = {
+            inp["name"]: inp.get("value", "")
+            for inp in soup.find_all("input", type="hidden")
+            if inp.get("name")
+        }
+
         job_id = job.get("id") or abs(hash(posting_id)) % (2**31 - 1)
+
+        board_token = json.dumps({
+            "slug":       slug,
+            "posting_id": posting_id,
+            "hidden":     hidden,
+        })
 
         return FormSpec(
             job_id=int(job_id),
             ats_type="lever",
-            board_token=slug,
+            board_token=board_token,
             questions=questions,
         )
+
+    def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
+        """Submit a completed Lever application via multipart POST.
+
+        Uses the slug, posting_id, and hidden fields captured in get_form().
+        """
+        try:
+            token = json.loads(filled_form.form_spec.board_token or "{}")
+        except (json.JSONDecodeError, AttributeError):
+            token = {}
+
+        slug = token.get("slug", "")
+        posting_id = token.get("posting_id", "")
+        hidden: dict[str, str] = token.get("hidden", {})
+
+        if not slug or not posting_id:
+            return ApplicationResult(
+                success=False,
+                notes=f"Cannot reconstruct Lever URL — board_token={filled_form.form_spec.board_token!r}",
+            )
+
+        post_url = f"https://jobs.lever.co/{slug}/{posting_id}/apply"
+        resume_path = filled_form.resume_path
+
+        # Merge hidden fields (lowest priority) with resolved answers
+        answers = {a.name: str(a.value) for a in filled_form.answers}
+        data = {**hidden, **answers}
+
+        try:
+            if resume_path and Path(resume_path).is_file():
+                with open(resume_path, "rb") as fh:
+                    r = httpx.post(
+                        post_url,
+                        data=data,
+                        files={"resume": (Path(resume_path).name, fh, "application/pdf")},
+                        timeout=30.0,
+                        follow_redirects=True,
+                    )
+            else:
+                r = httpx.post(post_url, data=data, timeout=30.0, follow_redirects=True)
+
+            if r.status_code in (403, 429):
+                raise ATSBlockedError(
+                    f"Lever blocked POST {post_url}: HTTP {r.status_code}"
+                )
+
+            # Lever redirects to /apply/thanks or returns 200 with a thank-you page
+            success = (
+                "thank" in str(r.url).lower()
+                or "thank" in r.text.lower()
+                or r.status_code == 302
+            )
+
+            if success:
+                logger.info(
+                    "LeverATSAdapter: submitted job_id=%s slug=%s posting_id=%s",
+                    job.get("id"),
+                    slug,
+                    posting_id,
+                    extra={"phase": "ats", "action": "submit", "slug": slug},
+                )
+                return ApplicationResult(success=True)
+            else:
+                return ApplicationResult(
+                    success=False,
+                    notes=f"Lever POST returned HTTP {r.status_code} with no thank-you signal",
+                )
+
+        except ATSBlockedError:
+            raise
+        except (httpx.ConnectError, httpx.TimeoutException) as exc:
+            raise ATSBlockedError(f"Lever: network error during submit: {exc}") from exc
+        except Exception as exc:
+            logger.warning(
+                "LeverATSAdapter.submit: unexpected error for job_id=%s: %s",
+                job.get("id"),
+                exc,
+                extra={"phase": "ats", "action": "submit_error"},
+                exc_info=True,
+            )
+            return ApplicationResult(success=False, notes=str(exc))
 
 
 

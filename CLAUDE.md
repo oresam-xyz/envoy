@@ -3,11 +3,13 @@
 ## Project Overview
 
 Job application agent. Discovers listings, enriches company data, scores
-opportunities, and prepares applications (LLM grades JDs against the candidate
-profile, tailors the CV, and generates cover letters + answers) — but never
-submits automatically. All submissions are manual. Monitors a dedicated inbox
-and notifies the candidate of emails needing a response. Framework-agnostic —
-no Claude/MCP dependency in core infrastructure.
+opportunities, and prepares and submits applications (LLM grades JDs against the
+candidate profile, tailors the CV, and generates cover letters + answers).
+Auto-submit is supported for Email, HireResolve, ExecutivePlacements, and Lever
+adapters when `limits.auto_submit_enabled` is on — all other adapters stay at
+`awaiting_approval` for manual review. Monitors a dedicated inbox and notifies
+the candidate of emails needing a response. Framework-agnostic — no Claude/MCP
+dependency in core infrastructure.
 
 ## Current Phase Status
 
@@ -40,6 +42,7 @@ no Claude/MCP dependency in core infrastructure.
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
 | 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
 | 4g    | Manual Approve Mode                  | Complete    | —        |
+| 4h    | Auto-Submit (Email, HR, EP, Lever)   | Complete    | —        |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
@@ -67,7 +70,7 @@ no Claude/MCP dependency in core infrastructure.
 | 7f.6  | Market — Score Distribution of Discovered Jobs | Complete | —  |
 | 7f.7  | Scoring — Disqualifier Hit Rate      | Complete    | —        |
 | 7f.8  | Scoring — Score Band vs. Application Rate | Complete | —      |
-| 8     | Proactive Outreach                   | Ignored     | —        |
+| 8     | Proactive Outreach                   | Complete    | —        |
 | 11a   | Inbound Outreach — Detection + Classification | Pending | Normal |
 | 11b   | Inbound Outreach — Draft Reply Generation | Pending | Normal  |
 | 11c   | Inbound Outreach — Agency Entity + Enrichment | Pending | Normal |
@@ -85,6 +88,7 @@ no Claude/MCP dependency in core infrastructure.
 | 10j   | Follow-up Automation (ack thread)    | Pending     | Low      |
 | RQ    | Review Queue — Human-in-the-loop UI  | Complete    | —        |
 | GH    | GitHub Org Monitor — Pre-hiring Signals | Complete | —        |
+| GL    | GitLab Org Monitor — Pre-hiring Signals | Complete | —        |
 | OZ    | OfferZen Visibility Monitor          | Complete    | —        |
 | PPH   | PeoplePerHour Discovery + Proposals  | Complete    | —        |
 | WF    | Wellfound Discovery Adapter          | Complete    | —        |
@@ -653,8 +657,9 @@ submits manually from their Twine account.
 **LLM scoring integration:**
 - Competition block injected as `TWINE COMPETITION DATA:` section in `analyse_job_llm()` prompt
 - `num_of_pitches` labelled: `low competition` (<10), `competitive` (10–24), `saturated` (≥25)
-- Hard cap: `num_of_pitches >= 25` → score deducted by 0.20 (capped at 0.10 floor)
-- Hard cap: `num_of_pitches >= 10` → score deducted by 0.10
+- Hard cap: `num_of_pitches >= 25` → `interview_score = 0.10` (hard floor — job is unbiddable for free accounts; `no_pitch_limits=True` bypasses this)
+- Hard cap: `num_of_pitches >= 20` → `interview_score − 0.20` (floor 0.10) — approaching limit, likely to gate before proposal is ready
+- Hard cap: `num_of_pitches >= 10` → `interview_score − 0.10` (floor 0.10)
 
 **Session cookies:** `auth` + `twine_sid` stored in CredentialsStore as `twine_auth_cookie` and
 `twine_sid_cookie`. Used only for JWT redirect resolution on external jobs — discovery itself
@@ -719,6 +724,8 @@ Upwork is the world's largest freelance marketplace. No API exists for job searc
 - ≥20 proposals → interview_score − 0.10 (floor 0.10)
 
 LLM prompt labels: < 20 = "low competition", 20–49 = "competitive", ≥ 50 = "saturated".
+
+**`get_form()` pitch-limit check:** Before generating a proposal, `TwineATSAdapter.get_form()` fetches the current `num_of_pitches` via the single-item API (`/api/notices/collaboration/{id}`). If the count has grown to ≥25 since discovery, it raises `ATSBlockedError` immediately rather than wasting LLM work on an unbiddable listing.
 
 **`role_type`:** always `"contract"` — forced in `llm_fit.py` source tuple; set on Job at discovery time.
 **`currency`:** `"USD"` (Upwork default). **`company_name`:** `"Upwork Client"` (identity hidden until hired).
@@ -807,6 +814,93 @@ weeks before a formal job posting, giving the candidate a head start.
 **Files:** `envoy/github/monitor.py`, `envoy/github/__init__.py`.
 **Credential:** `github_token` in CredentialsStore — personal access token, 5,000 req/hr free.
 **Config:** `github_monitor.enabled: false` default (enabled via dashboard toggle once token is set).
+
+### GitLab Org Monitor (Phase GL)
+
+Polls the GitLab Groups API for companies mapped in the DB and writes pre-hiring signals
+into `company.risk_signals` tagged `"source": "gitlab"`. Signals coexist with GitHub and
+web_search signals in the same JSON list — the LLM scorer reads them without changes.
+SA companies (PBT Group, iOCO, etc.) often use GitLab over GitHub, making this the natural
+complement to the GitHub monitor.
+
+**What it does:** Watches GitLab group activity (new projects, member join/leave) for
+companies already in the `companies` table. Runs as a separate `gitlab_monitor` orchestrator
+stage on the same 24h cadence as the GitHub monitor.
+
+**How it works:**
+- `gitlab_org` and `gitlab_org_checked_at` columns added to `companies` table
+- `gitlab_events_cursor` table stores ETag + last event ID + last project ID per org
+- Org discovery: slug probe (`GET /api/v4/groups/{slug}`) + search API fallback
+  (`GET /api/v4/groups?search={name}&top_level_only=true`); cached as slug or `""` sentinel
+- Event polling: two endpoints per cycle:
+  1. `GET /api/v4/groups/{org}/events?per_page=100` with `If-None-Match` ETag (member events)
+  2. `GET /api/v4/groups/{org}/projects?order_by=id&sort=desc&per_page=20` (new repos)
+- Signal classification: rule-based, no LLM call
+- `GitLabMonitor` extends `BaseVCSMonitor` ABC in `envoy/vcs/base.py` (shared orchestration
+  loop, org resolution, cursor management, signal merge, candidate skill loading)
+- `GitLabMonitor._upsert_cursor()` overrides the base to handle `last_project_id` extra column
+
+**Signal types classified:**
+- Member `joined` → "Engineering team member added" (positive, conf 0.75)
+- Member `left`/`expired` → "Engineering team member removed" (negative, conf 0.70)
+- New project matching candidate skills → "New {skill} project created: {name}" (positive medium, conf 0.85)
+- New project matching `_TECH_KEYWORDS` → "New tech project created: {name}" (positive low, conf 0.72)
+
+**OutreachEngine generalisation:** `envoy/outreach/engine.py` was updated to use
+`_VCS_SOURCES = {"github", "gitlab"}` so GitLab signals also trigger outreach drafts.
+The SQL query, signal parser, email prompt, and `source` field on `outreach_log` all
+derive their VCS label dynamically from the signals rather than hardcoding "github".
+
+**Key dependencies:** `httpx`, `CredentialsStore` key `gitlab_token`, `BaseVCSMonitor` ABC,
+`CandidateProfile.skills` (for relevance cross-reference).
+**Files:** `envoy/gitlab/monitor.py`, `envoy/gitlab/__init__.py`, `envoy/vcs/base.py`, `envoy/vcs/__init__.py`.
+**Credential:** `gitlab_token` in CredentialsStore — PAT with `read_api` scope, 300 req/min.
+**Config:** `gitlab_monitor.enabled: false` default (enabled via dashboard Settings → GitLab toggle).
+
+### Proactive Outreach Engine (Phase 8)
+
+VCS monitors (GitHub and GitLab) fire pre-hiring signals (member additions, skill-matched new
+repos/projects) for companies already in the DB. When a company shows high-confidence signals
+but has no active job posting, there is a narrow window to reach out before the JD exists —
+before the candidate pool forms. This feature closes that loop.
+
+**What it does:** Evaluates companies with GitHub signals against three eligibility gates, looks
+up a contact email via `ContactLookupProvider`, drafts a signal-anchored cold email via LLM, and
+routes the draft into the existing review queue for candidate approval. On approval, the email is
+sent via `GmailClient` and a synthetic job + application record is created so the full reply
+pipeline (email monitor, classification, state transitions) works without any new infrastructure.
+
+**Three eligibility gates (`_is_eligible`):**
+1. **Signal confidence** — at least one GitHub signal must have `confidence >= min_signal_confidence` (default 0.75). Low-confidence signals (ReleaseEvent 0.65, PublicEvent 0.70) are skipped.
+2. **No qualifying job** — no existing job in DB for this company with `score >= min_match_score` and `source != 'outreach'`. If a real JD exists, outreach is unnecessary.
+3. **No recent outreach** — no `source='outreach'` job for this company within `outreach_cooldown_days` (default 90). Prevents re-contacting the same company repeatedly.
+
+**How it works:**
+- `OutreachEngine(config, db, credentials, profile, llm).run()` — invoked as `outreach` stage in the orchestrator after `github_monitor`
+- Contact lookup reuses `ContactLookupProvider` from `envoy/enrichment/providers/contact_lookup.py`; minimum contact confidence 0.70
+- LLM email draft references at least one specific signal by label (e.g. "I saw you made take-home-backend public"). Same `SUBJECT:` parsing pattern as `hn_drafter`
+- Synthetic job: `source="outreach"`, `external_id="outreach_{company_id}"` — `UNIQUE(source, external_id)` deduplicates across runs
+- Application `adapter='outreach'`; `from_address = user+app{id}@domain` — `+app{id}` alias links employer replies via email monitor
+- Review queue item type `outreach_draft` — existing `_send_email()` in `review.py` handles send + application state advance on approval
+
+**Deduplication scenarios:**
+- Same company signals again within cooldown → gate 3 blocks
+- Company later posts a real job → gate 2 blocks future outreach; `previously_applied=true` surfaces context on the real job
+- Two orchestrator runs, same company → `upsert_job` on `UNIQUE(source, external_id)` — no duplicate
+
+**Application lifecycle after send:**
+```
+outreach approved → sent (from_address = +app{id})
+    ↓
+email monitor receives reply → +app{id} alias links to application → classifier runs
+    ↓
+interview_invite → interview_scheduled | rejection → rejected
+```
+
+**Key dependencies:** `ContactLookupProvider`, `GmailClient`, `review_queue` + `outreach_log` tables (already exist), `DatabaseTracker.upsert_job()`.
+**Files:** `envoy/outreach/__init__.py`, `envoy/outreach/engine.py`.
+**Config:** `outreach.enabled: false` default (enable via dashboard Settings toggle).
+**Credentials:** none required beyond existing `gmail_*` credentials.
 
 ### Freelance Platform Bid Budget Tracking
 
@@ -1861,12 +1955,15 @@ field appear together, they are treated as a pair and formatted accordingly.
 save time using `phonenumbers.parse()` — reject invalid values early rather
 than failing silently at form-fill time.
 
-### Manual-only submission model (Phase 4g)
+### Manual approve mode (Phase 4g) / Auto-submit (Phase 4h)
 
-All submissions are manual. The `ApplicationRunner` never calls `submit()` on an
-ATS adapter to actually send an application — it prepares everything and stops at
-`awaiting_approval`. The candidate reviews the prepared application in the dashboard
-and submits it externally (copying answers, uploading the tailored CV, etc.).
+By default (`auto_submit_enabled = false`) all submissions are manual. The
+`ApplicationRunner` prepares everything and stops at `awaiting_approval`. The
+candidate reviews in the dashboard and submits externally.
+
+When `auto_submit_enabled = true`, the runner immediately calls `adapter.submit()`
+for adapters with `can_auto_submit = True` and transitions to `submitted` on success.
+See Phase 4h design note for the full list of auto-submit adapters.
 
 **What the runner does:**
 - Fetches the form spec (`get_form()`)
@@ -1896,6 +1993,41 @@ something to review without polling the dashboard.
 
 **Key dependency:** Phase 4e (audit log) — the approval panel reuses the same
 `submitted_form_json` / `tailored_cv_json` infrastructure.
+
+### Auto-submit (Phase 4h)
+
+Extends Phase 4g — for adapters that can fully automate submission, the runner
+immediately submits after `awaiting_approval` when `limits.auto_submit_enabled = true`.
+Freelance platforms (Freelancer, Upwork, Twine, Truelancer) are permanently manual-only
+(bid credits require human judgment). CJ and Greenhouse are not-yet-implemented, not
+intentionally manual.
+
+**Infrastructure:**
+- `ApplicationResult` dataclass: `success`, `notes`, `external_id`, `adapter`
+- `ATSAdapter.can_auto_submit: bool = False` — class-level opt-in flag
+- `ATSAdapter.submit(job, filled_form) -> ApplicationResult` — default raises `NotImplementedError`
+- `ApplicationRunner.__init__(..., config=None)` — accepts `LimitsConfig` to read `auto_submit_enabled`
+
+**Adapters with `can_auto_submit = True`:**
+- `EmailATSAdapter` — sends via `GmailClient.send_message()`; `+app{id}` alias for reply linking; sender from `get_profile()` (cached); subject `"Application for {title} at {company}"`
+- `HireResolveATSAdapter` — 3-step httpx: GET apply page (CSRF+cookies) → POST `/File/UploadCv` → POST form; `external_id` = vacancy code
+- `ExecutivePlacementsATSAdapter` — 4-step httpx: check session → login → GET job page → POST `Apply_Job.asp`; requires `CredentialsStore` with `executive_placements_username`/`password`
+- `LeverATSAdapter` — multipart POST to `https://jobs.lever.co/{slug}/{id}/apply`; hidden fields (CSRF) carried in `board_token` as JSON from `get_form()`
+
+**Runner auto-submit block** (after `awaiting_approval` state set):
+```python
+if adapter.can_auto_submit and getattr(self._config, "auto_submit_enabled", False):
+    result = adapter.submit(job, filled)
+    if result.success:
+        db.update_application_state(app_id, "submitted", ...)
+        notifier.notify("submitted", ...)
+        return "submitted"
+    # On failure: stays at awaiting_approval (ATSBlockedError re-raised → ats_blocked)
+```
+
+**Dashboard toggle:** Settings → Application tab; key `limits.auto_submit_enabled`.
+
+**Discord:** `✈️ Application Submitted` fires on success; no `@here` ping.
 
 ### Interview prep kit (Phase 3c)
 When an application transitions to `interview_scheduled`, the agent generates
@@ -2218,6 +2350,7 @@ and update the matching `_delete_*` helper in `dashboard/api/routes/settings.py`
 | `wellfound_role_slugs`         | job-app   | 10           | Standalone discovery cache                                  |
 | `company_enrichment_history`   | job-app   | 11           | FK → companies (no cascade) — delete after companies        |
 | `github_events_cursor`         | system    | —            | ETag + event ID cursor per org — re-populated on next poll  |
+| `gitlab_events_cursor`         | system    | —            | ETag + event/project ID cursor per group — re-populated on next poll |
 | `platform_bid_budgets`         | system    | —            | Freelance bid counters — reseeded from _PLATFORM_BID_DEFAULTS on delete |
 | `candidate_profile`        | candidate | —            | Single-row profile JSON                                     |
 | `portfolio_items`          | candidate | —            | Standalone                                                  |

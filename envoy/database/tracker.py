@@ -875,6 +875,30 @@ class DatabaseTracker:
             """
         ).fetchall()
 
+    def get_source_health(self, min_match_score: float, min_sample: int = 200) -> list[dict]:
+        """Return per-source scoring health statistics.
+
+        Only includes sources with at least min_sample scored jobs.
+        Results ordered by pct_below_threshold descending (worst first).
+        """
+        rows = self._conn.execute(
+            """
+            SELECT
+                source,
+                COUNT(*)                                                        AS scored_count,
+                ROUND(AVG(score), 3)                                            AS avg_score,
+                ROUND(100.0 * SUM(CASE WHEN score < ? THEN 1 ELSE 0 END)
+                      / COUNT(*), 1)                                            AS pct_below_threshold
+            FROM jobs
+            WHERE scored_at IS NOT NULL AND score IS NOT NULL
+            GROUP BY source
+            HAVING COUNT(*) >= ?
+            ORDER BY pct_below_threshold DESC
+            """,
+            (min_match_score, min_sample),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def get_stale_jobs(
         self,
         candidate_hash: str,
@@ -1126,13 +1150,15 @@ class DatabaseTracker:
         _add("scoring.weights.funding",      config.scoring.weights.funding)
         _add("scoring.weights.salary",       config.scoring.weights.salary)
         _add("scoring.weights.recency",      config.scoring.weights.recency)
-        _add("scoring.weights.remote",       config.scoring.weights.remote)
-        _add("scoring.weights.role_fit",             config.scoring.weights.role_fit)
+        _add("scoring.weights.remote",           config.scoring.weights.remote)
+        _add("scoring.weights.interview_weight", config.scoring.weights.interview_weight)
+        _add("scoring.weights.role_fit",         config.scoring.weights.role_fit)
         _add("scoring.weights.rate_vs_market",       config.scoring.weights.rate_vs_market)
         _add("scoring.weights.contract_length_score", config.scoring.weights.contract_length_score)
         _add("scoring.weights.extension_likelihood",  config.scoring.weights.extension_likelihood)
         _add("scoring.weights.ir35_penalty",          config.scoring.weights.ir35_penalty)
         _add("scoring.weights.client_type",           config.scoring.weights.client_type)
+        _add("scoring.weights.interview_weight",      config.scoring.weights.interview_weight)
 
         # Limits
         _add("limits.max_applications_per_day",    config.limits.max_applications_per_day)
@@ -1140,6 +1166,7 @@ class DatabaseTracker:
         _add("limits.max_per_company",             config.limits.max_per_company)
         _add("limits.submission_delay_min_seconds", config.limits.submission_delay_min_seconds)
         _add("limits.submission_delay_max_seconds", config.limits.submission_delay_max_seconds)
+        _add("limits.auto_submit_enabled",          config.limits.auto_submit_enabled)
 
         # Source toggles
         _add("discovery.sources.remotive",            config.discovery.sources.remotive)
@@ -1180,12 +1207,82 @@ class DatabaseTracker:
 
         # GitHub monitor
         _add("github_monitor.enabled",                       config.github_monitor.enabled)
+        _add("github_monitor.seed_enabled",                  config.github_monitor.seed_enabled)
+
+        # GitLab monitor
+        _add("gitlab_monitor.enabled",                       config.gitlab_monitor.enabled)
+
+        # Proactive outreach
+        _add("outreach.enabled",                             config.outreach.enabled)
+
+        # Source health auto-suppression
+        _add("scoring.source_auto_disable",                  config.scoring.source_auto_disable)
 
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
             [(k, v, now) for k, v in seeds],
         )
         self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # LLM usage tracking
+    # ------------------------------------------------------------------
+
+    def record_llm_usage(self, model: str, input_tokens: int, output_tokens: int, calls: int) -> None:
+        """Upsert today's token usage for the given model (accumulated, not reset)."""
+        today = datetime.now(timezone.utc).date().isoformat()
+        self._conn.execute(
+            """
+            INSERT INTO llm_usage_log (date, model, input_tokens, output_tokens, call_count, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(date, model) DO UPDATE SET
+                input_tokens  = input_tokens  + excluded.input_tokens,
+                output_tokens = output_tokens + excluded.output_tokens,
+                call_count    = call_count    + excluded.call_count,
+                updated_at    = excluded.updated_at
+            """,
+            (today, model, input_tokens, output_tokens, calls, _now()),
+        )
+        self._conn.commit()
+
+    def get_llm_cost_summary(self) -> dict:
+        """Return token usage aggregated as today / this month / all-time + last 30 days."""
+        _IN_PRICE  = 0.80 / 1_000_000   # $ per token — Claude Haiku
+        _OUT_PRICE = 4.00 / 1_000_000
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        month = today[:7]  # "YYYY-MM"
+
+        try:
+            rows = self._conn.execute(
+                "SELECT date, model, input_tokens, output_tokens, call_count "
+                "FROM llm_usage_log ORDER BY date DESC"
+            ).fetchall()
+        except Exception:
+            rows = []
+
+        def _cost(i: int, o: int) -> float:
+            return round(i * _IN_PRICE + o * _OUT_PRICE, 4)
+
+        def _agg(subset) -> dict:
+            i = sum(r["input_tokens"]  for r in subset)
+            o = sum(r["output_tokens"] for r in subset)
+            c = sum(r["call_count"]    for r in subset)
+            return {"input_tokens": i, "output_tokens": o, "calls": c, "cost_usd": _cost(i, o)}
+
+        return {
+            "today":      _agg([r for r in rows if r["date"] == today]),
+            "this_month": _agg([r for r in rows if r["date"].startswith(month)]),
+            "all_time":   _agg(rows),
+            "daily": [
+                {
+                    "date":     r["date"],
+                    "calls":    r["call_count"],
+                    "cost_usd": _cost(r["input_tokens"], r["output_tokens"]),
+                }
+                for r in rows[:30]
+            ],
+        }
 
     # ------------------------------------------------------------------
     # Phase 4a.1: Structured resume
@@ -1256,6 +1353,7 @@ class DatabaseTracker:
         Eligibility criteria:
         - score >= limits.min_match_score (from settings, default 0.6)
         - status != 'disqualified'
+        - source is currently enabled in discovery.sources.* settings
         - no existing application row in any state for this job_id
         - per-company cap: max limits.max_per_company submitted/awaiting applications
           per company name in the last 30 days (0 = no cap; recruiter sources exempt)
@@ -1272,7 +1370,23 @@ class DatabaseTracker:
         ).fetchone()
         max_per_company: int = json.loads(cap_row["value"]) if cap_row else 1
 
+        # Build list of disabled discovery sources from settings
+        disabled_rows = self._conn.execute(
+            "SELECT key, value FROM settings WHERE key LIKE 'discovery.sources.%'"
+        ).fetchall()
+        disabled_sources = [
+            row["key"].removeprefix("discovery.sources.")
+            for row in disabled_rows
+            if json.loads(row["value"]) is False
+        ]
+
         rp = ",".join("?" * len(self._RECRUITER_SOURCES))  # recruiter placeholders
+        disabled_clause = ""
+        disabled_params: list = []
+        if disabled_sources:
+            dp = ",".join("?" * len(disabled_sources))
+            disabled_clause = f"AND j.source NOT IN ({dp})"
+            disabled_params = disabled_sources
 
         return self._conn.execute(
             f"""
@@ -1281,6 +1395,7 @@ class DatabaseTracker:
             WHERE j.score >= ?
               AND j.status != 'disqualified'
               AND j.canonical_job_id IS NULL
+              {disabled_clause}
               AND NOT EXISTS (
                   SELECT 1 FROM applications a WHERE a.job_id = j.id
               )
@@ -1314,6 +1429,7 @@ class DatabaseTracker:
             """,
             (
                 min_score,
+                *disabled_params,
                 max_per_company, *self._RECRUITER_SOURCES, max_per_company,  # per-company cap clause
                 *self._RECRUITER_SOURCES, *self._RECRUITER_SOURCES,           # best-per-company clause
                 limit,
@@ -1331,6 +1447,33 @@ class DatabaseTracker:
             """
         ).fetchone()
         return row["n"] if row else 0
+
+    def get_recent_company_application_counts(
+        self, recruiter_sources: tuple[str, ...], window_days: int = 30
+    ) -> dict[str, int]:
+        """Return {company: count} for submitted/awaiting_approval applications in the
+        last *window_days* days.  Used to seed the in-memory per-company cap counter
+        in the orchestrator so the cap is enforced within a single cycle even when
+        multiple jobs for the same company are fetched at once.
+
+        Recruiter sources (where 'company' is the agency, not the client) are excluded
+        from the returned dict so they are never capped.
+        """
+        rp = ",".join("?" * len(recruiter_sources))
+        rows = self._conn.execute(
+            f"""
+            SELECT j.company, COUNT(*) AS n
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state IN ('submitted', 'awaiting_approval')
+              AND a.last_updated >= datetime('now', '-{window_days} days')
+              AND j.company IS NOT NULL
+              AND j.source NOT IN ({rp})
+            GROUP BY j.company
+            """,
+            recruiter_sources,
+        ).fetchall()
+        return {row["company"]: row["n"] for row in rows}
 
     def get_needs_input_applications(self) -> list[sqlite3.Row]:
         """Return application rows in state 'needs_input', joined with job data."""

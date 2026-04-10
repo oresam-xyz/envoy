@@ -138,7 +138,8 @@ def select_projects(
         if isinstance(tech, list):
             tech = ", ".join(tech)
         favourite = " [FAVOURITE]" if item.get("favorite") else ""
-        desc = (item.get("description") or "")[:150]
+        # description is the short CV-facing text; fall back to readme excerpt if not set.
+        desc = (item.get("description") or item.get("readme") or "")[:150]
         lines.append(
             f"{idx}. {item.get('title', 'Untitled')}{favourite}\n"
             f"   Tech: {tech}\n"
@@ -196,7 +197,8 @@ def select_projects(
             "year": year,
             "name": item.get("title", ""),
             "url": item.get("url") or "",
-            "description": (item.get("description") or "")[:200],
+            # description is the short CV-facing text; fall back to readme excerpt if needed.
+            "description": (item.get("description") or item.get("readme") or "")[:200],
         })
 
     return render_items

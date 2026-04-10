@@ -25,7 +25,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     """
     from envoy.candidate.profile import load_profile
     from envoy.candidate.salary import compute_and_store_floor_conversions, refresh_due
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import build_llm_client
     from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
     from envoy.scoring.disqualifiers import check_disqualifiers
     from envoy.scoring.utils import row_to_job, row_to_company
@@ -48,8 +48,27 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     logger.info("rescore_stale: %d stale job(s) to process", len(rows))
 
     floor_cache = {k: v[0] for k, v in db.get_salary_floor_conversions().items()}
-    llm = LLMClient(config.llm.base_url, config.llm.model)
-    rescored = disqualified = 0
+    llm = build_llm_client(config)
+    if llm is None:
+        logger.warning("rescore_stale: no LLM available — skipping")
+        return {"rescored": 0, "disqualified": 0, "suppressed": 0}
+
+    # Build suppressed source set (only when auto-disable is enabled)
+    suppressed_sources: set[str] = set()
+    if getattr(config.scoring, "source_auto_disable", False):
+        min_score = config.limits.min_match_score
+        health = db.get_source_health(min_score, min_sample=200)
+        suppressed_sources = {h["source"] for h in health if h["pct_below_threshold"] >= 70.0}
+        if suppressed_sources:
+            logger.info("Source suppression active for: %s", sorted(suppressed_sources))
+            all_settings = db.get_settings()
+            for src in suppressed_sources:
+                key = f"discovery.sources.{src}"
+                if all_settings.get(key, True) is not False:
+                    db.set_setting(key, False)
+                    logger.info("Auto-disabled discovery source: %s", src)
+
+    rescored = disqualified = suppressed = 0
 
     total = len(rows)
     from envoy.events import emit
@@ -58,6 +77,14 @@ def rescore_stale(config, db, force: bool = False) -> dict:
         try:
             job = row_to_job(row)
             company = row_to_company(row)
+
+            if job.source in suppressed_sources:
+                logger.debug(
+                    "Skipping LLM score for suppressed source=%s job_id=%d",
+                    job.source, row["id"],
+                )
+                suppressed += 1
+                continue
 
             is_disq, reason = check_disqualifiers(job, company, profile, floor_cache)
             if is_disq:
@@ -112,5 +139,20 @@ def rescore_stale(config, db, force: bool = False) -> dict:
         except Exception:
             logger.exception("rescore_stale: failed for job id=%d", row["id"])
 
-    logger.info("rescore_stale: rescored=%d disqualified=%d", rescored, disqualified)
-    return {"rescored": rescored, "disqualified": disqualified}
+    # Flush token usage to DB (Claude only — Ollama has no token accounting)
+    from envoy.llm.client import ClaudeClient
+    if isinstance(llm, ClaudeClient):
+        u = llm.session_usage
+        if u["calls"] > 0:
+            db.record_llm_usage(u["model"], u["input_tokens"], u["output_tokens"], u["calls"])
+            logger.info(
+                "rescore_stale: LLM spend — %d calls, %d in / %d out tokens, est. $%.4f",
+                u["calls"], u["input_tokens"], u["output_tokens"],
+                u["input_tokens"] * 0.80 / 1e6 + u["output_tokens"] * 4.00 / 1e6,
+            )
+
+    logger.info(
+        "rescore_stale: rescored=%d disqualified=%d suppressed=%d",
+        rescored, disqualified, suppressed,
+    )
+    return {"rescored": rescored, "disqualified": disqualified, "suppressed": suppressed}

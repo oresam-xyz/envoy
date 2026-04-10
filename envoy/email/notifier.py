@@ -36,6 +36,10 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "pph_match":          ("💼", "PPH Match",            False),
     # Application runner — persistent Chrome session expired for a board
     "session_expired":    ("🔑", "Session Expired",      False),
+    # Application runner — auto-submit completed successfully
+    "submitted":          ("✈️", "Application Submitted", False),
+    # Application runner — ATS blocked during submission
+    "ats_blocked":        ("🚫", "ATS Blocked",           False),
 }
 
 # Silent categories — never post

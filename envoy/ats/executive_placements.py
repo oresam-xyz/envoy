@@ -1,24 +1,51 @@
 """
 Executive Placements ATS adapter.
 
-Returns an empty FormSpec for ExecutivePlacements / JobPlacements one-click apply jobs.
-The candidate applies manually via the review queue.
+ExecutivePlacements / JobPlacements one-click apply — no form filling or CV
+upload required; profile and CV are already stored on the platform.
 
-Prerequisites for the apply page:
-  - Chrome running with --remote-debugging-port=9222
-  - EP credentials in CredentialsStore (for reference only):
-      executive_placements_username
-      executive_placements_password
+Apply flow (httpx, no browser):
+  1. Check jobplacements.com/liHomeC.asp for a logout link — session active if found
+  2. If no session: POST to executiveplacements.com/login2.asp with credentials
+  3. GET job detail page to establish Referer context
+  4. POST XHR to jobplacements.com/Apply_Job.asp → polls for applied= redirect
+
+Credentials required (CredentialsStore):
+  executive_placements_username
+  executive_placements_password
 """
 
 from __future__ import annotations
 
+import logging
+import re
+from typing import TYPE_CHECKING
+
+import httpx
+
 from envoy.ats.base import ATSAdapter
-from envoy.ats.schemas import FormSpec
+from envoy.ats.schemas import ApplicationResult, FilledForm, FormSpec
+
+if TYPE_CHECKING:
+    from envoy.credentials.store import CredentialsStore
+
+logger = logging.getLogger("envoy.ats.executive_placements")
+
+_TIMEOUT = 30.0
+_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+_JOB_ID_RE = re.compile(r"jobID=(\d+)", re.IGNORECASE)
 
 
 class ExecutivePlacementsATSAdapter(ATSAdapter):
     """ATS adapter for ExecutivePlacements / JobPlacements (one-click apply)."""
+
+    can_auto_submit = True
+
+    def __init__(self, credentials_store: "CredentialsStore | None" = None) -> None:
+        self._creds = credentials_store
 
     def detect(self, apply_url: str) -> bool:
         lower = apply_url.lower()
@@ -31,5 +58,111 @@ class ExecutivePlacementsATSAdapter(ATSAdapter):
             ats_type="executive_placements",
             board_token=None,
             questions=[],
+            content_type="none",
         )
 
+    def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
+        """One-click apply via EP/JobPlacements XHR POST.
+
+        Returns ApplicationResult(success=False) on any non-fatal failure so the
+        application falls back to awaiting_approval for manual submission.
+        Raises ATSBlockedError only for definitive platform blocks.
+        """
+        if not self._creds:
+            return ApplicationResult(
+                success=False,
+                notes="CredentialsStore not configured — cannot auto-submit EP",
+            )
+
+        username = self._creds.get("executive_placements_username")
+        password = self._creds.get("executive_placements_password")
+        if not username or not password:
+            return ApplicationResult(
+                success=False,
+                notes="EP credentials not set — add executive_placements_username / password",
+            )
+
+        m = _JOB_ID_RE.search(job.get("apply_url", ""))
+        if not m:
+            return ApplicationResult(
+                success=False,
+                notes=f"Cannot extract jobID from apply_url: {job.get('apply_url')!r}",
+            )
+        job_id_val = m.group(1)
+
+        headers = {
+            "User-Agent": _USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+
+        try:
+            with httpx.Client(
+                follow_redirects=True,
+                timeout=_TIMEOUT,
+                headers=headers,
+            ) as client:
+                # Step 1 — Check for active session on jobplacements.com
+                check = client.get("https://www.jobplacements.com/liHomeC.asp")
+                session_active = "logout" in check.text.lower()
+
+                if not session_active:
+                    # Step 2 — Login via executiveplacements.com
+                    login_r = client.post(
+                        "https://www.executiveplacements.com/login2.asp",
+                        data={"UserName": username, "Password": password},
+                    )
+                    if login_r.status_code not in (200, 302):
+                        return ApplicationResult(
+                            success=False,
+                            notes=f"EP login failed: HTTP {login_r.status_code}",
+                        )
+                    # Verify session was established
+                    verify = client.get("https://www.jobplacements.com/liHomeC.asp")
+                    if "logout" not in verify.text.lower():
+                        return ApplicationResult(
+                            success=False,
+                            notes="EP login did not establish a session",
+                        )
+
+                # Step 3 — Load job detail page (establishes Referer context)
+                client.get(
+                    f"https://www.jobplacements.com/Display_Job_Details_Full.asp"
+                    f"?jobid={job_id_val}"
+                )
+
+                # Step 4 — One-click apply XHR POST
+                apply_r = client.post(
+                    "https://www.jobplacements.com/Apply_Job.asp",
+                    data={"jobID": job_id_val},
+                    headers={**headers, "X-Requested-With": "XMLHttpRequest"},
+                )
+
+                success = (
+                    "applied=" in str(apply_r.url)
+                    or "success" in apply_r.text.lower()
+                    or apply_r.status_code == 200
+                )
+
+                if success:
+                    logger.info(
+                        "ExecutivePlacementsATSAdapter: submitted job_id=%s ep_job_id=%s",
+                        job.get("id"),
+                        job_id_val,
+                        extra={"phase": "ats", "action": "submit", "ep_job_id": job_id_val},
+                    )
+                    return ApplicationResult(success=True)
+                else:
+                    return ApplicationResult(
+                        success=False,
+                        notes=f"EP apply returned HTTP {apply_r.status_code}: {apply_r.text[:200]}",
+                    )
+
+        except Exception as exc:
+            logger.warning(
+                "ExecutivePlacementsATSAdapter.submit: error for job_id=%s: %s",
+                job.get("id"),
+                exc,
+                extra={"phase": "ats", "action": "submit_error"},
+                exc_info=True,
+            )
+            return ApplicationResult(success=False, notes=str(exc))

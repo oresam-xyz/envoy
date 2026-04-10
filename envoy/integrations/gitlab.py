@@ -132,7 +132,7 @@ class GitLabClient:
         }
         description = project.get("description")
         if description:
-            result["summary"] = description
+            result["description"] = description
         return result
 
     def fetch_namespace_projects(self, namespace: str) -> tuple[list[dict], list[str]]:
@@ -171,7 +171,7 @@ class GitLabClient:
                     )
                     portfolio = self._project_to_portfolio(p, langs)
                     if readme:
-                        portfolio["description"] = readme
+                        portfolio["readme"] = readme
                     result.append(portfolio)
                     time.sleep(1)  # respect GitLab unauthenticated rate limit
                 unique_langs = [
@@ -206,6 +206,6 @@ class GitLabClient:
 
         result = self._project_to_portfolio(project, langs)
         if readme:
-            result["description"] = readme
+            result["readme"] = readme
 
         return result

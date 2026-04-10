@@ -11,7 +11,7 @@ const kpis = computed(() => {
   if (!d) return []
   return [
     { label: 'Discovered', value: d.discovered, sub: null },
-    { label: 'Qualifying', value: d.qualifying, sub: 'meet score threshold' },
+    { label: 'Qualifying', value: d.scored === d.discovered ? d.qualifying : `${d.qualifying} / ${d.scored}`, sub: d.scored === d.discovered ? null : 'of scored jobs' },
     { label: 'Applied', value: d.applied, sub: null },
     { label: 'Responses', value: d.responses, sub: `${(d.response_rate * 100).toFixed(1)}% response rate` },
     { label: 'Interviews', value: d.interviews, sub: null },

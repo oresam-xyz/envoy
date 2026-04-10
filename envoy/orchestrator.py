@@ -30,8 +30,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import httpx
-
 from envoy.application.runner import ApplicationRunner
 from envoy.ats.careerjunction import CareerJunctionATSAdapter
 from envoy.ats.email import EmailATSAdapter
@@ -59,7 +57,7 @@ from envoy.database.migration import apply_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
 from envoy.enrichment.providers.contact_lookup import run_hn_contact_lookup
-from envoy.llm.client import LLMClient
+from envoy.llm.client import build_llm_client
 from envoy.logging_setup import setup_logging
 from envoy.discovery.adapters.hn_drafter import run_hn_outreach_drafts
 from envoy.scoring.rescore import rescore_stale
@@ -73,7 +71,7 @@ logger = logging.getLogger("envoy.orchestrator")
 # systemd timer units so the daemon only handles discovery-adjacent work.
 _DAEMON_DEFAULT_STEPS: frozenset[str] = frozenset({
     "discovery", "pph_notify", "hn_contact_lookup", "hn_outreach_drafts",
-    "github_monitor",
+    "github_monitor", "gitlab_monitor", "outreach",
 })
 
 
@@ -195,34 +193,23 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # LLM — optional; disabled if Ollama is unreachable
-        self._llm: LLMClient | None = None
-        try:
-            httpx.get(config.llm.base_url + "/api/tags", timeout=3.0)
-            self._llm = LLMClient(config.llm.base_url, config.llm.model)
-            logger.info(
-                "LLM connected",
-                extra={"phase": "orchestrator", "action": "llm_init", "model": config.llm.model},
-            )
-        except Exception:
-            logger.warning(
-                "Ollama unreachable — LLM features disabled",
-                extra={"phase": "orchestrator", "action": "llm_init"},
-            )
+        # LLM — Claude Haiku if API key set, local Ollama otherwise, None if neither available
+        self._llm = build_llm_client(config, self._credentials_store)
 
         # Browser + CAPTCHA infrastructure
         self._browser = BrowserManager(config)
         _captcha = CaptchaSolver()
-        _gmail = self._init_gmail_client()
+        self._gmail = self._init_gmail_client()
 
         # ATS adapters — explicit list, not auto-discovered
+        _candidate_email = None  # resolved lazily from profile when needed
         self._adapters = [
             MockBoardATSAdapter(),
             GreenhouseAdapter(),
             LeverATSAdapter(),
             SmartRecruitersATSAdapter(self._browser),
             CareerJunctionATSAdapter(self._browser),
-            ExecutivePlacementsATSAdapter(),
+            ExecutivePlacementsATSAdapter(credentials_store=self._credentials_store),
             PNetATSAdapter(),
             EmergeATSAdapter(self._browser),
             HireResolveATSAdapter(),
@@ -232,7 +219,10 @@ class Orchestrator:
             UpworkATSAdapter(),
             IndeedATSAdapter(),
             WorkdayATSAdapter(self._browser),
-            EmailATSAdapter(),
+            EmailATSAdapter(
+                gmail_client=self._gmail,
+                candidate_email=_candidate_email,  # patched at apply time — see _apply_to_candidates
+            ),
         ]
 
         # Discord notifier — optional; skipped if webhook not configured
@@ -367,11 +357,63 @@ class Orchestrator:
                         "GitHub monitor complete",
                         extra={"phase": "orchestrator", "action": "github_monitor_ok", **gh_summary},
                     )
+                    # Enrich VCS-seeded stubs that have never been enriched.
+                    # Runs unconditionally (not just when seeded_new_orgs > 0) so that
+                    # stubs from prior runs that missed enrichment are picked up gradually.
+                    enriched = self._enrich_unenriched_vcs_companies()
+                    if enriched:
+                        logger.info(
+                            "Enriched %d unenriched VCS company stub(s)",
+                            enriched,
+                            extra={"phase": "orchestrator", "action": "vcs_stub_enrichment", "enriched": enriched},
+                        )
                 except Exception as exc:
                     self._tracker.add_error("github_monitor", str(exc))
                     logger.exception(
                         "GitHub monitor failed",
                         extra={"phase": "orchestrator", "action": "github_monitor_error"},
+                    )
+
+            # GitLab org monitor — pre-hiring signals from group activity
+            if _should("gitlab_monitor"):
+                self._tracker.start_stage("gitlab_monitor")
+                try:
+                    from envoy.gitlab.monitor import GitLabMonitor
+                    gl_summary = GitLabMonitor(
+                        self._config, self._db, self._credentials_store
+                    ).run()
+                    logger.info(
+                        "GitLab monitor complete",
+                        extra={"phase": "orchestrator", "action": "gitlab_monitor_ok", **gl_summary},
+                    )
+                except Exception as exc:
+                    self._tracker.add_error("gitlab_monitor", str(exc))
+                    logger.exception(
+                        "GitLab monitor failed",
+                        extra={"phase": "orchestrator", "action": "gitlab_monitor_error"},
+                    )
+
+            # Proactive outreach — VCS signal-triggered cold email drafts
+            if _should("outreach") and self._llm is not None:
+                self._tracker.start_stage("outreach")
+                try:
+                    from envoy.outreach.engine import OutreachEngine
+                    outreach_summary = OutreachEngine(
+                        self._config,
+                        self._db,
+                        self._credentials_store,
+                        self._candidate,
+                        self._llm,
+                    ).run()
+                    logger.info(
+                        "Outreach engine complete",
+                        extra={"phase": "orchestrator", "action": "outreach_ok", **outreach_summary},
+                    )
+                except Exception as exc:
+                    self._tracker.add_error("outreach", str(exc))
+                    logger.exception(
+                        "Outreach engine failed",
+                        extra={"phase": "orchestrator", "action": "outreach_error"},
                     )
 
             # PPH high-score match notifications
@@ -411,7 +453,22 @@ class Orchestrator:
                         extra={"phase": "orchestrator", "action": "no_profile"},
                     )
                 else:
-                    runner = ApplicationRunner(self._db, candidate, self._adapters, self._llm, self._notifier)
+                    # Patch EmailATSAdapter with the candidate's email address now
+                    # that the profile is loaded (it's None at adapter-init time).
+                    from envoy.ats.email import EmailATSAdapter as _EmailATSAdapter
+                    for _a in self._adapters:
+                        if isinstance(_a, _EmailATSAdapter):
+                            _a._candidate_email = candidate.email
+                            break
+
+                    runner = ApplicationRunner(
+                        self._db,
+                        candidate,
+                        self._adapters,
+                        self._llm,
+                        self._notifier,
+                        config=self._config.limits,
+                    )
 
                     if _should("retry"):
                         self._tracker.start_stage("retry")
@@ -482,6 +539,77 @@ class Orchestrator:
     def _rescore_stale(self, force: bool = False) -> dict:
         """Re-score jobs that are new, expired, or whose candidate hash has changed."""
         return rescore_stale(self._config, self._db, force=force)
+
+    def _enrich_unenriched_vcs_companies(self, max_per_run: int = 10) -> int:
+        """Run web_search enrichment on VCS-seeded company stubs that have never been enriched.
+
+        Seeded stubs bypass resolve_company() so they never hit the normal enrichment
+        trigger. This method provides a gradual rolling backfill — cap at 10 per run
+        so the monitor stage doesn't balloon into a 10-minute enrichment batch.
+
+        Only targets companies that came from VCS seeding (github_org or gitlab_org set)
+        and have last_refreshed IS NULL. Stops gracefully if all providers are unavailable.
+        """
+        rows = self._db._conn.execute(
+            """
+            SELECT * FROM companies
+            WHERE last_refreshed IS NULL
+              AND (
+                  (github_org IS NOT NULL AND github_org != '')
+                  OR (gitlab_org IS NOT NULL AND gitlab_org != '')
+              )
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (max_per_run,),
+        ).fetchall()
+
+        if not rows:
+            return 0
+
+        from envoy.enrichment.runner import EnrichmentRunner
+        from envoy.discovery.company import _row_to_company
+        from envoy.discovery.dedup import normalise_company_name
+
+        runner = EnrichmentRunner(self._config, self._credentials_store)
+        if not runner._providers:
+            return 0  # no providers enabled — skip silently
+
+        enriched = 0
+        for row in rows:
+            company = _row_to_company(row)
+            try:
+                results = runner.enrich(company)
+                company_data = company.model_dump(mode="json", exclude={"id"})
+                company_data["normalised_name"] = normalise_company_name(company.name)
+                self._db.upsert_company(company_data)
+                if company.id is not None:
+                    for result in results:
+                        signals_found = (
+                            len(company.risk_signals)
+                            if result.success and isinstance(company.risk_signals, list)
+                            else None
+                        )
+                        self._db.log_enrichment_run(
+                            company_id=company.id,
+                            provider=result.provider,
+                            success=result.success,
+                            signals_found=signals_found,
+                            fields_updated=result.fields_updated or None,
+                            error=result.error,
+                            duration_ms=result.duration_ms,
+                        )
+                enriched += 1
+            except Exception:
+                logger.warning(
+                    "Enrichment failed for VCS stub %r (id=%s)",
+                    company.name,
+                    company.id,
+                    exc_info=True,
+                    extra={"phase": "orchestrator", "action": "vcs_stub_enrichment_error"},
+                )
+
+        return enriched
 
     # ------------------------------------------------------------------
     # Steps
@@ -558,11 +686,88 @@ class Orchestrator:
         needs_input = 0
         failed = 0
 
+        # Load bid budgets once per cycle. Only bid-limited platforms have a row.
+        # This in-memory cache is decremented as applications are prepped so that
+        # multiple jobs from the same platform in one cycle are each charged.
+        bid_budgets: dict[str, int] = {}
+        try:
+            for row in self._db.get_all_bid_budgets():
+                # get_bid_budget() handles period auto-reset; we call it per-platform
+                # here so the reset logic runs before we read the remaining count.
+                budget = self._db.get_bid_budget(row["platform"])
+                if budget is not None:
+                    bid_budgets[row["platform"]] = budget["proposals_remaining"]
+        except Exception:
+            logger.warning(
+                "Failed to load bid budgets — skipping bid-limit checks this cycle",
+                exc_info=True,
+                extra={"phase": "orchestrator", "action": "bid_budget_load_error"},
+            )
+
+        # Per-company application cap — enforced in-memory so the limit applies within
+        # a single cycle even when multiple jobs for the same company were fetched at
+        # once (the SQL cap in get_applicable_jobs only sees committed DB state).
+        # Seeded from the DB with existing submitted/awaiting_approval counts.
+        max_per_company: int = self._config.limits.max_per_company
+        _recruiter_sources = DatabaseTracker._RECRUITER_SOURCES
+        company_app_counts: dict[str, int] = {}
+        if max_per_company > 0:
+            try:
+                company_app_counts = self._db.get_recent_company_application_counts(
+                    _recruiter_sources
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to load company application counts — per-company cap not enforced this cycle",
+                    exc_info=True,
+                    extra={"phase": "orchestrator", "action": "company_cap_load_error"},
+                )
+
         delay_min = self._config.limits.submission_delay_min_seconds
         delay_max = self._config.limits.submission_delay_max_seconds
 
         for i, job in enumerate(jobs):
             job_id = job["id"]
+            ats_type = job["ats_type"] or ""
+            company = job["company"]
+            source = job["source"] or ""
+
+            # Skip if this platform's proposal budget is exhausted for the period.
+            if ats_type in bid_budgets and bid_budgets[ats_type] <= 0:
+                logger.info(
+                    "Bid budget exhausted for platform=%s — skipping job_id=%s",
+                    ats_type,
+                    job_id,
+                    extra={
+                        "phase": "orchestrator",
+                        "action": "bid_budget_skip",
+                        "platform": ats_type,
+                        "job_id": job_id,
+                    },
+                )
+                continue
+
+            # Skip if per-company cap is reached for this cycle.
+            if (
+                max_per_company > 0
+                and company
+                and source not in _recruiter_sources
+                and company_app_counts.get(company, 0) >= max_per_company
+            ):
+                logger.info(
+                    "Per-company cap reached for company=%r — skipping job_id=%s",
+                    company,
+                    job_id,
+                    extra={
+                        "phase": "orchestrator",
+                        "action": "company_cap_skip",
+                        "company": company,
+                        "cap": max_per_company,
+                        "job_id": job_id,
+                    },
+                )
+                continue
+
             try:
                 self._db.create_application(job_id)
                 result = runner.run(job_id)
@@ -572,6 +777,34 @@ class Orchestrator:
                 )
                 if result == "submitted":
                     applied += 1
+                    if max_per_company > 0 and company and source not in _recruiter_sources:
+                        company_app_counts[company] = company_app_counts.get(company, 0) + 1
+                elif result == "awaiting_approval":
+                    # Proposal prepped — count against per-company cap and consume one bid.
+                    if max_per_company > 0 and company and source not in _recruiter_sources:
+                        company_app_counts[company] = company_app_counts.get(company, 0) + 1
+                    if ats_type in bid_budgets:
+                        try:
+                            self._db.decrement_bid(ats_type)
+                            bid_budgets[ats_type] = max(0, bid_budgets[ats_type] - 1)
+                            logger.info(
+                                "Bid decremented for platform=%s — %d remaining",
+                                ats_type,
+                                bid_budgets[ats_type],
+                                extra={
+                                    "phase": "orchestrator",
+                                    "action": "bid_decremented",
+                                    "platform": ats_type,
+                                    "remaining": bid_budgets[ats_type],
+                                },
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Failed to decrement bid for platform=%s job_id=%s",
+                                ats_type,
+                                job_id,
+                                exc_info=True,
+                            )
                 elif result == "needs_input":
                     needs_input += 1
                 elif result == "unknown_ats":
@@ -605,7 +838,7 @@ class Orchestrator:
 _VALID_STEPS = frozenset({
     "discovery", "scoring", "pph_notify",
     "hn_contact_lookup", "hn_outreach_drafts",
-    "retry", "applying", "offerzen", "github_monitor",
+    "retry", "applying", "offerzen", "github_monitor", "gitlab_monitor", "outreach",
 })
 
 

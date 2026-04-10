@@ -38,6 +38,7 @@ class LimitsConfig(BaseModel):
     # 0 = no per-company limit; recruiter sources always exempt
     submission_delay_min_seconds: Annotated[int, Field(ge=0, le=300)] = 45
     submission_delay_max_seconds: Annotated[int, Field(ge=0, le=600)] = 90
+    auto_submit_enabled: bool = False
 
 
 class PollingConfig(BaseModel):
@@ -234,12 +235,16 @@ class ScoringWeightsConfig(BaseModel):
     extension_likelihood:  float = 0.20
     ir35_penalty:          float = 0.15
     client_type:           float = 0.05
+    # LLM profile scoring blend: final = fit*(1-w) + interview*w
+    # 0.0 = pure skill fit, 1.0 = pure interview probability. Default 0.7.
+    interview_weight: float = 0.7
 
 
 class ScoringConfig(BaseModel):
     company_job_blend: float = 0.5  # final = blend*company + (1-blend)*job
     weights: ScoringWeightsConfig = Field(default_factory=ScoringWeightsConfig)
     score_ttl_days: int = 14  # re-score jobs older than this many days
+    source_auto_disable: bool = False  # skip LLM scoring for sources where ≥70% of jobs score below threshold
 
 
 class LLMConfig(BaseModel):
@@ -263,7 +268,25 @@ class GitHubMonitorConfig(BaseModel):
     enabled: bool = False        # off until github_token credential is set
     poll_interval_hours: int = 24
     max_orgs_per_run: int = 200
-    org_retry_days: int = 30     # re-attempt org discovery after N days
+    org_retry_days: int = 14     # re-attempt org discovery after N days (was 30)
+    seed_enabled: bool = True    # seed new company stubs from GitHub repo search
+    seed_interval_days: int = 7  # re-seed at most once per week
+    seed_max_new_orgs: int = 50  # cap new stubs per seed run
+    seed_min_repos: int = 5      # minimum public_repos for an org to qualify
+
+
+class GitLabMonitorConfig(BaseModel):
+    enabled: bool = False
+    poll_interval_hours: int = 24
+    max_orgs_per_run: int = 200
+    org_retry_days: int = 30
+
+
+class OutreachConfig(BaseModel):
+    enabled: bool = False
+    min_signal_confidence: float = 0.75   # MemberEvent (0.75) or skill-match CreateEvent (0.85)
+    min_company_score: float = 0.5        # company_match_score gate
+    outreach_cooldown_days: int = 90      # skip if outreach job exists within N days
 
 
 class AppConfig(BaseModel):
@@ -278,6 +301,8 @@ class AppConfig(BaseModel):
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     offerzen: OfferZenConfig = Field(default_factory=OfferZenConfig)
     github_monitor: GitHubMonitorConfig = Field(default_factory=GitHubMonitorConfig)
+    gitlab_monitor: GitLabMonitorConfig = Field(default_factory=GitLabMonitorConfig)
+    outreach: OutreachConfig = Field(default_factory=OutreachConfig)
 
 
 def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfig:
@@ -302,10 +327,12 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     cfg.scoring.weights.salary             = get("scoring.weights.salary",             cfg.scoring.weights.salary)
     cfg.scoring.weights.recency            = get("scoring.weights.recency",            cfg.scoring.weights.recency)
     cfg.scoring.weights.remote             = get("scoring.weights.remote",             cfg.scoring.weights.remote)
+    cfg.scoring.weights.interview_weight   = get("scoring.weights.interview_weight",   cfg.scoring.weights.interview_weight)
 
     # Limits
     cfg.limits.max_applications_per_day    = get("limits.max_applications_per_day",    cfg.limits.max_applications_per_day)
     cfg.limits.min_match_score             = get("limits.min_match_score",             cfg.limits.min_match_score)
+    cfg.limits.auto_submit_enabled         = get("limits.auto_submit_enabled",         cfg.limits.auto_submit_enabled)
     cfg.limits.max_per_company             = get("limits.max_per_company",             cfg.limits.max_per_company)
     cfg.limits.submission_delay_min_seconds = get("limits.submission_delay_min_seconds", cfg.limits.submission_delay_min_seconds)
     cfg.limits.submission_delay_max_seconds = get("limits.submission_delay_max_seconds", cfg.limits.submission_delay_max_seconds)
@@ -349,7 +376,17 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     cfg.email.classifier_llm_fallback                = get("email.classifier.llm_fallback",                cfg.email.classifier_llm_fallback)
 
     # GitHub monitor
-    cfg.github_monitor.enabled = get("github_monitor.enabled", cfg.github_monitor.enabled)
+    cfg.github_monitor.enabled      = get("github_monitor.enabled",      cfg.github_monitor.enabled)
+    cfg.github_monitor.seed_enabled = get("github_monitor.seed_enabled",  cfg.github_monitor.seed_enabled)
+
+    # GitLab monitor
+    cfg.gitlab_monitor.enabled = get("gitlab_monitor.enabled", cfg.gitlab_monitor.enabled)
+
+    # Proactive outreach
+    cfg.outreach.enabled = get("outreach.enabled", cfg.outreach.enabled)
+
+    # Source health auto-suppression
+    cfg.scoring.source_auto_disable = get("scoring.source_auto_disable", cfg.scoring.source_auto_disable)
 
     return cfg
 

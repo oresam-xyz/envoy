@@ -41,10 +41,15 @@ from datetime import datetime, timezone, timedelta
 import httpx
 from bs4 import BeautifulSoup
 
+from typing import TYPE_CHECKING
+
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
+
+if TYPE_CHECKING:
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.discovery.adapters.peopleperhour")
 
@@ -170,9 +175,18 @@ class PeoplePerHourAdapter(BaseDiscoveryAdapter):
 
     name = "peopleperhour"
 
-    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        db: "DatabaseTracker | None" = None,
+        llm: "LLMClient | None" = None,
+    ) -> None:
         self._config = config
         self._db = db
+        self._resolver = None
+        if db is not None:
+            from envoy.discovery.slug_resolver import SlugResolver
+            self._resolver = SlugResolver("peopleperhour", db, llm)
         self._client = httpx.Client(
             headers={
                 "User-Agent": _USER_AGENT,
@@ -195,13 +209,23 @@ class PeoplePerHourAdapter(BaseDiscoveryAdapter):
     def fetch(self) -> list[Job]:
         pph_cfg = self._config.discovery.peopleperhour
 
+        if self._resolver is not None:
+            from envoy.candidate.profile import load_profile
+            profile = load_profile(self._db)
+            if profile and profile.roles:
+                categories = self._resolver.get_slugs(profile)
+            else:
+                categories = list(_TECH_CATEGORIES)
+        else:
+            categories = list(_TECH_CATEGORIES)
+
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
-        for i, category in enumerate(_TECH_CATEGORIES, 1):
+        for i, category in enumerate(categories, 1):
             logger.info(
                 "PeoplePerHour: scraping category '%s' (%d/%d)",
-                category, i, len(_TECH_CATEGORIES),
+                category, i, len(categories),
                 extra={"phase": "discovery", "action": "category_scrape"},
             )
             cat_jobs = self._fetch_category(category, pph_cfg.max_pages, pph_cfg.max_jobs)

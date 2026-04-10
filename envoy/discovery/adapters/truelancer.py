@@ -42,10 +42,15 @@ from datetime import datetime, timezone
 
 import httpx
 
+from typing import TYPE_CHECKING
+
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
+
+if TYPE_CHECKING:
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.discovery.adapters.truelancer")
 
@@ -145,9 +150,18 @@ class TruelancerAdapter(BaseDiscoveryAdapter):
 
     name = "truelancer"
 
-    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        db: "DatabaseTracker | None" = None,
+        llm: "LLMClient | None" = None,
+    ) -> None:
         self._config = config
         self._db = db
+        self._resolver = None
+        if db is not None:
+            from envoy.discovery.slug_resolver import SlugResolver
+            self._resolver = SlugResolver("truelancer", db, llm)
         self._client = httpx.Client(
             headers={
                 "User-Agent": _USER_AGENT,
@@ -169,14 +183,26 @@ class TruelancerAdapter(BaseDiscoveryAdapter):
 
     def fetch(self) -> list[Job]:
         cfg = self._config.discovery.truelancer
-        roles = self._get_search_terms()
-        if not roles:
-            return []
 
-        slugs = _keywords_to_slugs(roles)
+        if self._resolver is not None:
+            from envoy.candidate.profile import load_profile
+            profile = load_profile(self._db)
+            if not profile or not profile.roles:
+                logger.warning(
+                    "Truelancer: no profile/roles available — skipping",
+                    extra={"phase": "discovery", "action": "fetch_skip"},
+                )
+                return []
+            slugs = self._resolver.get_slugs(profile)
+        else:
+            roles = self._get_search_terms()
+            if not roles:
+                return []
+            slugs = _keywords_to_slugs(roles)
+
         logger.info(
-            "Truelancer: mapped %d role terms → %d skill slugs",
-            len(roles), len(slugs),
+            "Truelancer: searching %d skill slugs",
+            len(slugs),
             extra={"phase": "discovery", "action": "slug_map"},
         )
 

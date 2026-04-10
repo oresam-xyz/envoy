@@ -32,7 +32,7 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   interview_slot:  'Interview Slot',
   session_expired: 'Session Expired',
   ats_blocked:     'ATS Blocked',
-  blocked_app:     'Blocked',
+  blocked_app:     'Missing Answer',
   pending_approval:'Pending Approval',
   attention_email: 'Email',
 }
@@ -233,6 +233,7 @@ function showToast(msg: string) {
 function openItem(item: QueueItem) {
   selected.value = item
   pendingAppDetail.value = null
+  draftAnswers.value = {}
 
   if (isDraft(item)) {
     const r = asReview(item)
@@ -240,6 +241,9 @@ function openItem(item: QueueItem) {
     editedTo.value      = p?.to      as string ?? ''
     editedSubject.value = p?.subject as string ?? ''
     editedBody.value    = p?.body    as string ?? ''
+  } else if (item.kind === 'blocked_app') {
+    // Pre-initialise every key so Vue 3 reactivity tracks mutations reliably
+    asBlocked(item).blocked_questions.forEach(q => { draftAnswers.value[q.id] = '' })
   } else if (item.kind === 'pending_approval') {
     const p = asPending(item)
     pendingDetailLoading.value = true
@@ -332,10 +336,15 @@ async function resolveBlocked() {
   try {
     const b = asBlocked(selected.value)
     const answers = b.blocked_questions
-      .filter(q => draftAnswers.value[q.id]?.trim())
-      .map(q => ({ blocked_question_id: q.id, answer: draftAnswers.value[q.id].trim(), action: 'accept' }))
+      .map(q => {
+        const typed = draftAnswers.value[q.id]?.trim() ?? ''
+        // If the user left the field blank but there's a suggestion, use it
+        const answer = typed || q.suggested_answer?.trim() || ''
+        return answer ? { blocked_question_id: q.id, answer, action: 'accept' } : null
+      })
+      .filter(Boolean) as { blocked_question_id: number; answer: string; action: string }[]
 
-    if (!answers.length) { showToast('No answers entered'); return }
+    if (!answers.length) { showToast('Enter or accept an answer for at least one question'); return }
 
     const r = await fetch(`/api/applications/${b.id}/resolve`, {
       method: 'POST',
@@ -471,7 +480,7 @@ onMounted(fetchAll)
           >
             <option value="">All kinds</option>
             <option value="pending_approval">Pending Approval</option>
-            <option value="blocked_app">Blocked</option>
+            <option value="blocked_app">Missing Answer</option>
             <option value="ats_blocked">ATS Blocked</option>
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
@@ -602,7 +611,8 @@ onMounted(fetchAll)
     <transition name="slide">
       <div
         v-if="selected"
-        class="w-96 shrink-0 border-l border-cyan-900/40 bg-gray-900/60 flex flex-col overflow-hidden"
+        class="shrink-0 border-l border-cyan-900/40 bg-gray-900/60 flex flex-col overflow-hidden"
+        :class="selected.kind === 'blocked_app' ? 'w-[520px]' : 'w-96'"
       >
         <!-- Panel header -->
         <div class="px-5 py-4 border-b border-gray-800 flex items-center justify-between shrink-0">
@@ -656,23 +666,44 @@ onMounted(fetchAll)
             <div>
               <div class="font-cyber text-gray-100">{{ asBlocked(selected).job_title }}</div>
               <div class="text-xs font-mono text-gray-500 mt-0.5">@ {{ asBlocked(selected).company_name }}</div>
+              <div class="text-[10px] font-mono text-cyber-amber/70 mt-1">
+                {{ asBlocked(selected).blocked_questions.length }} unanswered question{{ asBlocked(selected).blocked_questions.length !== 1 ? 's' : '' }}
+              </div>
             </div>
             <div
-              v-for="q in asBlocked(selected).blocked_questions"
+              v-for="(q, idx) in asBlocked(selected).blocked_questions"
               :key="q.id"
-              class="space-y-1.5"
+              class="rounded-lg p-3 space-y-2"
+              style="background:rgba(255,171,0,0.04);border:1px solid rgba(255,171,0,0.15);"
             >
-              <div class="flex items-center gap-2">
-                <span class="text-xs font-mono text-gray-300">{{ q.question_label }}</span>
-                <span v-if="q.required" class="text-[10px] font-mono text-cyber-magenta/70">required</span>
+              <!-- Question header -->
+              <div class="flex items-start justify-between gap-2">
+                <span class="text-xs font-mono text-gray-200 leading-snug flex-1">
+                  <span class="text-cyber-amber/60 mr-1.5">Q{{ idx + 1 }}.</span>{{ q.question_label }}
+                </span>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <span v-if="q.field_type" class="text-[9px] font-mono text-gray-600 uppercase tracking-wider">{{ q.field_type }}</span>
+                  <span v-if="q.required" class="text-[9px] font-mono text-cyber-magenta/80 uppercase tracking-wider border border-cyber-magenta/30 px-1 py-0.5 rounded">req</span>
+                  <span v-else class="text-[9px] font-mono text-gray-600 uppercase tracking-wider">opt</span>
+                </div>
               </div>
-              <p v-if="q.suggested_answer" class="text-[10px] font-mono text-gray-600">
-                suggested: <span class="text-gray-400">{{ q.suggested_answer }}</span>
-              </p>
+
+              <!-- LLM suggestion -->
+              <div v-if="q.suggested_answer" class="rounded px-2 py-1.5" style="background:rgba(0,229,255,0.05);border:1px solid rgba(0,229,255,0.12);">
+                <div class="text-[9px] font-mono text-cyber-cyan/60 uppercase tracking-widest mb-1">Suggested</div>
+                <p class="text-[11px] font-mono text-gray-400 leading-relaxed whitespace-pre-wrap">{{ q.suggested_answer }}</p>
+                <button
+                  @click="draftAnswers[q.id] = q.suggested_answer"
+                  class="mt-1.5 text-[9px] font-mono text-cyber-cyan/70 hover:text-cyber-cyan uppercase tracking-widest transition-colors"
+                >Use suggestion ↓</button>
+              </div>
+
+              <!-- Answer input -->
               <select
                 v-if="q.options && q.options.length"
                 v-model="draftAnswers[q.id]"
-                class="w-full text-xs font-mono bg-gray-800 border border-gray-700 text-gray-200 px-2 py-1.5 rounded focus:outline-none focus:border-cyber-amber"
+                class="w-full text-xs font-mono bg-gray-800 text-gray-200 px-2 py-1.5 rounded focus:outline-none"
+                style="border:1px solid rgba(255,171,0,0.3);outline:none;"
               >
                 <option value="">— select —</option>
                 <option v-for="opt in q.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
@@ -680,9 +711,10 @@ onMounted(fetchAll)
               <textarea
                 v-else
                 v-model="draftAnswers[q.id]"
-                rows="2"
-                :placeholder="q.suggested_answer ?? 'Your answer…'"
-                class="w-full text-xs font-mono bg-gray-800 border border-gray-700 text-gray-200 px-2 py-1.5 rounded focus:outline-none focus:border-cyber-amber resize-none"
+                rows="4"
+                :placeholder="q.suggested_answer ? 'Override suggestion or leave blank to use it…' : 'Your answer…'"
+                class="w-full text-xs font-mono bg-gray-800 text-gray-200 px-2 py-2 rounded focus:outline-none resize-y"
+                style="border:1px solid rgba(255,171,0,0.3);"
               />
             </div>
           </template>
@@ -876,7 +908,7 @@ onMounted(fetchAll)
               :disabled="resolving"
               class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
               style="background:rgba(255,171,0,0.1);color:#ffab00;border:1px solid rgba(255,171,0,0.4);"
-            >{{ resolving ? '…' : 'SAVE ANSWERS' }}</button>
+            >{{ resolving ? 'SAVING…' : 'SAVE ANSWERS' }}</button>
           </template>
 
           <!-- pending_approval actions -->

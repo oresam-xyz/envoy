@@ -25,6 +25,21 @@ def _parse_risk_signals(raw) -> list | None:
         return None
 
 
+def _company_type(row) -> str | None:
+    """Classify company as board | outreach | seeded for display."""
+    board_count = row["board_job_count"] if "board_job_count" in row.keys() else 0
+    outreach_count = row["outreach_job_count"] if "outreach_job_count" in row.keys() else 0
+    job_count = row["job_count"] if "job_count" in row.keys() else 0
+    github_org = row["github_org"] if "github_org" in row.keys() else None
+    if board_count and board_count > 0:
+        return "board"
+    if outreach_count and outreach_count > 0:
+        return "outreach"
+    if not job_count and github_org:
+        return "seeded"
+    return None
+
+
 def _summary(row, job_count: int) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -39,6 +54,7 @@ def _summary(row, job_count: int) -> dict[str, Any]:
         "risk_signals": _parse_risk_signals(row["risk_signals"]),
         "eng_salary_p50": row["eng_salary_p50"],
         "company_match_score": row["company_match_score"],
+        "company_type": _company_type(row),
         "job_count": job_count,
         "last_refreshed": row["last_refreshed"],
     }
@@ -50,6 +66,8 @@ async def list_companies(
     per_page: int = Query(50, ge=1, le=200),
     search: str | None = None,
     min_rating: float | None = None,
+    source_type: str | None = None,
+    has_signals: str | None = None,
     db: DatabaseTracker = Depends(get_db),
 ):
     conn = db._conn
@@ -62,6 +80,33 @@ async def list_companies(
     if min_rating is not None:
         conditions.append("c.glassdoor_rating >= ?")
         params.append(min_rating)
+    if source_type == "board":
+        conditions.append(
+            "EXISTS (SELECT 1 FROM jobs WHERE company_id = c.id AND source != 'outreach')"
+        )
+    elif source_type == "outreach":
+        conditions.append(
+            "EXISTS (SELECT 1 FROM jobs WHERE company_id = c.id AND source = 'outreach')"
+        )
+    elif source_type == "seeded":
+        conditions.append(
+            "NOT EXISTS (SELECT 1 FROM jobs WHERE company_id = c.id)"
+            " AND c.github_org IS NOT NULL AND c.github_org != ''"
+        )
+    if has_signals == "github":
+        conditions.append("c.risk_signals LIKE '%\"source\": \"github\"%'")
+    elif has_signals == "gitlab":
+        conditions.append("c.risk_signals LIKE '%\"source\": \"gitlab\"%'")
+    elif has_signals == "web_search":
+        conditions.append("c.risk_signals LIKE '%\"source\": \"web_search\"%'")
+    elif has_signals == "any":
+        conditions.append(
+            "c.risk_signals IS NOT NULL AND c.risk_signals != '[]' AND c.risk_signals != 'null'"
+        )
+    elif has_signals == "none":
+        conditions.append(
+            "(c.risk_signals IS NULL OR c.risk_signals = '[]' OR c.risk_signals = 'null')"
+        )
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
@@ -73,7 +118,9 @@ async def list_companies(
     rows = conn.execute(
         f"""
         SELECT c.*,
-               (SELECT COUNT(*) FROM jobs WHERE company_id = c.id) AS job_count
+               (SELECT COUNT(*) FROM jobs WHERE company_id = c.id) AS job_count,
+               (SELECT COUNT(*) FROM jobs WHERE company_id = c.id AND source != 'outreach') AS board_job_count,
+               (SELECT COUNT(*) FROM jobs WHERE company_id = c.id AND source = 'outreach') AS outreach_job_count
         FROM companies c
         {where}
         ORDER BY c.company_match_score DESC NULLS LAST, c.name ASC
