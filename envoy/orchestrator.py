@@ -616,15 +616,16 @@ class Orchestrator:
     # ------------------------------------------------------------------
 
     def _retry_needs_input(self, runner: ApplicationRunner) -> tuple[int, int]:
-        """Re-attempt applications whose blocked questions are now answerable.
+        """Re-attempt applications whose blocked questions are now answerable, and
+        applications that stalled at 'pending' due to a maintenance skip.
 
-        Advances the existing needs_input application through the full pipeline
-        (re-fetches form, re-resolves answers). The runner finds it via the
-        needs_input → form_fetched state transition added in Phase 6.
-        No new application row is created.
+        Advances the existing application through the full pipeline (re-fetches form,
+        re-resolves answers). No new application row is created for either case.
         """
         retried = 0
         failed = 0
+
+        # 1. needs_input — retry once all blocked questions are resolved
         for app_row in self._db.get_needs_input_applications():
             app_id = app_row["id"]
             job_id = app_row["job_id"]
@@ -649,6 +650,32 @@ class Orchestrator:
                     app_id,
                     job_id,
                     extra={"phase": "orchestrator", "action": "retry_error"},
+                )
+                failed += 1
+
+        # 2. pending — retry applications stalled by ATSMaintenanceError.
+        # get_applicable_jobs() filters out jobs that already have an application row,
+        # so these would never be retried by _apply_to_candidates().
+        for app_row in self._db.get_stalled_pending_applications():
+            app_id = app_row["id"]
+            job_id = app_row["job_id"]
+            try:
+                logger.info(
+                    "Retrying stalled pending application (maintenance recovery)",
+                    extra={"phase": "orchestrator", "action": "retry_pending", "app_id": app_id, "job_id": job_id},
+                )
+                result = runner.run(job_id)
+                logger.info(
+                    "Stalled pending retry result",
+                    extra={"phase": "orchestrator", "action": "retry_pending_result", "job_id": job_id, "result": result},
+                )
+                retried += 1
+            except Exception:
+                logger.exception(
+                    "Stalled pending retry failed for app_id=%s job_id=%s",
+                    app_id,
+                    job_id,
+                    extra={"phase": "orchestrator", "action": "retry_pending_error"},
                 )
                 failed += 1
 

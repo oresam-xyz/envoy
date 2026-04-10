@@ -206,6 +206,11 @@ class HireResolveATSAdapter(ATSAdapter):
                 timeout=_TIMEOUT,
                 follow_redirects=True,
             )
+            if r.status_code == 503 or _is_maintenance_page(r):
+                raise ATSMaintenanceError(
+                    f"HireResolve: platform is under maintenance during submit "
+                    f"(HTTP {r.status_code}, URL: {apply_page_url!r})"
+                )
             if r.status_code != 200:
                 return ApplicationResult(
                     success=False,

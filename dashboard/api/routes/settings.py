@@ -217,9 +217,12 @@ async def get_llm_cost(db: DatabaseTracker = Depends(get_db)) -> dict:
 async def get_source_health(db: DatabaseTracker = Depends(get_db)) -> dict:
     config = load_config_from_db(db)
     min_score = config.limits.min_match_score
-    rows = db.get_source_health(min_score, min_sample=200)
-    sources = [{**r, "flagged": r["pct_below_threshold"] >= 70.0} for r in rows]
-    return {"min_match_score": min_score, "min_sample": 200, "sources": sources}
+    min_sample = 100
+    rows = db.get_source_health(min_score, min_sample=min_sample)
+    global_rate = rows[0]["global_qualifying_rate"] if rows else 0.0
+    threshold = global_rate * 0.5
+    sources = [{**r, "flagged": r["qualifying_rate"] < threshold} for r in rows]
+    return {"min_match_score": min_score, "min_sample": min_sample, "sources": sources}
 
 
 # ------------------------------------------------------------------

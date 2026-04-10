@@ -424,6 +424,9 @@ export interface Settings {
     enabled: boolean
     seed_enabled?: boolean
   }
+  gitlab_monitor?: {
+    enabled: boolean
+  }
   outreach?: {
     enabled: boolean
   }

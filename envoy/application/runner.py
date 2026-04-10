@@ -375,6 +375,17 @@ class ApplicationRunner:
                         )
                 except ATSBlockedError:
                     raise  # outer run() handles → ats_blocked
+                except ATSMaintenanceError as exc:
+                    # Platform is temporarily down — form content is already prepared so
+                    # leave at awaiting_approval (visible in dashboard) rather than
+                    # reverting to pending.  Candidate can retry manually when it recovers.
+                    logger.warning(
+                        "Application %s auto-submit skipped — platform maintenance "
+                        "(job_id=%s): %s",
+                        app_id,
+                        job_id,
+                        exc,
+                    )
                 except Exception:
                     logger.warning(
                         "Application %s auto-submit failed (job_id=%s) — staying at awaiting_approval",

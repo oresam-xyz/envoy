@@ -376,13 +376,13 @@ async function loadSettings() {
       Object.assign(form.email!.classifier, data.email.classifier)
     }
   }
-  if (data.github_monitor) {
+  if (data.github_monitor && form.github_monitor) {
     Object.assign(form.github_monitor, data.github_monitor)
   }
-  if (data.gitlab_monitor) {
+  if (data.gitlab_monitor && form.gitlab_monitor) {
     Object.assign(form.gitlab_monitor, data.gitlab_monitor)
   }
-  if (data.outreach) {
+  if (data.outreach && form.outreach) {
     Object.assign(form.outreach, data.outreach)
   }
 }
@@ -588,8 +588,8 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
             <div>
               <span class="text-sm text-gray-300 font-cyber tracking-wide">Auto-suppress low-quality sources</span>
               <p class="text-xs text-gray-500 mt-1">
-                Skip LLM scoring for sources where ≥70% of jobs score below your threshold (requires ≥200 scored jobs per source).
-                Discovery and storage are unaffected — only the token spend is saved.
+                Automatically disables sources whose qualifying rate falls below half the global qualifying rate (requires ≥100 scored jobs).
+                Skips LLM scoring and turns off discovery for zero-yield sources while preserving noisy-but-productive ones.
               </p>
             </div>
             <button
@@ -626,13 +626,16 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
               <template v-if="sourceHealth[key]">
+                <!-- Flagged: qualifying rate well below global average — show warning -->
                 <span
-                  class="text-xs font-mono px-1.5 py-0.5 rounded border"
-                  :class="sourceHealth[key].flagged
-                    ? 'bg-red-900/40 text-red-400 border-red-500/40'
-                    : 'bg-gray-800 text-gray-500 border-gray-700'"
-                >{{ sourceHealth[key].pct_below_threshold }}% below threshold</span>
-                <span class="text-xs text-gray-600 font-mono">avg {{ sourceHealth[key].avg_score?.toFixed(2) }}</span>
+                  v-if="sourceHealth[key].flagged"
+                  class="text-xs font-mono px-1.5 py-0.5 rounded border bg-cyber-magenta/20 text-cyber-magenta border-cyber-magenta/40"
+                >⚠ only {{ (100 - sourceHealth[key].pct_below_threshold).toFixed(1) }}% qualify</span>
+                <!-- Not flagged but has data — show avg score quietly -->
+                <span
+                  v-else
+                  class="text-xs font-mono text-gray-600"
+                >avg {{ sourceHealth[key].avg_score?.toFixed(2) }}</span>
               </template>
             </div>
             <button

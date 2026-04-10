@@ -58,9 +58,20 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     if getattr(config.scoring, "source_auto_disable", False):
         min_score = config.limits.min_match_score
         health = db.get_source_health(min_score, min_sample=200)
-        suppressed_sources = {h["source"] for h in health if h["pct_below_threshold"] >= 70.0}
+        # Flag sources whose qualifying rate is less than half the global qualifying rate.
+        # This preserves noisy-but-productive sources (e.g. hire_resolve, freelancer)
+        # and only disables genuinely zero-yield sources.
+        global_rate = health[0]["global_qualifying_rate"] if health else 0.0
+        threshold = global_rate * 0.5
+        suppressed_sources = {
+            h["source"] for h in health
+            if h["qualifying_rate"] < threshold
+        }
         if suppressed_sources:
-            logger.info("Source suppression active for: %s", sorted(suppressed_sources))
+            logger.info(
+                "Source suppression active (global_qualify_rate=%.1f%%, threshold=%.1f%%): %s",
+                global_rate, threshold, sorted(suppressed_sources),
+            )
             all_settings = db.get_settings()
             for src in suppressed_sources:
                 key = f"discovery.sources.{src}"

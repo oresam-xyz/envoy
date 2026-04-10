@@ -875,27 +875,44 @@ class DatabaseTracker:
             """
         ).fetchall()
 
-    def get_source_health(self, min_match_score: float, min_sample: int = 200) -> list[dict]:
+    def get_source_health(self, min_match_score: float, min_sample: int = 100) -> list[dict]:
         """Return per-source scoring health statistics.
 
         Only includes sources with at least min_sample scored jobs.
-        Results ordered by pct_below_threshold descending (worst first).
+        Results ordered by qualifying_rate ascending (worst first).
+
+        Each row includes:
+          source, scored_count, avg_score, pct_below_threshold,
+          qualifying_count, qualifying_rate (0–100),
+          global_qualifying_rate (same value on every row for easy comparison).
         """
         rows = self._conn.execute(
             """
+            WITH totals AS (
+                SELECT
+                    COUNT(*)                                                    AS total_scored,
+                    SUM(CASE WHEN score >= ? AND status = 'active' THEN 1 ELSE 0 END) AS total_qualifying
+                FROM jobs
+                WHERE scored_at IS NOT NULL AND score IS NOT NULL
+            )
             SELECT
                 source,
                 COUNT(*)                                                        AS scored_count,
                 ROUND(AVG(score), 3)                                            AS avg_score,
                 ROUND(100.0 * SUM(CASE WHEN score < ? THEN 1 ELSE 0 END)
-                      / COUNT(*), 1)                                            AS pct_below_threshold
+                      / COUNT(*), 1)                                            AS pct_below_threshold,
+                SUM(CASE WHEN score >= ? AND status = 'active' THEN 1 ELSE 0 END) AS qualifying_count,
+                ROUND(100.0 * SUM(CASE WHEN score >= ? AND status = 'active' THEN 1 ELSE 0 END)
+                      / COUNT(*), 2)                                            AS qualifying_rate,
+                ROUND(100.0 * (SELECT total_qualifying FROM totals)
+                      / MAX((SELECT total_scored FROM totals), 1), 2)          AS global_qualifying_rate
             FROM jobs
             WHERE scored_at IS NOT NULL AND score IS NOT NULL
             GROUP BY source
             HAVING COUNT(*) >= ?
-            ORDER BY pct_below_threshold DESC
+            ORDER BY qualifying_rate ASC
             """,
-            (min_match_score, min_sample),
+            (min_match_score, min_match_score, min_match_score, min_match_score, min_sample),
         ).fetchall()
         return [dict(r) for r in rows]
 
@@ -1483,6 +1500,24 @@ class DatabaseTracker:
             FROM applications a
             JOIN jobs j ON a.job_id = j.id
             WHERE a.state = 'needs_input'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+    def get_stalled_pending_applications(self) -> list[sqlite3.Row]:
+        """Return applications stuck at 'pending' state.
+
+        These arise when ATSMaintenanceError fires during get_form() — the runner
+        returns 'skipped' without advancing state, but get_applicable_jobs() then
+        filters the job out (it already has an application row).  The retry loop
+        must pick these up directly rather than waiting for a new application row.
+        """
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, j.apply_url
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'pending'
             ORDER BY a.id ASC
             """
         ).fetchall()
