@@ -1,6 +1,17 @@
 """
 Freelancer.com ATS adapter — auto-submit via REST API.
 
+Auth note
+---------
+The bids endpoint requires a ``freelancer-auth-v2`` request header in addition
+to cookies.  The header value is constructed from credentials already stored:
+
+    freelancer-auth-v2 = f"{user_id};{urllib.parse.unquote(auth_hash)}"
+
+where ``auth_hash`` is the ``GETAFREE_AUTH_HASH_V2`` cookie value (URL-encoded
+base64 HMAC stored as ``freelancer_auth_hash`` in CredentialsStore).
+No separate OAuth flow is required — the HMAC is derived from the session.
+
 Bidding costs Connects (a limited paid credit). The orchestrator tracks the
 budget in ``platform_bid_budgets`` and decrements it when a job reaches
 ``awaiting_approval`` — this adapter must NOT touch the budget.
@@ -24,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.parse
 
 import httpx
 
@@ -68,12 +80,10 @@ class FreelancerATSAdapter(ATSAdapter):
                     field_type="textarea",
                     required=True,
                 ),
-                FormQuestion(
-                    name="bid_amount",
-                    label="Bid amount",
-                    field_type="input_text",
-                    required=False,
-                ),
+                # bid_amount is NOT exposed as a form question: the LLM confuses
+                # salary numbers from the JD with bid amounts and sends wrong
+                # currency values. submit() computes the amount from board_token
+                # (recommended_bid → budget midpoint → 100 fallback).
                 FormQuestion(
                     name="period_days",
                     label="Delivery period (days)",
@@ -155,6 +165,10 @@ class FreelancerATSAdapter(ATSAdapter):
             period = 14
 
         # 6. POST bid
+        # Build freelancer-auth-v2 header: "{user_id};{url_decoded_auth_hash}"
+        # The auth_hash from CredentialsStore is URL-encoded; the header needs decoded form.
+        auth_v2 = f"{user_id};{urllib.parse.unquote(auth_hash)}" if user_id else ""
+
         cookie_parts = [
             f"GETAFREE_AUTH_HASH_V2={auth_hash}",
             f"XSRF-TOKEN={xsrf_token}",
@@ -165,9 +179,11 @@ class FreelancerATSAdapter(ATSAdapter):
 
         payload = {
             "project_id": project_id,
+            "bidder_id": int(user_id) if user_id else None,
             "amount": bid_amount,
             "period": period,
             "description": proposal_text,
+            "milestone_percentage": 100,
         }
         logger.info(
             "Freelancer bid: project_id=%s amount=%.2f period=%d",
@@ -175,12 +191,17 @@ class FreelancerATSAdapter(ATSAdapter):
         )
         try:
             resp = httpx.post(
-                _BID_URL,
+                _BID_URL + "?webapp=1&compact=true&new_errors=true&new_pools=true",
                 json=payload,
                 headers={
                     "Cookie": cookie_header,
                     "X-XSRF-TOKEN": xsrf_token,
+                    "freelancer-auth-v2": auth_v2,
+                    "freelancer-app-locale": "en",
+                    "freelancer-app-name": "main",
+                    "freelancer-app-platform": "web",
                     "Accept": "application/json",
+                    "Content-Type": "application/json",
                     "User-Agent": _USER_AGENT,
                 },
                 timeout=_TIMEOUT,
@@ -189,10 +210,48 @@ class FreelancerATSAdapter(ATSAdapter):
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
             raise ATSBlockedError(f"Freelancer bid POST network error: {exc}") from exc
 
-        if resp.status_code in (401, 403):
+        if resp.status_code == 401:
             raise ATSSessionExpiredError(
                 "freelancer",
-                f"Freelancer session expired (HTTP {resp.status_code}) — refresh freelancer_auth_hash",
+                f"Freelancer session expired (HTTP 401) — refresh freelancer_auth_hash + xsrf_token",
+            )
+        if resp.status_code == 403:
+            # Project-level restriction (premium/verified requirement) — recoverable
+            try:
+                err_msg = resp.json().get("message", "")
+            except Exception:
+                err_msg = ""
+            return ApplicationResult(
+                success=False,
+                notes=f"Freelancer bid restricted (403): {err_msg[:200]}",
+                adapter="freelancer",
+            )
+        if resp.status_code == 422:
+            # Validation error — parse message for known soft failures
+            try:
+                body422 = resp.json()
+                msg = body422.get("message", "") or ""
+                err422 = body422.get("error_code", "") or ""
+            except Exception:
+                msg, err422 = "", ""
+            logger.warning("Freelancer bid 422: %s (project_id=%s)", msg[:200], project_id)
+            # Minimum balance requirement — surfaces as "must have at least $X USD".
+            # Treat as a soft failure (stays at awaiting_approval for manual retry
+            # once account is topped up). Notes field prefixed so runner can identify.
+            if "BID_MINIMUM_REQUIREMENT" in err422 or "minimum" in msg.lower():
+                logger.warning(
+                    "Freelancer bid: account balance too low for project_id=%s — %s",
+                    project_id, msg[:200],
+                )
+                return ApplicationResult(
+                    success=False,
+                    notes=f"balance_required: {msg[:200]}",
+                    adapter="freelancer",
+                )
+            return ApplicationResult(
+                success=False,
+                notes=f"Bid validation error: {msg[:200]}",
+                adapter="freelancer",
             )
         if resp.status_code == 429:
             raise ATSBlockedError("Freelancer rate-limited (HTTP 429)")

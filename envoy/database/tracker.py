@@ -1290,8 +1290,13 @@ class DatabaseTracker:
 
     def get_llm_cost_summary(self) -> dict:
         """Return token usage aggregated as today / this month / all-time + last 30 days."""
-        _IN_PRICE  = 0.80 / 1_000_000   # $ per token — Claude Haiku
-        _OUT_PRICE = 4.00 / 1_000_000
+        # Model-aware pricing ($ per token). Fallback to historical Claude Haiku rates
+        # so existing rows in llm_usage_log still display a cost estimate.
+        _MODEL_PRICES: dict[str, tuple[float, float]] = {
+            "llama-3.3-70b-versatile": (0.59 / 1_000_000, 0.79 / 1_000_000),
+        }
+        _DEFAULT_IN  = 0.80 / 1_000_000  # Claude Haiku (historical rows)
+        _DEFAULT_OUT = 4.00 / 1_000_000
 
         today = datetime.now(timezone.utc).date().isoformat()
         month = today[:7]  # "YYYY-MM"
@@ -1304,14 +1309,16 @@ class DatabaseTracker:
         except Exception:
             rows = []
 
-        def _cost(i: int, o: int) -> float:
-            return round(i * _IN_PRICE + o * _OUT_PRICE, 4)
+        def _cost(i: int, o: int, model: str = "") -> float:
+            in_price, out_price = _MODEL_PRICES.get(model, (_DEFAULT_IN, _DEFAULT_OUT))
+            return round(i * in_price + o * out_price, 4)
 
         def _agg(subset) -> dict:
             i = sum(r["input_tokens"]  for r in subset)
             o = sum(r["output_tokens"] for r in subset)
             c = sum(r["call_count"]    for r in subset)
-            return {"input_tokens": i, "output_tokens": o, "calls": c, "cost_usd": _cost(i, o)}
+            cost = sum(_cost(r["input_tokens"], r["output_tokens"], r["model"] or "") for r in subset)
+            return {"input_tokens": i, "output_tokens": o, "calls": c, "cost_usd": round(cost, 4)}
 
         return {
             "today":      _agg([r for r in rows if r["date"] == today]),
@@ -1321,7 +1328,7 @@ class DatabaseTracker:
                 {
                     "date":     r["date"],
                     "calls":    r["call_count"],
-                    "cost_usd": _cost(r["input_tokens"], r["output_tokens"]),
+                    "cost_usd": _cost(r["input_tokens"], r["output_tokens"], r["model"] or ""),
                 }
                 for r in rows[:30]
             ],
@@ -1557,6 +1564,19 @@ class DatabaseTracker:
             JOIN jobs j ON a.job_id = j.id
             WHERE a.state = 'needs_input'
             ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+    def get_awaiting_approval_applications(self) -> list[sqlite3.Row]:
+        """Return all awaiting_approval applications joined with job details."""
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, a.cover_letter, a.submitted_form_json, a.tailored_cv_json,
+                   j.apply_url, j.source, j.ats_type, j.title, j.company
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'awaiting_approval'
+            ORDER BY a.id
             """
         ).fetchall()
 

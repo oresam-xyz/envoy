@@ -285,19 +285,11 @@ class ApplicationRunner:
                         job_id,
                     )
         except Exception as _tailor_exc:
-            from envoy.llm.client import ClaudeCreditsExhaustedError
-            if isinstance(_tailor_exc, ClaudeCreditsExhaustedError):
-                logger.warning(
-                    "Claude credits exhausted during CV tailoring for job_id=%s — queuing", job_id
-                )
-                self._db.set_setting("llm.claude_credits_exhausted", True)
-                self._db.enqueue_llm_task("cv_tailoring", job_id=job_id, application_id=app_id)
-            else:
-                logger.warning(
-                    "Resume tailoring failed for job_id=%s, using original",
-                    job_id,
-                    exc_info=True,
-                )
+            logger.warning(
+                "Resume tailoring failed for job_id=%s, using original",
+                job_id,
+                exc_info=True,
+            )
 
         # 8. Generate written content based on FormSpec.content_type.
         # Only generate if we have a tailored CV to ground the content; without it
@@ -349,18 +341,9 @@ class ApplicationRunner:
                     )
                     self._db._conn.commit()
                 except Exception as _gen_exc:
-                    from envoy.llm.client import ClaudeCreditsExhaustedError
-                    if isinstance(_gen_exc, ClaudeCreditsExhaustedError):
-                        logger.warning(
-                            "Claude credits exhausted during %s for job_id=%s — queuing",
-                            log_label, job_id,
-                        )
-                        self._db.set_setting("llm.claude_credits_exhausted", True)
-                        self._db.enqueue_llm_task("cover_letter", job_id=job_id, application_id=app_id)
-                    else:
-                        logger.warning(
-                            "%s generation failed for job_id=%s", log_label, job_id, exc_info=True
-                        )
+                    logger.warning(
+                        "%s generation failed for job_id=%s", log_label, job_id, exc_info=True
+                    )
             else:
                 logger.warning(
                     "Unknown content_type=%r for job_id=%s — skipping content generation",
@@ -621,20 +604,43 @@ class ApplicationRunner:
         before any LLM work is done.
         """
         import httpx
+        import urllib.parse as _urlparse
+        from envoy.credentials.store import CredentialsStore as _CS
 
         project_id = external_id.removeprefix("freelancer_")
         if not project_id.isdigit():
             return None
 
+        # Load credentials for auth (ids[] endpoint requires freelancer-auth-v2)
+        try:
+            _store = _CS()
+            _auth_hash = _store.get("freelancer_auth_hash") or ""
+            _xsrf = _store.get("freelancer_xsrf_token") or ""
+            _uid = _store.get("freelancer_user_id") or ""
+        except Exception:
+            _auth_hash = _xsrf = _uid = ""
+        _auth_v2 = f"{_uid};{_urlparse.unquote(_auth_hash)}" if _uid and _auth_hash else ""
+        _cookie = (
+            f"GETAFREE_AUTH_HASH_V2={_auth_hash}; XSRF-TOKEN={_xsrf}"
+            + (f"; GETAFREE_USER_ID={_uid}" if _uid else "")
+        )
+
         url = "https://www.freelancer.com/api/projects/0.1/projects/"
-        params = {"ids[]": project_id, "bid_details": "true"}
+        params = {"projects[]": project_id, "bid_details": "true", "upgrade_details": "true",
+                  "webapp": "1", "compact": "true", "new_errors": "true", "new_pools": "true"}
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
             ),
             "Accept": "application/json",
+            "Cookie": _cookie,
+            "X-XSRF-TOKEN": _xsrf,
         }
+        if _auth_v2:
+            headers["freelancer-auth-v2"] = _auth_v2
+            headers["freelancer-app-name"] = "main"
+            headers["freelancer-app-platform"] = "web"
         resp = httpx.get(url, params=params, headers=headers, timeout=12.0, follow_redirects=True)
         resp.raise_for_status()
         data = resp.json()
@@ -686,6 +692,180 @@ class ApplicationRunner:
         )
         logger.debug("Truelancer refresh: project_id=%s bid_count=%d", project_id, bid_count)
         return {"bid_count": bid_count}
+
+    # ------------------------------------------------------------------
+    # Auto-submit sweep — awaiting_approval → submitted without LLM work
+    # ------------------------------------------------------------------
+
+    def submit_awaiting_approval(self, app_id: int) -> str:
+        """Attempt to auto-submit a single awaiting_approval application.
+
+        All expensive content (tailored CV, cover letter, form answers) was already
+        persisted at prep time — this method only re-renders the PDF and calls
+        adapter.submit().  No LLM calls are made.
+
+        Returns 'submitted', 'awaiting_approval' (kept as-is), or 'skipped'
+        (adapter ineligible / auto-submit off).
+        """
+        app_row = self._db.get_application(app_id)
+        if app_row is None or app_row["state"] != "awaiting_approval":
+            return "skipped"
+
+        job_id = app_row["job_id"]
+        job_row = self._db.get_job(job_id)
+        if job_row is None:
+            return "skipped"
+        job = dict(job_row)
+
+        apply_url = job.get("apply_url") or ""
+        adapter = self._find_adapter(apply_url)
+        if adapter is None or not adapter.can_auto_submit:
+            return "skipped"
+
+        source = job.get("source", "")
+        settings = self._db.get_settings()
+        per_source_auto = settings.get(f"discovery.sources.{source}.auto_submit")
+        auto_submit_on = (
+            per_source_auto if per_source_auto is not None
+            else getattr(self._config, "auto_submit_enabled", False)
+        )
+        if not auto_submit_on:
+            return "skipped"
+
+        _temp_pdf_path: Path | None = None
+        try:
+            # Re-fetch form spec (adapters may need it for submission routing).
+            try:
+                form_spec = adapter.get_form(job)
+            except Exception:
+                logger.warning(
+                    "submit_awaiting_approval: get_form failed for app_id=%s job_id=%s — skipping",
+                    app_id, job_id, exc_info=True,
+                )
+                return "awaiting_approval"
+
+            # Reconstruct answers from saved audit data.
+            import json as _json
+            from envoy.ats.schemas import FilledAnswer, FilledForm
+            raw_form = _json.loads(app_row["submitted_form_json"] or "{}")
+            answers = [
+                FilledAnswer(
+                    name=a["name"],
+                    value=a["value"],
+                    source=a.get("source", "audit"),
+                    confidence=a.get("confidence", 1.0),
+                )
+                for a in raw_form.get("answers", [])
+            ]
+
+            # Re-render tailored PDF from saved JSON (avoids re-running LLM tailor).
+            resume_path = self._candidate.resume_path or ""
+            tailored_cv_raw = app_row["tailored_cv_json"]
+            if tailored_cv_raw:
+                try:
+                    from envoy.resume.renderer import render_pdf
+                    tailored_cv = _json.loads(tailored_cv_raw)
+                    pdf_bytes = render_pdf(tailored_cv, photo_path=self._candidate.photo_path)
+                    tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+                    tmp.write(pdf_bytes)
+                    tmp.close()
+                    _temp_pdf_path = Path(tmp.name)
+                    resume_path = str(_temp_pdf_path)
+                except Exception:
+                    logger.warning(
+                        "submit_awaiting_approval: PDF re-render failed for app_id=%s — using original resume",
+                        app_id, exc_info=True,
+                    )
+
+            _first = (self._candidate.first_name or "").strip()
+            _last = (self._candidate.last_name or "").strip()
+            _cv_filename = (
+                f"{'_'.join(p for p in [_first, _last] if p)}_CV.pdf"
+                if _first or _last else None
+            )
+
+            filled = FilledForm(
+                form_spec=form_spec,
+                answers=answers,
+                resume_path=resume_path,
+                cover_letter=app_row["cover_letter"],
+                app_id=app_id,
+                attachment_filename=_cv_filename,
+            )
+
+            try:
+                submit_result = adapter.submit(job, filled)
+            except ATSBlockedError:
+                logger.warning(
+                    "submit_awaiting_approval: ATS blocked for app_id=%s job_id=%s",
+                    app_id, job_id,
+                )
+                return "awaiting_approval"
+            except ATSMaintenanceError as exc:
+                logger.warning(
+                    "submit_awaiting_approval: platform maintenance for app_id=%s job_id=%s: %s",
+                    app_id, job_id, exc,
+                )
+                return "awaiting_approval"
+            except Exception:
+                logger.warning(
+                    "submit_awaiting_approval: submit failed for app_id=%s job_id=%s",
+                    app_id, job_id, exc_info=True,
+                )
+                return "awaiting_approval"
+
+            if submit_result.success:
+                self._db.update_application_state(
+                    app_id,
+                    "submitted",
+                    external_id=submit_result.external_id,
+                    adapter=job.get("ats_type") or "",
+                )
+                self._db.update_application_status(app_id, "applied", notes=submit_result.notes)
+                self._db._conn.execute(
+                    "UPDATE applications SET applied_at = ? WHERE id = ?",
+                    (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), app_id),
+                )
+                self._db._conn.commit()
+                if self._notifier is not None:
+                    self._notifier.notify(
+                        "submitted",
+                        job.get("apply_url") or "",
+                        job.get("title") or "",
+                        job.get("company") or "",
+                    )
+                logger.info(
+                    "Application %s sweep-submitted (job_id=%s adapter=%s)",
+                    app_id, job_id, type(adapter).__name__,
+                )
+                return "submitted"
+            else:
+                logger.warning(
+                    "submit_awaiting_approval: adapter returned success=False for app_id=%s: %s",
+                    app_id, submit_result.notes,
+                )
+                return "awaiting_approval"
+
+        finally:
+            if _temp_pdf_path is not None:
+                _temp_pdf_path.unlink(missing_ok=True)
+
+    def sweep_awaiting_approval(self) -> tuple[int, int]:
+        """Submit all awaiting_approval apps now eligible for auto-submit.
+
+        Returns (submitted, failed).  'skipped' and 'awaiting_approval' results
+        are not counted as failures — they mean the app is ineligible or the
+        adapter is temporarily unavailable.
+        """
+        submitted = 0
+        failed = 0
+        for row in self._db.get_awaiting_approval_applications():
+            result = self.submit_awaiting_approval(row["id"])
+            if result == "submitted":
+                submitted += 1
+            elif result not in ("skipped", "awaiting_approval"):
+                failed += 1
+        return submitted, failed
 
     def _find_adapter(self, apply_url: str) -> "ATSAdapter | None":
         return next((a for a in self._adapters if a.detect(apply_url)), None)

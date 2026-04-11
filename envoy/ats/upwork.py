@@ -55,6 +55,16 @@ class UpworkATSAdapter(ATSAdapter):
         """
         job_id = self._extract_job_id(job)
 
+        # TODO: when auto-submit is implemented, remove bid_amount from questions
+        # and store pricing context in board_token instead:
+        #   board_token = json.dumps({
+        #       "recommended_bid": raw.get("connects_cost"),  # Upwork doesn't expose
+        #       "budget_min": job.get("salary_min"),          # recommended_bid directly;
+        #       "budget_max": job.get("salary_max"),          # use budget midpoint.
+        #       "salary_period": job.get("salary_period"),
+        #   })
+        # Then compute in submit(): budget_max → budget_min → midpoint → fallback.
+        # This matches the Freelancer/PPH pattern and prevents currency confusion.
         static_questions = [
             FormQuestion(
                 name="proposal_text",

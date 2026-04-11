@@ -26,6 +26,16 @@ class TruelancerATSAdapter(ATSAdapter):
         return "truelancer.com/freelance-project/" in (apply_url or "")
 
     def get_form(self, job: dict) -> FormSpec:
+        import json as _json
+        # TODO: when auto-submit is implemented, remove bid_amount from questions
+        # and store pricing context in board_token instead:
+        #   board_token = _json.dumps({
+        #       "recommended_bid": raw.get("recommended_bid"),
+        #       "budget_min": job.get("salary_min"),
+        #       "budget_max": job.get("salary_max"),
+        #   })
+        # Then compute in submit(): recommended_bid → budget midpoint → fallback.
+        # This matches the Freelancer pattern and prevents currency confusion.
         return FormSpec(
             job_id=int(job.get("id", 0)),
             ats_type="truelancer",
