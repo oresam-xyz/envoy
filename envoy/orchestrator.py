@@ -71,7 +71,8 @@ logger = logging.getLogger("envoy.orchestrator")
 # systemd timer units so the daemon only handles discovery-adjacent work.
 _DAEMON_DEFAULT_STEPS: frozenset[str] = frozenset({
     "discovery", "pph_notify", "hn_contact_lookup", "hn_outreach_drafts",
-    "github_monitor", "gitlab_monitor", "outreach",
+    # github_monitor, gitlab_monitor, outreach run as a dedicated systemd timer
+    # (envoy-vcs-monitor.service) so they are not blocked behind long discovery cycles.
 })
 
 
@@ -212,7 +213,7 @@ class Orchestrator:
             CareerJunctionATSAdapter(self._browser),
             ExecutivePlacementsATSAdapter(credentials_store=self._credentials_store),
             PNetATSAdapter(),
-            EmergeATSAdapter(self._browser),
+            EmergeATSAdapter(config=self._config, db=self._db),
             HireResolveATSAdapter(),
             PeoplePerHourATSAdapter(),
             FreelancerATSAdapter(),
@@ -405,6 +406,7 @@ class Orchestrator:
                         self._credentials_store,
                         self._candidate,
                         self._llm,
+                        gmail_client=self._gmail,
                     ).run()
                     logger.info(
                         "Outreach engine complete",

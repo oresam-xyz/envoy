@@ -135,6 +135,84 @@ class CaptchaSolver:
         raise CaptchaSolverError(f"reCAPTCHA unsolvable after {MAX_ROUNDS} rounds")
 
     # ------------------------------------------------------------------
+    # reCAPTCHA v2 token (headless, no browser)
+    # ------------------------------------------------------------------
+
+    def solve_recaptcha_v2(self, page_url: str, sitekey: str) -> str:
+        """Solve a reCAPTCHA v2 checkbox via 2captcha NoCaptchaTaskProxyless.
+
+        Returns the g-recaptcha-response token string. This is a synchronous
+        method intended for use in non-async ATS adapters (e.g. emerge).
+
+        Raises CaptchaSolverError if the API key is missing or solving fails.
+        """
+        if not self._api_key:
+            raise CaptchaSolverError(
+                "reCAPTCHA v2 token solve requires twocaptcha_api_key in CredentialsStore"
+            )
+
+        logger.info(
+            "Submitting reCAPTCHA v2 to 2captcha: url=%s sitekey=%s",
+            page_url, sitekey,
+            extra={"phase": "captcha", "action": "recaptcha_v2_start"},
+        )
+
+        import time as _time
+
+        with httpx.Client(timeout=120.0) as client:
+            resp = client.post(
+                "https://api.2captcha.com/createTask",
+                json={
+                    "clientKey": self._api_key,
+                    "task": {
+                        "type": "NoCaptchaTaskProxyless",
+                        "websiteURL": page_url,
+                        "websiteKey": sitekey,
+                    },
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if data.get("errorId"):
+                raise CaptchaSolverError(
+                    f"2captcha reCAPTCHA v2 createTask error: "
+                    f"{data.get('errorCode')} — {data.get('errorDescription')}"
+                )
+            task_id = data["taskId"]
+            logger.debug("2captcha reCAPTCHA v2 task created: %s", task_id)
+
+            for attempt in range(24):  # up to 120s
+                _time.sleep(5)
+                poll = client.post(
+                    "https://api.2captcha.com/getTaskResult",
+                    json={"clientKey": self._api_key, "taskId": task_id},
+                )
+                poll.raise_for_status()
+                result = poll.json()
+
+                if result.get("errorId"):
+                    raise CaptchaSolverError(
+                        f"2captcha reCAPTCHA v2 getTaskResult error: {result.get('errorCode')}"
+                    )
+
+                if result.get("status") == "ready":
+                    token = result.get("solution", {}).get("gRecaptchaResponse", "")
+                    if not token:
+                        raise CaptchaSolverError("2captcha returned empty reCAPTCHA v2 token")
+                    logger.info(
+                        "reCAPTCHA v2 solved via 2captcha (%d attempts)",
+                        attempt + 1,
+                        extra={"phase": "captcha", "action": "recaptcha_v2_solved"},
+                    )
+                    return token
+
+                logger.debug(
+                    "reCAPTCHA v2 attempt %d: status=%s", attempt + 1, result.get("status")
+                )
+
+        raise CaptchaSolverError("2captcha reCAPTCHA v2 timed out after 120s")
+
+    # ------------------------------------------------------------------
     # Cloudflare Turnstile
     # ------------------------------------------------------------------
 

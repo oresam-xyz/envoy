@@ -3,40 +3,36 @@ e-Merge IT Recruitment discovery adapter.
 
 e-Merge (e-merge.co.za) is a niche South African IT recruitment agency with an
 active job board (~60+ listings across tech-stack categories). WordPress site
-with category-paginated listings and Contact Form 7 (CF7) apply forms.
+using the WP REST API for discovery.
 
 Bot detection: none — plain httpx works cleanly (Level 1).
 
-Discovery is category-based (not keyword-driven) since the site organises
-listings by tech domain:
-  - /java-jobs/
-  - /cloud-jobs/
-  - /c-net-jobs/
-  - /data-jobs/
-  - /web-mobile-jobs/
-  - /devops-jobs/
-  - /security-jobs/
+Discovery uses the WP REST API (`/wp-json/wp/v2/posts`) rather than HTML
+scraping. Each category is requested with `per_page=100` to minimise round
+trips (vs. the old approach of one listing-page + one detail-page per job).
 
-Each category page lists ~12 jobs. Subsequent pages are served at:
-  /{category}/2/, /{category}/3/, …
+Pre-check optimisation: before fetching any pages, a `per_page=1` probe reads
+the `X-WP-Total` response header. If the total count matches the value stored
+from the previous run, the category is skipped entirely.
 
-Job detail pages embed a Contact Form 7 form with a hidden
-`_wpcf7_container_post` field — the WordPress post ID — used as the
-canonical external ID: `emerge_{post_id}`.
-
-Apply URL: the job detail page itself (CF7 form lives there).
-Company: the actual client name if visible in the listing; `None` otherwise
-         (e-Merge is the recruiter, not the employer).
+Categories and their WP category IDs (confirmed via /wp-json/wp/v2/categories):
+  java-jobs       → 19
+  cloud-jobs      → 16
+  c-net-jobs      → 25
+  data-jobs       → 22
+  web-mobile-jobs → 18
+  devops-jobs     → 21
+  security-jobs   → 23
 """
 
 from __future__ import annotations
 
+import html
 import logging
-import random
 import re
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 from bs4 import BeautifulSoup
@@ -45,9 +41,13 @@ from envoy.config import AppConfig
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
 
+if TYPE_CHECKING:
+    from envoy.database.tracker import DatabaseTracker
+
 logger = logging.getLogger("envoy.discovery.adapters.emerge")
 
 _BASE_URL = "https://e-merge.co.za"
+_API_URL = "https://e-merge.co.za/wp-json/wp/v2/posts"
 _TIMEOUT = 20.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
@@ -56,10 +56,16 @@ _USER_AGENT = (
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
-_DETAIL_DELAY_MIN = 0.5
-_DETAIL_DELAY_MAX = 1.5
-_PAGE_DELAY_MIN = 1.5
-_PAGE_DELAY_MAX = 3.5
+# WP category slug (config value) → WP category ID (confirmed live)
+_CAT_SLUG_TO_ID: dict[str, int] = {
+    "java-jobs":       19,
+    "cloud-jobs":      16,
+    "c-net-jobs":      25,
+    "data-jobs":       22,
+    "web-mobile-jobs": 18,
+    "devops-jobs":     21,
+    "security-jobs":   23,
+}
 
 # Salary shorthand patterns: "R1.4M", "R720k", "Up to R1,3 million"
 _SALARY_RE = re.compile(
@@ -70,20 +76,22 @@ _SALARY_RE = re.compile(
 
 @register
 class EmergeAdapter(BaseDiscoveryAdapter):
-    """Scrapes e-merge.co.za for IT job listings."""
+    """Fetches e-merge.co.za job listings via the WordPress REST API."""
 
     name = "emerge"
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
         self._config = config
+        self._db = db
 
     def requires_credentials(self) -> bool:
         return False
 
     def fetch(self) -> list[Job]:
         emerge_cfg = self._config.discovery.emerge
-
         categories = emerge_cfg.categories
+        max_pages = emerge_cfg.max_pages
+
         if not categories:
             logger.warning(
                 "e-Merge: no categories configured — skipping",
@@ -91,21 +99,37 @@ class EmergeAdapter(BaseDiscoveryAdapter):
             )
             return []
 
-        max_pages = emerge_cfg.max_pages
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
-        for category in categories:
-            detail_urls = self._scrape_category_pages(category, max_pages)
-            for url in detail_urls:
-                time.sleep(random.uniform(_DETAIL_DELAY_MIN, _DETAIL_DELAY_MAX))
-                job = self._fetch_detail(url, category)
-                if job is None:
-                    continue
-                if job.external_id in seen_ids:
-                    continue
-                seen_ids.add(job.external_id)
-                jobs.append(job)
+        for slug in categories:
+            cat_id = _CAT_SLUG_TO_ID.get(slug)
+            if cat_id is None:
+                logger.warning(
+                    "e-Merge: unknown category slug %r — skipping (add to _CAT_SLUG_TO_ID)",
+                    slug,
+                    extra={"phase": "discovery", "action": "unknown_category"},
+                )
+                continue
+
+            # Pre-check: skip this category if the total post count hasn't changed
+            if self._db and not self._count_changed(slug, cat_id):
+                logger.debug(
+                    "e-Merge: %r count unchanged — skipping",
+                    slug,
+                    extra={"phase": "discovery", "action": "precheck_skip"},
+                )
+                continue
+
+            page_jobs, new_total = self._fetch_category(slug, cat_id, max_pages)
+            for job in page_jobs:
+                if job.external_id not in seen_ids:
+                    seen_ids.add(job.external_id)
+                    jobs.append(job)
+
+            # Persist new count so the next run can skip if unchanged
+            if self._db and new_total is not None:
+                self._db.set_setting(f"discovery.emerge.count.{slug}", new_total)
 
         logger.info(
             "e-Merge fetched %d jobs",
@@ -114,105 +138,108 @@ class EmergeAdapter(BaseDiscoveryAdapter):
         )
         return jobs
 
-    # ── Category page scraping ───────────────────────────────────────────────
+    # ── Pre-check ────────────────────────────────────────────────────────────
 
-    def _scrape_category_pages(self, category: str, max_pages: int) -> list[str]:
-        """Return detail-page URLs from all paginated listing pages for a category."""
-        urls: list[str] = []
+    def _count_changed(self, slug: str, cat_id: int) -> bool:
+        """Return True if the total post count for this category has changed.
 
-        for page_num in range(1, max_pages + 1):
-            if page_num == 1:
-                url = f"{_BASE_URL}/{category}/"
-            else:
-                url = f"{_BASE_URL}/{category}/{page_num}/"
+        Fires a cheap per_page=1 probe and reads the X-WP-Total header.
+        Returns True (i.e. "fetch needed") on probe failure so we never skip
+        a category due to a transient network error.
+        """
+        _, _, total = self._get_page({"categories": cat_id, "per_page": 1, "page": 1})
+        if total is None:
+            return True  # probe failed — proceed with full fetch
+        stored = self._db.get_setting(f"discovery.emerge.count.{slug}")  # type: ignore[union-attr]
+        return stored != total
 
-            html_text = self._get_page_html(url)
-            if html_text is None:
+    # ── Fetch ─────────────────────────────────────────────────────────────────
+
+    def _fetch_category(
+        self, slug: str, cat_id: int, max_pages: int
+    ) -> tuple[list[Job], int | None]:
+        """Paginate the REST API for one category. Returns (jobs, final_total_count)."""
+        jobs: list[Job] = []
+        page = 1
+        last_total: int | None = None
+
+        while page <= max_pages:
+            params: dict[str, Any] = {
+                "categories": cat_id,
+                "per_page": 100,
+                "page": page,
+                "orderby": "date",
+                "order": "desc",
+                "status": "publish",
+            }
+            posts, total_pages, total_count = self._get_page(params)
+            if posts is None:
                 break
-
-            soup = BeautifulSoup(html_text, "html.parser")
-            articles = soup.select("article.type-post")
-            if not articles:
-                # Try alternate selectors for WordPress themes
-                articles = soup.select("article")
-
-            if not articles:
-                logger.debug(
-                    "e-Merge: no articles on %s page %d — stopping pagination",
-                    category,
-                    page_num,
-                    extra={"phase": "discovery", "action": "pagination_end"},
-                )
+            last_total = total_count
+            for post in posts:
+                job = self._normalise(post, slug)
+                if job:
+                    jobs.append(job)
+            if page >= total_pages:
                 break
+            page += 1
 
-            for article in articles:
-                link = article.select_one("a[href]")
-                if link:
-                    href = link.get("href", "")
-                    if href.startswith(_BASE_URL) or href.startswith("/"):
-                        full_url = href if href.startswith("http") else _BASE_URL + href
-                        # Skip category/archive pages — keep only single-post URLs
-                        if f"/{category}/" not in full_url or full_url.rstrip("/") != f"{_BASE_URL}/{category}":
-                            urls.append(full_url)
+        return jobs, last_total
 
-            if page_num < max_pages:
-                time.sleep(random.uniform(_PAGE_DELAY_MIN, _PAGE_DELAY_MAX))
+    # ── HTTP helper ───────────────────────────────────────────────────────────
 
-        # Deduplicate while preserving order
-        seen: set[str] = set()
-        result: list[str] = []
-        for u in urls:
-            if u not in seen:
-                seen.add(u)
-                result.append(u)
-        return result
+    def _get_page(
+        self, params: dict
+    ) -> tuple[list[dict] | None, int, int | None]:
+        """Fetch one page from the WP REST API.
 
-    # ── Detail page scraping ─────────────────────────────────────────────────
-
-    def _fetch_detail(self, url: str, category: str) -> Job | None:
-        html_text = self._get_page_html(url)
-        if html_text is None:
-            return None
-        try:
-            return _parse_detail_page(html_text, url, category)
-        except Exception as exc:
-            logger.debug(
-                "e-Merge: failed to parse detail page url=%s: %s",
-                url,
-                exc,
-                extra={"phase": "discovery", "action": "parse_error"},
-            )
-            return None
-
-    # ── HTTP helper ──────────────────────────────────────────────────────────
-
-    def _get_page_html(self, url: str) -> str | None:
-        headers = {"User-Agent": _USER_AGENT, "Referer": _BASE_URL}
+        Returns: (posts_or_None, total_pages, total_count_or_None)
+        """
+        headers = {
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/json",
+            "Referer": _BASE_URL,
+        }
 
         for attempt, backoff in enumerate(_RETRY_BACKOFF, start=1):
             try:
-                response = httpx.get(
-                    url,
+                resp = httpx.get(
+                    _API_URL,
+                    params=params,
                     headers=headers,
                     timeout=_TIMEOUT,
                     follow_redirects=True,
                 )
-                response.raise_for_status()
-                return response.text
+                if resp.status_code == 400:
+                    # Out-of-range page — normal end of pagination
+                    return None, 0, None
+                if 400 <= resp.status_code < 500:
+                    logger.warning(
+                        "e-Merge REST API HTTP %d (no retry): params=%s",
+                        resp.status_code,
+                        params,
+                        extra={"phase": "discovery", "action": "http_error"},
+                    )
+                    return None, 0, None
+                resp.raise_for_status()
+
+                total_pages = int(resp.headers.get("X-WP-TotalPages", "1"))
+                total_count_str = resp.headers.get("X-WP-Total")
+                total_count = int(total_count_str) if total_count_str else None
+                return resp.json(), total_pages, total_count
+
             except httpx.HTTPStatusError as exc:
                 logger.warning(
-                    "e-Merge HTTP %d url=%r (attempt %d/%d)",
+                    "e-Merge REST API HTTP %d (attempt %d/%d)",
                     exc.response.status_code,
-                    url,
                     attempt,
                     _MAX_RETRIES,
                     extra={"phase": "discovery", "action": "http_error"},
                 )
             except httpx.RequestError as exc:
                 logger.warning(
-                    "e-Merge request error: %s url=%r (attempt %d/%d)",
+                    "e-Merge REST API request error: %s (attempt %d/%d)",
                     exc,
-                    url,
                     attempt,
                     _MAX_RETRIES,
                     extra={"phase": "discovery", "action": "request_error"},
@@ -220,150 +247,72 @@ class EmergeAdapter(BaseDiscoveryAdapter):
             if attempt < _MAX_RETRIES:
                 time.sleep(backoff)
 
-        return None
+        return None, 0, None
 
+    # ── Normalisation ─────────────────────────────────────────────────────────
 
-# ── Page parsing helpers ───────────────────────────────────────────────────────
+    def _normalise(self, post: dict, category_slug: str) -> Job | None:
+        """Map a WP REST post dict to a Job."""
+        post_id = str(post.get("id", "")).strip()
+        if not post_id:
+            return None
 
+        title = html.unescape(
+            post.get("title", {}).get("rendered", "")
+        ).strip()
+        if not title:
+            return None
 
-def _parse_detail_page(html_text: str, url: str, category: str) -> Job | None:
-    soup = BeautifulSoup(html_text, "html.parser")
+        content_html = post.get("content", {}).get("rendered", "")
+        description = BeautifulSoup(
+            content_html, "html.parser"
+        ).get_text(separator=" ", strip=True)
+        if not description:
+            logger.warning(
+                "e-Merge: empty description for post_id=%s — skipping",
+                post_id,
+                extra={"phase": "discovery", "action": "empty_description"},
+            )
+            return None
 
-    # ── WP post ID from CF7 hidden field ────────────────────────────────────
-    post_id_input = soup.select_one('input[name="_wpcf7_container_post"]')
-    post_id = post_id_input["value"].strip() if post_id_input else None
+        posted_at = _parse_wp_date(post.get("date_gmt"))
+        apply_url = post.get("link", "")
+        salary_min, salary_max = _extract_salary(title + " " + description)
+        location = _extract_location(description)
+        remote = _is_remote(description, location)
+        company_name = _extract_company(description)
 
-    if not post_id:
-        # Fallback: extract from page URL or <body class="post-NNNN ...">
-        body = soup.find("body")
-        if body:
-            classes = " ".join(body.get("class", []))
-            m = re.search(r"\bpost-(\d+)\b", classes)
-            if m:
-                post_id = m.group(1)
-
-    if not post_id:
-        logger.debug(
-            "e-Merge: cannot determine post_id for %s — skipping",
-            url,
-            extra={"phase": "discovery", "action": "no_post_id"},
+        return Job(
+            external_id=f"emerge_{post_id}",
+            source="emerge",
+            title=title,
+            company_name=company_name or "",
+            company_domain=None,
+            location=location or "South Africa",
+            remote=remote,
+            salary_min=salary_min,
+            salary_max=salary_max,
+            currency="ZAR" if (salary_min or salary_max) else None,
+            description=description,
+            apply_url=apply_url,
+            url=apply_url,
+            tags=[category_slug],
+            posted_at=posted_at,
+            raw={"post_id": post_id, "category": category_slug},
         )
+
+
+# ── Shared utilities ───────────────────────────────────────────────────────────
+
+
+def _parse_wp_date(value: str | None) -> datetime | None:
+    """ISO 8601 string from WP date_gmt field → UTC datetime."""
+    if not value:
         return None
-
-    external_id = f"emerge_{post_id}"
-
-    # ── Title ────────────────────────────────────────────────────────────────
-    h1 = soup.find("h1")
-    title = h1.get_text(strip=True) if h1 else ""
-    if not title:
-        page_title = soup.find("title")
-        if page_title:
-            title = page_title.get_text(strip=True).split(" – ")[0].strip()
-    if not title:
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
         return None
-
-    # ── Description ─────────────────────────────────────────────────────────
-    # WordPress content is in .entry-content or .post-content.
-    # When the site uses the Elementor page builder, content is rendered by the
-    # "Post Content" widget (.elementor-widget-theme-post-content), which wraps
-    # .elementor-widget-container with the actual post body.
-    content_div = soup.select_one(
-        ".entry-content, .post-content, .job-description, "
-        ".elementor-widget-theme-post-content .elementor-widget-container"
-    )
-    if content_div:
-        description = content_div.get_text(separator=" ", strip=True)
-    else:
-        description = ""
-
-    if not description:
-        logger.warning(
-            "e-Merge: empty description for %s — skipping (will retry next run)",
-            url,
-            extra={"phase": "discovery", "action": "empty_description"},
-        )
-        return None
-
-    # ── Posted date ─────────────────────────────────────────────────────────
-    posted_at = _parse_posted_date(soup)
-
-    # ── Company name ─────────────────────────────────────────────────────────
-    # e-Merge is the recruiter. Look for "Client:" / "Company:" / "Our client" in content.
-    company_name = _extract_company(soup, description)
-
-    # ── Salary ───────────────────────────────────────────────────────────────
-    salary_min, salary_max = _extract_salary(title + " " + description)
-
-    # ── Location ─────────────────────────────────────────────────────────────
-    location = _extract_location(description)
-
-    # ── Remote ───────────────────────────────────────────────────────────────
-    remote = _is_remote(description, location)
-
-    return Job(
-        external_id=external_id,
-        source="emerge",
-        title=title,
-        company_name=company_name or "",
-        company_domain=None,
-        location=location or "South Africa",
-        remote=remote,
-        salary_min=salary_min,
-        salary_max=salary_max,
-        currency="ZAR" if (salary_min or salary_max) else None,
-        description=description,
-        apply_url=url,
-        url=url,
-        tags=[category],
-        posted_at=posted_at,
-        raw={"post_id": post_id, "category": category},
-    )
-
-
-# ── Small utilities ────────────────────────────────────────────────────────────
-
-
-def _parse_posted_date(soup: Any) -> datetime | None:
-    """Extract post date from <time datetime="..."> or meta tags."""
-    time_tag = soup.find("time", attrs={"datetime": True})
-    if time_tag:
-        try:
-            dt = datetime.fromisoformat(time_tag["datetime"].replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc)
-        except (ValueError, AttributeError):
-            pass
-
-    # meta published_time
-    meta = soup.find("meta", property="article:published_time")
-    if meta and meta.get("content"):
-        try:
-            dt = datetime.fromisoformat(meta["content"].replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc)
-        except (ValueError, AttributeError):
-            pass
-
-    return None
-
-
-def _extract_company(soup: Any, description: str) -> str | None:
-    """Try to extract the actual client company name from the listing."""
-    # Look for "Client: Company Name" or "Our client, Company Name"
-    m = re.search(
-        r"(?:client\s*[:\-–]\s*|our client[,\s]+)([A-Z][^,\n\r.]{2,60})",
-        description,
-        re.IGNORECASE,
-    )
-    if m:
-        candidate = m.group(1).strip().rstrip(",.")
-        # Reject if it looks like a sentence fragment (too many spaces / lowercase words)
-        if len(candidate.split()) <= 5:
-            return candidate
-
-    return None
 
 
 def _extract_salary(text: str) -> tuple[int | None, int | None]:
@@ -375,7 +324,6 @@ def _extract_salary(text: str) -> tuple[int | None, int | None]:
     matches = _SALARY_RE.findall(text)
     values: list[int] = []
     for raw_num, suffix in matches:
-        # Normalise: remove spaces and commas, convert period decimal separator
         cleaned = raw_num.replace(" ", "").replace(",", ".")
         try:
             num = float(cleaned)
@@ -406,8 +354,7 @@ def _extract_location(description: str) -> str | None:
     m = sa_cities.search(description)
     if m is None:
         return None
-    # Normalize to canonical capitalisation regardless of input case
-    return m.group(1).title()  # e.g. "cape town" → "Cape Town", "remote" → "Remote"
+    return m.group(1).title()
 
 
 def _is_remote(description: str, location: str | None) -> bool:
@@ -415,3 +362,17 @@ def _is_remote(description: str, location: str | None) -> bool:
     if location:
         combined += " " + location.lower()
     return "remote" in combined or "work from home" in combined or "wfh" in combined
+
+
+def _extract_company(description: str) -> str | None:
+    """Try to extract the actual client company name from the listing."""
+    m = re.search(
+        r"(?:client\s*[:\-–]\s*|our client[,\s]+)([A-Z][^,\n\r.]{2,60})",
+        description,
+        re.IGNORECASE,
+    )
+    if m:
+        candidate = m.group(1).strip().rstrip(",.")
+        if len(candidate.split()) <= 5:
+            return candidate
+    return None
