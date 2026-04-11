@@ -44,6 +44,7 @@ import httpx
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.hire_resolve")
@@ -114,11 +115,31 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
                 term, i, len(search_terms),
                 extra={"phase": "discovery", "action": "term_search"},
             )
+
+            # Pre-check: probe total count before full fetch
+            if self._db is not None:
+                current_count = self._probe_count(term)
+                stored_key = f"discovery.hire_resolve.{safe_key(term)}.last_count"
+                stored_count = self._db.get_setting(stored_key)
+                if current_count is not None and current_count == stored_count:
+                    logger.info(
+                        "HireResolve: '%s' count unchanged (%d) — skipping",
+                        term, current_count,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             term_jobs = self._fetch_term(term, max_jobs)
             for job in term_jobs:
                 if job.external_id not in seen_ids:
                     seen_ids.add(job.external_id)
                     jobs.append(job)
+
+            # Update stored count after successful fetch
+            if self._db is not None:
+                current_count = self._probe_count(term)
+                if current_count is not None:
+                    self._db.set_setting(f"discovery.hire_resolve.{safe_key(term)}.last_count", current_count)
 
         logger.info(
             "HireResolve fetched %d jobs",
@@ -130,6 +151,38 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _probe_count(self, term: str) -> int | None:
+        """Probe the total job count for a search term via a minimal API call.
+
+        Uses per_page=1 and reads X-WP-Total header. Returns None on any error
+        so callers proceed with the full fetch.
+        """
+        params = {
+            "per_page": 1,
+            "page": 1,
+            "search": term,
+            "status": "publish",
+        }
+        headers = {
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/json",
+        }
+        try:
+            resp = httpx.get(
+                _API_URL,
+                params=params,
+                headers=headers,
+                timeout=_TIMEOUT,
+                follow_redirects=True,
+            )
+            if resp.status_code == 200:
+                total_str = resp.headers.get("X-WP-Total", "")
+                if total_str:
+                    return int(total_str)
+        except Exception as exc:
+            logger.debug("HireResolve: probe failed for term=%r: %s", term, exc)
+        return None
 
     def _fetch_term(self, term: str, max_jobs: int) -> list[Job]:
         jobs: list[Job] = []

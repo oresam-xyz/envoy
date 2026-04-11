@@ -142,6 +142,11 @@ class UpworkAdapter(BaseDiscoveryAdapter):
         cfg = self._config.discovery.upwork
         page = await self._browser.get_page()  # type: ignore[union-attr]
 
+        # Load known Upwork IDs once for the whole run (used for early-exit check)
+        known_ids: set[str] = set()
+        if self._db is not None:
+            known_ids = self._db.get_external_ids_by_source("upwork")
+
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
@@ -155,7 +160,7 @@ class UpworkAdapter(BaseDiscoveryAdapter):
                 extra={"phase": "discovery", "action": "term_search"},
             )
 
-            term_jobs = await self._fetch_term(page, term, cfg.max_pages, cfg.max_jobs)
+            term_jobs = await self._fetch_term(page, term, cfg.max_pages, cfg.max_jobs, known_ids)
             for job in term_jobs:
                 if job.external_id not in seen_ids:
                     seen_ids.add(job.external_id)
@@ -173,7 +178,8 @@ class UpworkAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
 
     async def _fetch_term(
-        self, page, term: str, max_pages: int, max_jobs: int
+        self, page, term: str, max_pages: int, max_jobs: int,
+        known_ids: "set[str] | None" = None,
     ) -> list[Job]:
         stubs: list[dict] = []
         seen_ids: set[str] = set()
@@ -216,6 +222,18 @@ class UpworkAdapter(BaseDiscoveryAdapter):
             if not page_stubs:
                 logger.debug("Upwork: no cards parsed on page %d for %r", page_num, term)
                 break
+
+            # Early-exit: if all page-1 stubs are already in DB, skip remaining pages
+            # Sort is verified newest-first (sort=recency in URL), so this is safe.
+            if page_num == 1 and known_ids:
+                page1_ids = {s.get("external_id") for s in page_stubs if s.get("external_id")}
+                if page1_ids and page1_ids.issubset(known_ids):
+                    logger.info(
+                        "Upwork: all page-1 stubs for %r already in DB — skipping",
+                        term,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    break
 
             new_count = 0
             for stub in page_stubs:

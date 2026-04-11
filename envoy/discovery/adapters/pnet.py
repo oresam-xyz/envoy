@@ -50,6 +50,7 @@ from bs4 import BeautifulSoup
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.pnet")
@@ -98,14 +99,28 @@ class PNetAdapter(BaseDiscoveryAdapter):
 
         results_wanted = pnet_cfg.results_wanted
         hours_old = pnet_cfg.hours_old
-        age_filter = _hours_to_age_filter(hours_old)
+
+        # Dynamic hours_old: use elapsed time since last run if shorter than configured value
+        if self._db is not None:
+            last_run_str = self._db.get_setting("discovery.pnet.last_run_at")
+            if last_run_str:
+                try:
+                    last_run = datetime.fromisoformat(last_run_str)
+                    elapsed_hours = (datetime.now(timezone.utc) - last_run).total_seconds() / 3600
+                    hours_old = min(elapsed_hours, hours_old)
+                except Exception:
+                    pass
+            # Record the start of this run before any fetching
+            self._db.set_setting("discovery.pnet.last_run_at", datetime.now(timezone.utc).isoformat())
+
+        age_filter = _hours_to_age_filter(int(hours_old))
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours_old)
 
         seen_ids: set[str] = set()
         jobs: list[Job] = []
 
         logger.debug(
-            "PNet fetch starting: terms=%r results_wanted=%d hours_old=%d age_filter=%r",
+            "PNet fetch starting: terms=%r results_wanted=%d hours_old=%.1f age_filter=%r",
             search_terms,
             results_wanted,
             hours_old,
@@ -123,9 +138,38 @@ class PNetAdapter(BaseDiscoveryAdapter):
                 extra={"phase": "discovery", "action": "term_search"},
             )
             keyword_slug = _to_keyword_slug(term)
+
+            # Pre-check: probe first ID + page count before fetching detail pages
+            if self._db is not None:
+                first_id, page_count = self._probe_term(keyword_slug, age_filter)
+                stored_first_key = f"discovery.pnet.{safe_key(term)}.last_first_id"
+                stored_page_key = f"discovery.pnet.{safe_key(term)}.last_page_count"
+                stored_first = self._db.get_setting(stored_first_key)
+                stored_pages = self._db.get_setting(stored_page_key)
+                if (
+                    first_id is not None and first_id == stored_first
+                    and page_count is not None and page_count == stored_pages
+                ):
+                    logger.info(
+                        "PNet: '%s' unchanged (first_id=%s, pages=%d) — skipping",
+                        term, first_id, page_count,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             listing_urls = self._collect_listing_urls(
                 keyword_slug, age_filter, results_wanted - len(jobs)
             )
+
+            # State update: capture first_id and page_count from the collected results
+            if self._db is not None and listing_urls:
+                new_first_id = _extract_id(listing_urls[0])
+                if new_first_id:
+                    self._db.set_setting(f"discovery.pnet.{safe_key(term)}.last_first_id", new_first_id)
+                # Re-probe to get accurate page count after fetch
+                _, new_page_count = self._probe_term(keyword_slug, age_filter)
+                if new_page_count is not None:
+                    self._db.set_setting(f"discovery.pnet.{safe_key(term)}.last_page_count", new_page_count)
 
             for url in listing_urls:
                 if len(jobs) >= results_wanted:
@@ -153,6 +197,42 @@ class PNetAdapter(BaseDiscoveryAdapter):
             extra={"phase": "discovery", "action": "fetch_complete", "count": len(jobs)},
         )
         return jobs
+
+    # ── Pre-check ──────────────────────────────────────────────────────────────
+
+    def _probe_term(
+        self, keyword_slug: str, age_filter: str | None
+    ) -> tuple[str | None, int | None]:
+        """Probe page 1 of a search to get the first job ID and total page count.
+
+        Returns (first_id, page_count). Either may be None on failure — caller
+        proceeds with the full fetch if either value is missing.
+        """
+        params: dict[str, object] = {"page": 1}
+        if age_filter:
+            params["ag"] = age_filter
+        html = self._get_html(f"/jobs/{keyword_slug}", params)
+        if html is None:
+            return None, None
+        try:
+            soup = BeautifulSoup(html, "html.parser")
+            first_link = soup.find("a", attrs={"data-at": "job-item-title"})
+            first_id: str | None = None
+            if first_link:
+                href = first_link.get("href", "")
+                if href and href.endswith("-inline.html"):
+                    first_id = _extract_id(_BASE_URL + href)
+            page_text = soup.get_text()
+            page_count: int | None = None
+            page_match = re.search(r"Page\s+(\d+)\s+of\s+(\d+)", page_text)
+            if page_match:
+                page_count = int(page_match.group(2))
+            else:
+                page_count = 1  # single-page result set
+            return first_id, page_count
+        except Exception as exc:
+            logger.debug("PNet: probe failed for slug=%r: %s", keyword_slug, exc)
+            return None, None
 
     # ── Collect listing URLs from search results pages ─────────────────────────
 

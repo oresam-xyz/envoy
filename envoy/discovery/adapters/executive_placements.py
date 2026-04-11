@@ -44,6 +44,7 @@ from bs4 import BeautifulSoup, NavigableString
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.executive_placements")
@@ -114,6 +115,20 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
                 term, i, len(search_terms),
                 extra={"phase": "discovery", "action": "term_search"},
             )
+
+            # Pre-check: probe the first job ID before fetching descriptions
+            if self._db is not None:
+                current_first_id = self._probe_first_id(term)
+                stored_key = f"discovery.executive_placements.{safe_key(term)}.last_first_id"
+                stored_first_id = self._db.get_setting(stored_key)
+                if current_first_id is not None and current_first_id == stored_first_id:
+                    logger.info(
+                        "ExecutivePlacements: '%s' first_id unchanged (%s) — skipping",
+                        term, current_first_id,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             for location in locations:
                 term_jobs = self._fetch_term(term, location, max_pages)
                 for job in term_jobs:
@@ -121,6 +136,15 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
                         seen_ids.add(job.external_id)
                         jobs.append(job)
                 time.sleep(random.uniform(1.0, 2.5))
+
+            # State update: re-probe after fetch to capture current first ID
+            if self._db is not None:
+                updated_first_id = self._probe_first_id(term)
+                if updated_first_id:
+                    self._db.set_setting(
+                        f"discovery.executive_placements.{safe_key(term)}.last_first_id",
+                        updated_first_id,
+                    )
 
         logger.info(
             "ExecutivePlacements fetched %d jobs",
@@ -132,6 +156,24 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _probe_first_id(self, term: str) -> str | None:
+        """Return the first job ID from the listing page for change detection.
+
+        Uses no location filter (empty city) to ensure a consistent result.
+        Returns None on any error so the caller proceeds with the full fetch.
+        """
+        payload = {"kwds": term, "city": "", "candidateCategory": "", "start": "0"}
+        html = self._post_with_retry(_LIST_URL, data=payload)
+        if html is None:
+            return None
+        try:
+            entries = self._parse_listing_html(html, term)
+            if entries:
+                return entries[0]["job_id"]
+        except Exception as exc:
+            logger.debug("ExecutivePlacements: probe failed for term=%r: %s", term, exc)
+        return None
 
     def _fetch_term(self, term: str, location: str, max_pages: int) -> list[Job]:
         jobs: list[Job] = []

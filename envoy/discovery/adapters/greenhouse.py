@@ -29,6 +29,7 @@ import httpx
 
 from envoy.config import AppConfig
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
@@ -148,11 +149,33 @@ class GreenhouseAdapter(BaseDiscoveryAdapter):
             return []
 
         raw_jobs: list[dict] = response.json().get("jobs", [])
+
+        # Post-fetch fingerprint check: skip processing if count + first ID are unchanged
+        new_count = len(raw_jobs)
+        new_first_id = str(raw_jobs[0]["id"]) if raw_jobs else None
+        count_key = f"discovery.greenhouse.{safe_key(slug)}.last_count"
+        first_key = f"discovery.greenhouse.{safe_key(slug)}.last_first_id"
+        stored_count = self._db.get_setting(count_key)
+        stored_first = self._db.get_setting(first_key)
+        if new_count == stored_count and new_first_id is not None and new_first_id == stored_first:
+            logger.info(
+                "Greenhouse slug=%r unchanged (count=%d, first_id=%s) — skipping",
+                slug, new_count, new_first_id,
+                extra={"phase": "discovery", "action": "precheck_skip", "slug": slug},
+            )
+            return []
+
         jobs: list[Job] = []
         for raw in raw_jobs:
             job = self._normalise(raw, slug, company_name)
             if job is not None:
                 jobs.append(job)
+
+        # Update fingerprint after successful processing
+        self._db.set_setting(count_key, new_count)
+        if new_first_id is not None:
+            self._db.set_setting(first_key, new_first_id)
+
         return jobs
 
     def _normalise(self, raw: dict, slug: str, company_name: str) -> Job | None:

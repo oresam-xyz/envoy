@@ -25,7 +25,8 @@ systemctl --user enable \
     envoy-email-monitor.timer \
     envoy-offerzen.timer \
     envoy-scoring.timer \
-    envoy-applying.timer
+    envoy-applying.timer \
+    envoy-vcs-monitor.timer
 
 echo ""
 echo "Done. To start everything now:"

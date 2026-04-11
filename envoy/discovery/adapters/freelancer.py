@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 
 if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
@@ -273,11 +274,31 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
         jobs: list[Job] = []
 
         for skill_id in skill_ids:
+            # Pre-check: probe first project ID before full fetch (best-effort;
+            # sort order on Freelancer is not guaranteed to be strictly newest-first)
+            if self._db is not None:
+                current_first_id = self._probe_first_id(skill_id)
+                stored_key = f"discovery.freelancer.{skill_id}.last_first_id"
+                stored_first_id = self._db.get_setting(stored_key)
+                if current_first_id is not None and current_first_id == stored_first_id:
+                    logger.info(
+                        "Freelancer: skill_id=%d first_id unchanged (%s) — skipping",
+                        skill_id, current_first_id,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             skill_jobs = self._fetch_skill(skill_id, fl_cfg.max_pages, fl_cfg.max_jobs)
             for job in skill_jobs:
                 if job.external_id not in seen_ids:
                     seen_ids.add(job.external_id)
                     jobs.append(job)
+
+            # State update after successful fetch
+            if self._db is not None:
+                updated_first_id = self._probe_first_id(skill_id)
+                if updated_first_id is not None:
+                    self._db.set_setting(f"discovery.freelancer.{skill_id}.last_first_id", updated_first_id)
 
         logger.info(
             "Freelancer fetched %d jobs",
@@ -289,6 +310,26 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
     # Per-skill fetching
     # ------------------------------------------------------------------
+
+    def _probe_first_id(self, skill_id: int) -> str | None:
+        """Return the first project ID for a skill ID via a minimal API call.
+
+        Best-effort: Freelancer sort order is not guaranteed to be strictly
+        newest-first, so this is an approximation for change detection.
+        Returns None on any error so the caller proceeds with the full fetch.
+        """
+        params = {
+            "limit": 1,
+            "offset": 0,
+            "job_details": "true",
+            "jobs[]": skill_id,
+        }
+        data = self._get_json(f"{_API_BASE}/projects/active/", params)
+        if data is not None:
+            projects = data.get("result", {}).get("projects", [])
+            if projects:
+                return str(projects[0].get("id", ""))
+        return None
 
     def _fetch_skill(self, skill_id: int, max_pages: int, max_jobs: int) -> list[Job]:
         projects: list[dict] = []

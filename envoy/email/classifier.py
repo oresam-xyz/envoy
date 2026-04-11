@@ -88,6 +88,15 @@ _KEYWORD_TABLE: list[tuple[str, float, list[str], list[str]]] = [
             "we will not",
             "won't be moving",
             "not selected",
+            # Freelance platform language (PPH, Freelancer, Upwork, etc.)
+            "selected another freelancer",
+            "awarded to another freelancer",
+            "gone with another freelancer",
+            "chosen another freelancer",
+            "proposal was unsuccessful",
+            "proposal has not been selected",
+            "decided to go with another",
+            "has been awarded to",
         ],
     ),
     (

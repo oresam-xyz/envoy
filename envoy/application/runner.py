@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -405,6 +406,11 @@ class ApplicationRunner:
                         self._db.update_application_status(
                             app_id, "applied", notes=submit_result.notes
                         )
+                        self._db._conn.execute(
+                            "UPDATE applications SET applied_at = ? WHERE id = ?",
+                            (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"), app_id),
+                        )
+                        self._db._conn.commit()
                         if self._notifier is not None:
                             self._notifier.notify(
                                 "submitted",

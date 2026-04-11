@@ -34,6 +34,7 @@ import httpx
 
 from envoy.config import AppConfig
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
@@ -82,6 +83,19 @@ class SmartRecruitersDiscoveryAdapter(BaseDiscoveryAdapter):
         for entry in tokens:
             company_identifier = entry["board_token"]
             company_name = entry.get("name", company_identifier)
+
+            # Pre-check: probe total count before full fetch
+            current_count = self._probe_count(company_identifier)
+            stored_key = f"discovery.smartrecruiters.{safe_key(company_identifier)}.last_count"
+            stored_count = self._db.get_setting(stored_key)
+            if current_count is not None and current_count == stored_count:
+                logger.info(
+                    "SmartRecruiters company=%r count unchanged (%d) — skipping",
+                    company_identifier, current_count,
+                    extra={"phase": "discovery", "action": "precheck_skip"},
+                )
+                continue
+
             company_jobs = self._fetch_company(company_identifier, company_name)
             jobs.extend(company_jobs)
             logger.info(
@@ -96,6 +110,10 @@ class SmartRecruitersDiscoveryAdapter(BaseDiscoveryAdapter):
                 },
             )
 
+            # Update stored count after successful fetch
+            if current_count is not None:
+                self._db.set_setting(stored_key, current_count)
+
         logger.info(
             "SmartRecruitersDiscoveryAdapter fetched %d jobs across %d companies",
             len(jobs),
@@ -107,6 +125,17 @@ class SmartRecruitersDiscoveryAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _probe_count(self, company_identifier: str) -> int | None:
+        """Return the total posting count for a company via a minimal API call.
+
+        Returns None on any error so the caller proceeds with the full fetch.
+        """
+        url = f"{_API_BASE}/{company_identifier}/postings"
+        data = self._get_page(url, {"limit": 1, "offset": 0}, company_identifier)
+        if data is not None:
+            return data.get("totalFound")
+        return None
 
     def _fetch_company(self, company_identifier: str, company_name: str) -> list[Job]:
         """Fetch all active postings for a single company."""

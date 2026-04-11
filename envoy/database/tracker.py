@@ -758,6 +758,13 @@ class DatabaseTracker:
             "SELECT * FROM jobs WHERE dedup_hash = ?", (dedup_hash,)
         ).fetchone()
 
+    def get_external_ids_by_source(self, source: str) -> set[str]:
+        """Return the set of all external_ids stored for a given source adapter."""
+        rows = self._conn.execute(
+            "SELECT external_id FROM jobs WHERE source = ?", (source,)
+        ).fetchall()
+        return {r["external_id"] for r in rows}
+
     _EMAIL_ALERT_BUMP = 0.05
 
     def mark_via_email_alert(self, job_id: int) -> None:

@@ -108,14 +108,15 @@ def get_enabled_adapters(
         if "db" in sig.parameters:
             if db is not None:
                 kwargs["db"] = db
-            else:
-                # Secondary adapter requires DB — skip if not provided
+            elif adapter_cls.secondary:
+                # Secondary adapters require DB to read board tokens — skip if not provided
                 logger.debug(
                     "Skipping secondary adapter %r — no DatabaseTracker provided",
                     name,
                     extra={"phase": "discovery", "action": "skip_secondary"},
                 )
                 continue
+            # Primary adapters with optional db: pass nothing, adapter handles db=None safely
         instance = adapter_cls(config, **kwargs)  # type: ignore[call-arg]
         if adapter_cls.secondary:
             secondaries.append(instance)

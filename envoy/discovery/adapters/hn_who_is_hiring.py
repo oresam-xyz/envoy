@@ -24,6 +24,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from envoy.config import AppConfig
+from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
 
@@ -91,8 +92,9 @@ _GENERIC_EMAIL_PREFIXES = frozenset({
 class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
     name = "hn_who_is_hiring"
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
         self._config = config
+        self._db = db
 
     def requires_credentials(self) -> bool:
         return False
@@ -114,12 +116,34 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
         for i, story_id in enumerate(story_ids):
             if i > 0:
                 time.sleep(0.5)  # polite delay between threads
+
+            # Pre-check: probe comment count for this story before full pagination
+            if self._db is not None:
+                current_count = self._probe_count(story_id)
+                key = f"discovery.hn_who_is_hiring.{story_id}.last_count"
+                stored_count = self._db.get_setting(key)
+                if current_count is not None and current_count == stored_count:
+                    logger.info(
+                        "HN Who is Hiring: story %s count unchanged (%d) — skipping",
+                        story_id, current_count,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             comments = self._get_comments(story_id)
             for comment in comments:
                 job = self._parse_comment(comment, story_id)
                 if job is not None and job.external_id not in seen_ids:
                     seen_ids.add(job.external_id)
                     jobs.append(job)
+
+            # Update stored count after successful fetch
+            if self._db is not None:
+                nb_hits = self._probe_count(story_id)
+                if nb_hits is not None:
+                    self._db.set_setting(
+                        f"discovery.hn_who_is_hiring.{story_id}.last_count", nb_hits
+                    )
 
         logger.info(
             "HN Who is Hiring: fetched %d jobs from %d thread(s)",
@@ -132,6 +156,21 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
     # Algolia API helpers
     # ------------------------------------------------------------------
+
+    def _probe_count(self, story_id: str) -> int | None:
+        """Return the total comment count for a story via hitsPerPage=0.
+
+        Returns None on any error — caller must proceed with full fetch.
+        """
+        try:
+            data = self._fetch_with_retry(
+                _ALGOLIA_SEARCH,
+                {"tags": f"comment,story_{story_id}", "hitsPerPage": 0},
+            )
+            return data.get("nbHits")
+        except Exception as exc:
+            logger.debug("HN Who is Hiring: probe failed for story %s: %s", story_id, exc)
+        return None
 
     def _get_story_ids(self, months_back: int) -> list[str]:
         """Return objectIDs of the 'Who is Hiring?' threads for the relevant months."""

@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
@@ -211,12 +212,32 @@ class TruelancerAdapter(BaseDiscoveryAdapter):
         stubs: list[dict] = []
 
         for slug in slugs:
+            # Pre-check: probe first project ID before full fetch (best-effort;
+            # Truelancer sort order is not guaranteed to be strictly newest-first)
+            if self._db is not None:
+                current_first_id = self._probe_first_id(slug)
+                stored_key = f"discovery.truelancer.{safe_key(slug)}.last_first_id"
+                stored_first_id = self._db.get_setting(stored_key)
+                if current_first_id is not None and current_first_id == stored_first_id:
+                    logger.info(
+                        "Truelancer: slug=%r first_id unchanged (%s) — skipping",
+                        slug, current_first_id,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             slug_stubs = self._fetch_slug(slug, cfg.max_pages, cfg.max_jobs)
             for s in slug_stubs:
                 ext_id = f"truelancer_{s['id']}"
                 if ext_id not in seen_ids:
                     seen_ids.add(ext_id)
                     stubs.append(s)
+
+            # State update after successful fetch
+            if self._db is not None:
+                updated_first_id = self._probe_first_id(slug)
+                if updated_first_id is not None:
+                    self._db.set_setting(f"discovery.truelancer.{safe_key(slug)}.last_first_id", updated_first_id)
 
         logger.info(
             "Truelancer: collected %d unique project stubs across %d slugs",
@@ -254,6 +275,25 @@ class TruelancerAdapter(BaseDiscoveryAdapter):
             extra={"phase": "discovery", "action": "fetch_skip"},
         )
         return []
+
+    def _probe_first_id(self, slug: str) -> str | None:
+        """Return the first project ID for a slug via a minimal API call.
+
+        Best-effort: Truelancer sort order is not guaranteed to be strictly
+        newest-first, so this is an approximation for change detection.
+        Returns None on any error so the caller proceeds with the full fetch.
+        """
+        params = {"skillName": slug, "listType": "skill", "page": "1"}
+        try:
+            data = self._api_get(_API_BASE, params)
+            if data is not None:
+                projects_data = data.get("projects") or {}
+                batch = projects_data.get("data") or []
+                if batch:
+                    return str(batch[0].get("id", ""))
+        except Exception as exc:
+            logger.debug("Truelancer: probe failed for slug=%r: %s", slug, exc)
+        return None
 
     def _fetch_slug(self, slug: str, max_pages: int, max_jobs: int) -> list[dict]:
         """Fetch listing pages for one skill slug. Returns raw project dicts."""

@@ -22,7 +22,9 @@ from urllib.parse import urlparse
 import httpx
 
 from envoy.config import AppConfig
+from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.hitmarker")
@@ -68,8 +70,9 @@ _REMOTE_TERMS = frozenset({"remote", "anywhere", "worldwide", "global"})
 class HitmarkerAdapter(BaseDiscoveryAdapter):
     name = "hitmarker"
 
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, db: "DatabaseTracker | None" = None) -> None:
         self._config = config
+        self._db = db
 
     def requires_credentials(self) -> bool:
         return False
@@ -87,8 +90,21 @@ class HitmarkerAdapter(BaseDiscoveryAdapter):
             )
             return []
 
+        # Pre-check: probe total count with per_page=1 before full fetch
+        if self._db is not None:
+            current_count = self._probe_count(tssk)
+            stored_count = self._db.get_setting("discovery.hitmarker.last_count")
+            if current_count is not None and current_count == stored_count:
+                logger.info(
+                    "Hitmarker: count unchanged (%d) — skipping full fetch",
+                    current_count,
+                    extra={"phase": "discovery", "action": "precheck_skip"},
+                )
+                return []
+
         jobs: list[Job] = []
         seen: set[str] = set()
+        total_found: int = 0
 
         for page in range(1, _MAX_PAGES + 1):
             hits, total = self._search_page(tssk, page)
@@ -105,6 +121,7 @@ class HitmarkerAdapter(BaseDiscoveryAdapter):
                 if job:
                     jobs.append(job)
 
+            total_found = total
             logger.info(
                 "Hitmarker: page %d/%d → %d hits (total=%d, accumulated=%d)",
                 page, -(-total // _PER_PAGE), len(hits), total, len(jobs),
@@ -119,11 +136,43 @@ class HitmarkerAdapter(BaseDiscoveryAdapter):
             len(jobs),
             extra={"phase": "discovery", "action": "fetch_complete"},
         )
+
+        if self._db is not None and total_found > 0:
+            self._db.set_setting("discovery.hitmarker.last_count", total_found)
+
         return jobs
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _probe_count(self, tssk: str) -> int | None:
+        """Return total job count via a minimal Typesense query (per_page=1).
+
+        Returns None on any error — caller must proceed with full fetch.
+        """
+        body = {
+            "searches": [{
+                "collection": _COLLECTION,
+                "q": "*",
+                "per_page": 1,
+                "page": 1,
+            }]
+        }
+        try:
+            resp = httpx.post(
+                _SEARCH_URL,
+                params={"x-typesense-api-key": tssk},
+                json=body,
+                timeout=_TIMEOUT,
+                headers={"Content-Type": "application/json"},
+            )
+            if resp.status_code == 200:
+                result = (resp.json().get("results") or [{}])[0]
+                return result.get("found")
+        except Exception as exc:
+            logger.debug("Hitmarker: probe failed: %s", exc)
+        return None
 
     def _get_tssk(self) -> str | None:
         for attempt, backoff in enumerate(_RETRY_BACKOFF, start=1):

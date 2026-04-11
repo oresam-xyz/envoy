@@ -3,12 +3,16 @@ Proactive Outreach Engine — Phase 8.
 
 Evaluates companies in the DB that have high-confidence VCS pre-hiring signals
 (GitHub or GitLab) but no active job posting, finds a contact email, drafts a
-signal-anchored email, and queues it in the review queue for candidate approval.
+signal-anchored email, then either:
+  - auto_submit_enabled=True  → sends immediately via GmailClient, transitions
+                                 application to "submitted"
+  - auto_submit_enabled=False → queues in review_queue for candidate approval;
+                                 sending happens on dashboard approval
 
-On approval, the email is sent from a +app{id} alias so email-monitor reply
-tracking works exactly like a normal application.
+The +app{id} alias on from_address ensures email-monitor reply tracking works
+regardless of which path was taken.
 
-Entry point: OutreachEngine(config, db, credentials, profile, llm).run()
+Entry point: OutreachEngine(config, db, credentials, profile, llm, gmail_client).run()
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ if TYPE_CHECKING:
     from envoy.config import AppConfig
     from envoy.credentials.store import CredentialsStore
     from envoy.database.tracker import DatabaseTracker
+    from envoy.email.gmail_client import GmailClient
     from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.outreach.engine")
@@ -36,12 +41,14 @@ class OutreachEngine:
         credentials: "CredentialsStore",
         profile: "CandidateProfile",
         llm: "LLMClient",
+        gmail_client: "GmailClient | None" = None,
     ) -> None:
         self._config = config
         self._db = db
         self._creds = credentials
         self._profile = profile
         self._llm = llm
+        self._gmail = gmail_client
 
     # ------------------------------------------------------------------ #
     # Public entry point                                                   #
@@ -50,6 +57,7 @@ class OutreachEngine:
     def run(self) -> dict:
         summary = {
             "drafted": 0,
+            "auto_sent": 0,
             "skipped_no_contact": 0,
             "skipped_has_job": 0,
             "skipped_recent_outreach": 0,
@@ -104,14 +112,25 @@ class OutreachEngine:
                     continue
 
                 subject, body = self._draft_email(company_name, qualifying, contact)
-                self._create_outreach_records(company_id, company_name, contact, subject, body, qualifying)
-                summary["drafted"] += 1
-
-                logger.info(
-                    "Queued outreach draft for %r → %s",
-                    company_name, contact["email"],
-                    extra={"phase": "outreach", "action": "draft_queued"},
+                auto_submit = getattr(self._config.limits, "auto_submit_enabled", False)
+                sent = self._create_outreach_records(
+                    company_id, company_name, contact, subject, body, qualifying,
+                    auto_submit=auto_submit,
                 )
+                if sent:
+                    summary["auto_sent"] += 1
+                    logger.info(
+                        "Auto-sent outreach email to %r → %s",
+                        company_name, contact["email"],
+                        extra={"phase": "outreach", "action": "auto_sent"},
+                    )
+                else:
+                    summary["drafted"] += 1
+                    logger.info(
+                        "Queued outreach draft for %r → %s",
+                        company_name, contact["email"],
+                        extra={"phase": "outreach", "action": "draft_queued"},
+                    )
 
             except Exception as exc:
                 logger.warning(
@@ -267,7 +286,16 @@ class OutreachEngine:
         subject: str,
         body: str,
         qualifying_signals: list[dict],
-    ) -> None:
+        auto_submit: bool = False,
+    ) -> bool:
+        """Create synthetic job, application, and outreach log records.
+
+        If *auto_submit* is True and a GmailClient is available, sends the email
+        immediately and transitions the application to 'submitted'.  Otherwise
+        queues in the review_queue for manual approval.
+
+        Returns True if the email was sent automatically, False if queued.
+        """
         db = self._db
         profile = self._profile
 
@@ -312,8 +340,27 @@ class OutreachEngine:
             }),
         )
 
-        # 4. Review queue — include from_address and app_id so _send_email() can
-        #    use the alias and advance the application state on approval
+        # 4a. Auto-send path
+        if auto_submit and self._gmail is not None:
+            try:
+                self._gmail.send_message(
+                    to=contact["email"],
+                    subject=subject,
+                    body=body,
+                    from_address=from_address,
+                )
+                db.update_outreach_status(outreach_id, "sent")
+                db.update_application_state(app_id, "submitted")
+                return True
+            except Exception as exc:
+                # Fall through to review queue rather than losing the draft
+                logger.warning(
+                    "Auto-send failed for outreach to %r (%s) — falling back to review queue",
+                    company_name, exc,
+                    extra={"phase": "outreach", "action": "auto_send_failed"},
+                )
+
+        # 4b. Manual path — queue for review
         signal_summary = ", ".join(s["label"] for s in qualifying_signals[:2])
         review_id = db.create_review_item(
             "outreach_draft",
@@ -329,8 +376,8 @@ class OutreachEngine:
             reason=f"VCS signals: {signal_summary}",
             confidence=max(s["confidence"] for s in qualifying_signals),
         )
-
         db.update_outreach_status(outreach_id, "draft", review_queue_id=review_id)
+        return False
 
     # ------------------------------------------------------------------ #
     # Helpers                                                              #

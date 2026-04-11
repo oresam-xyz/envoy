@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
@@ -272,11 +273,30 @@ class TwineAdapter(BaseDiscoveryAdapter):
         jobs: list[Job] = []
 
         for slug in role_slugs:
+            # Pre-check: probe total page count before full fetch
+            if self._db is not None:
+                current_pages = self._probe_page_count(slug)
+                stored_key = f"discovery.twine.{safe_key(slug)}.last_page_count"
+                stored_pages = self._db.get_setting(stored_key)
+                if current_pages is not None and current_pages == stored_pages:
+                    logger.info(
+                        "Twine: slug=%r page count unchanged (%d) — skipping",
+                        slug, current_pages,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             slug_jobs = self._fetch_slug(slug, twine_cfg.max_pages, twine_cfg.max_jobs)
             for job in slug_jobs:
                 if job.external_id not in seen_ids:
                     seen_ids.add(job.external_id)
                     jobs.append(job)
+
+            # Update stored page count after successful fetch
+            if self._db is not None:
+                updated_pages = self._probe_page_count(slug)
+                if updated_pages is not None:
+                    self._db.set_setting(f"discovery.twine.{safe_key(slug)}.last_page_count", updated_pages)
 
         logger.info(
             "Twine fetched %d jobs",
@@ -288,6 +308,26 @@ class TwineAdapter(BaseDiscoveryAdapter):
     # ------------------------------------------------------------------
     # Per-slug fetching
     # ------------------------------------------------------------------
+
+    def _probe_page_count(self, role_slug: str) -> int | None:
+        """Return the total page count for a role slug via a minimal API call.
+
+        Returns None on any error so the caller proceeds with the full fetch.
+        """
+        params = {
+            "roles[]": role_slug,
+            "state": "active",
+            "limit": 1,
+            "page": 1,
+            "include_state": 1,
+        }
+        try:
+            data = self._get_json(_API_URL, params)
+            if data is not None:
+                return data.get("meta", {}).get("pagination", {}).get("total_pages")
+        except Exception as exc:
+            logger.debug("Twine: probe failed for slug=%r: %s", role_slug, exc)
+        return None
 
     def _fetch_slug(self, role_slug: str, max_pages: int, max_jobs: int) -> list[Job]:
         collabs: list[dict] = []

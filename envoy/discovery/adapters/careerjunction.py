@@ -37,6 +37,7 @@ from bs4 import BeautifulSoup
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
+from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.careerjunction")
@@ -102,6 +103,20 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
                 term, i, len(search_terms),
                 extra={"phase": "discovery", "action": "term_search"},
             )
+
+            # Pre-check: probe the first job ID before fetching all detail pages
+            if self._db is not None:
+                current_first_id = self._probe_first_id(term)
+                stored_key = f"discovery.careerjunction.{safe_key(term)}.last_first_id"
+                stored_first_id = self._db.get_setting(stored_key)
+                if current_first_id is not None and current_first_id == stored_first_id:
+                    logger.info(
+                        "CareerJunction: '%s' first_id unchanged (%s) — skipping",
+                        term, current_first_id,
+                        extra={"phase": "discovery", "action": "precheck_skip"},
+                    )
+                    continue
+
             raw_urls = self._scrape_search_pages(term, results_wanted)
             for url, metadata in raw_urls:
                 job_id = _extract_job_id(url)
@@ -116,12 +131,48 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
                 if job is not None:
                     jobs.append(job)
 
+            # State update: first ID from the top of the scraped results
+            if self._db is not None and raw_urls:
+                first_url = raw_urls[0][0]
+                first_id = _extract_job_id(first_url)
+                if first_id:
+                    self._db.set_setting(
+                        f"discovery.careerjunction.{safe_key(term)}.last_first_id", first_id
+                    )
+
         logger.info(
             "CareerJunction fetched %d jobs",
             len(jobs),
             extra={"phase": "discovery", "action": "fetch_complete", "count": len(jobs)},
         )
         return jobs
+
+    # ── Pre-check ────────────────────────────────────────────────────────────
+
+    def _probe_first_id(self, term: str) -> str | None:
+        """Return the first job ID from search page 1 for change detection.
+
+        Returns None on any error so the caller proceeds with the full fetch.
+        """
+        html_text = self._get_page_html(
+            _SEARCH_URL,
+            params={"Keywords": term, "Page": 1},
+            referer=_SEARCH_URL,
+        )
+        if html_text is None:
+            return None
+        try:
+            soup = BeautifulSoup(html_text, "html.parser")
+            card = soup.select_one(".module.job-result")
+            if card:
+                title_link = card.select_one(".job-result-title a")
+                if title_link:
+                    href = str(title_link.get("href", ""))
+                    if href.startswith("/"):
+                        return _extract_job_id(_BASE_URL + href)
+        except Exception as exc:
+            logger.debug("CareerJunction: probe failed for term=%r: %s", term, exc)
+        return None
 
     # ── Search page scraping ─────────────────────────────────────────────────
 

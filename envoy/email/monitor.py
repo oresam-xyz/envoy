@@ -460,5 +460,94 @@ class EmailMonitor:
             if row:
                 return row["id"]
 
-        # TODO Phase 5b step 3: fuzzy LLM match → flag unlinked
+        # Step 3: platform sender-domain matching
+        # Freelance platforms (PPH, Freelancer, Upwork, etc.) send outcome emails
+        # to the candidate's real address — no +alias in the To field. Match by
+        # job source derived from the sender domain, then narrow by title if there
+        # are multiple open applications on the same platform.
+        app_id = self._link_by_platform_sender(email)
+        if app_id is not None:
+            return app_id
+
+        return None
+
+    # Sender domain fragment → job source name (matches jobs.source values)
+    _PLATFORM_SENDER_DOMAINS: dict[str, str] = {
+        "peopleperhour.com": "peopleperhour",
+        "freelancer.com":    "freelancer",
+        "truelancer.com":    "truelancer",
+        "twine.net":         "twine",
+        "twinehq.com":       "twine",
+        "upwork.com":        "upwork",
+    }
+
+    def _link_by_platform_sender(self, email: dict) -> int | None:
+        """Link a platform outcome email to an application by sender domain + optional title match."""
+        sender = (email.get("sender") or "").lower()
+        subject = (email.get("subject") or "").lower()
+
+        platform = None
+        for domain, source in self._PLATFORM_SENDER_DOMAINS.items():
+            if domain in sender:
+                platform = source
+                break
+
+        if platform is None:
+            return None
+
+        rows = self._db._conn.execute(
+            """
+            SELECT a.id, j.title
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE j.source = ?
+              AND a.state IN ('submitted', 'awaiting_approval', 'ready_to_submit')
+            ORDER BY a.last_updated DESC
+            """,
+            (platform,),
+        ).fetchall()
+
+        if not rows:
+            logger.debug(
+                "Platform sender match (%s) but no open applications for source=%r",
+                sender,
+                platform,
+                extra={"phase": "email_monitor", "action": "link_platform_sender"},
+            )
+            return None
+
+        if len(rows) == 1:
+            logger.info(
+                "Linked email to application %d via platform sender domain (%s)",
+                rows[0]["id"],
+                platform,
+                extra={"phase": "email_monitor", "action": "link_platform_sender", "app_id": rows[0]["id"]},
+            )
+            return rows[0]["id"]
+
+        # Multiple open applications — try to narrow by title substring in subject
+        subject_norm = re.sub(r"[^a-z0-9 ]", "", subject)
+        for row in rows:
+            title = (row["title"] or "").lower()
+            if not title:
+                continue
+            title_norm = re.sub(r"[^a-z0-9 ]", "", title)
+            # Match if the first 30 chars of the normalised title appear in the subject
+            title_prefix = title_norm[:30].strip()
+            if title_prefix and title_prefix in subject_norm:
+                logger.info(
+                    "Linked email to application %d via platform+title match (%s / %r)",
+                    row["id"],
+                    platform,
+                    row["title"],
+                    extra={"phase": "email_monitor", "action": "link_platform_sender", "app_id": row["id"]},
+                )
+                return row["id"]
+
+        logger.warning(
+            "Platform sender match (%s) but could not disambiguate among %d open applications",
+            platform,
+            len(rows),
+            extra={"phase": "email_monitor", "action": "link_platform_sender"},
+        )
         return None

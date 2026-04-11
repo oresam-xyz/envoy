@@ -209,7 +209,14 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     ]
 
     applied = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE applied_at IS NOT NULL"
+        f"""
+        SELECT COUNT(*) FROM applications a
+        JOIN jobs j ON a.job_id = j.id
+        WHERE a.state IN ('submitted', 'interview_scheduled', 'assessment_sent',
+                          'offer_received', 'rejected')
+        {_xs_j}
+        """,
+        _xp,
     ).fetchone()[0]
     interviews = conn.execute(
         "SELECT COUNT(*) FROM applications WHERE state = 'interview_scheduled'"
@@ -270,14 +277,20 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
             """,
             _xp,
         ).fetchall()
-        applied_rows = conn.execute("""
-            SELECT strftime('%Y-W%W', applied_at) as week, COUNT(*) as applied
-            FROM applications
-            WHERE applied_at IS NOT NULL
+        applied_rows = conn.execute(
+            f"""
+            SELECT strftime('%Y-W%W', a.applied_at) as week, COUNT(*) as applied
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state IN ('submitted', 'interview_scheduled', 'assessment_sent',
+                              'offer_received', 'rejected')
+            {_xs_j}
             GROUP BY week
             ORDER BY week DESC
             LIMIT 8
-        """).fetchall()
+            """,
+            _xp,
+        ).fetchall()
         disc_map = {r["week"]: r["discovered"] for r in disc_rows}
         appl_map = {r["week"]: r["applied"] for r in applied_rows}
         all_weeks = sorted(set(disc_map) | set(appl_map))[-8:]
@@ -417,7 +430,8 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
                    SUM(CASE WHEN a.state IN ('interview_scheduled', 'offer_received') THEN 1 ELSE 0 END) as responses
             FROM jobs j
             LEFT JOIN applications a ON a.job_id = j.id
-                AND a.applied_at IS NOT NULL
+                AND a.state IN ('submitted', 'interview_scheduled', 'assessment_sent',
+                                'offer_received', 'rejected')
             WHERE j.score IS NOT NULL {_xs_j}
             GROUP BY j.id
             """,
