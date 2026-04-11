@@ -876,7 +876,7 @@ class DatabaseTracker:
                    c.id AS company_obj_id,
                    c.name AS company_obj_name,
                    c.domain AS company_obj_domain
-            FROM jobs j JOIN companies c ON j.company_id = c.id
+            FROM jobs j LEFT JOIN companies c ON j.company_id = c.id
             WHERE (j.status != 'disqualified' OR j.disqualify_reason = 'location_mismatch')
             ORDER BY j.discovered_at DESC
             """
@@ -950,7 +950,7 @@ class DatabaseTracker:
                    c.id AS company_obj_id,
                    c.name AS company_obj_name,
                    c.domain AS company_obj_domain
-            FROM jobs j JOIN companies c ON j.company_id = c.id
+            FROM jobs j LEFT JOIN companies c ON j.company_id = c.id
             WHERE j.status != 'disqualified'
               AND (
                     j.scored_at IS NULL

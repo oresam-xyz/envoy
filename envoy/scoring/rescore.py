@@ -78,12 +78,12 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                     db.set_setting(key, False)
                     logger.info("Auto-disabled discovery source: %s", src)
 
-    rescored = disqualified = suppressed = 0
+    rescored = disqualified = suppressed = failed = 0
 
     total = len(rows)
     from envoy.events import emit
 
-    for row in rows:
+    for i, row in enumerate(rows):
         try:
             job = row_to_job(row)
             company = row_to_company(row)
@@ -147,14 +147,18 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                 })
 
         except ClaudeCreditsExhaustedError:
-            logger.warning(
-                "rescore_stale: Claude credits exhausted — queuing job id=%d and stopping", row["id"]
-            )
+            remaining = rows[i:]
             db.set_setting("llm.claude_credits_exhausted", True)
-            db.enqueue_llm_task("llm_fit", job_id=row["id"])
+            for r in remaining:
+                db.enqueue_llm_task("llm_fit", job_id=r["id"])
+            logger.warning(
+                "rescore_stale: Claude credits exhausted — queued %d remaining job(s) and stopping",
+                len(remaining),
+            )
             break
         except Exception:
             logger.exception("rescore_stale: failed for job id=%d", row["id"])
+            failed += 1
 
     # Flush token usage to DB (Claude only — Ollama has no token accounting)
     from envoy.llm.client import ClaudeClient
@@ -169,7 +173,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
             )
 
     logger.info(
-        "rescore_stale: rescored=%d disqualified=%d suppressed=%d",
-        rescored, disqualified, suppressed,
+        "rescore_stale: rescored=%d disqualified=%d suppressed=%d failed=%d",
+        rescored, disqualified, suppressed, failed,
     )
-    return {"rescored": rescored, "disqualified": disqualified, "suppressed": suppressed}
+    return {"rescored": rescored, "disqualified": disqualified, "suppressed": suppressed, "failed": failed}
