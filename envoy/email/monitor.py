@@ -485,6 +485,11 @@ class EmailMonitor:
         """Link a platform outcome email to an application by sender domain + optional title match."""
         sender = (email.get("sender") or "").lower()
         subject = (email.get("subject") or "").lower()
+        # Search both subject and body — platforms like PPH put the job title in the
+        # body ("Steven didn't accept your Proposal Full Stack Developer...") not subject.
+        # Use 3000 chars since HTML emails often have large <style> blocks before body text.
+        body = (email.get("body") or "").lower()
+        searchable = subject + " " + body[:3000]
 
         platform = None
         for domain, source in self._PLATFORM_SENDER_DOMAINS.items():
@@ -525,16 +530,17 @@ class EmailMonitor:
             )
             return rows[0]["id"]
 
-        # Multiple open applications — try to narrow by title substring in subject
-        subject_norm = re.sub(r"[^a-z0-9 ]", "", subject)
+        # Multiple open applications — try to narrow by title substring in subject+body
+        searchable_norm = re.sub(r" +", " ", re.sub(r"[^a-z0-9 ]", "", searchable))
         for row in rows:
             title = (row["title"] or "").lower()
             if not title:
                 continue
-            title_norm = re.sub(r"[^a-z0-9 ]", "", title)
-            # Match if the first 30 chars of the normalised title appear in the subject
+            # Collapse whitespace so double-space titles ("Developer  Education") still match
+            title_norm = re.sub(r" +", " ", re.sub(r"[^a-z0-9 ]", "", title)).strip()
+            # Match if the first 30 chars of the normalised title appear in the searchable text
             title_prefix = title_norm[:30].strip()
-            if title_prefix and title_prefix in subject_norm:
+            if title_prefix and title_prefix in searchable_norm:
                 logger.info(
                     "Linked email to application %d via platform+title match (%s / %r)",
                     row["id"],

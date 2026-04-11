@@ -51,6 +51,7 @@ _SILENT_SENDER_DOMAINS: frozenset[str] = frozenset(
         "jobalerts.pnet.co.za",   # PNet "Our recommendation" + digest emails
         "match.indeed.com",       # Indeed job match notifications
         "notifications@arc.dev",  # Arc marketing / guide emails (not recruiter outreach)
+        "glassdoor.com",          # Glassdoor job alerts — no discovery adapter, ignore silently
     }
 )
 

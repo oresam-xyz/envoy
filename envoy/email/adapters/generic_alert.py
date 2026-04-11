@@ -46,6 +46,7 @@ _SPECIFIC_ADAPTER_DOMAINS = (
     "@executiveplacements.com",
     "@twinehq.com",
     "e.fiverr.com",
+    "glassdoor.com",  # no discovery adapter — handled by classifier silent list
 )
 
 # ── Subject keyword gate ─────────────────────────────────────────────────────
