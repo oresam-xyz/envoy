@@ -367,7 +367,6 @@ export interface DiscoverySources {
   emerge: boolean
   hire_resolve: boolean
   jobspresso: boolean
-  wellfound: boolean
   peopleperhour: boolean
   freelancer: boolean
   twine: boolean

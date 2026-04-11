@@ -31,7 +31,7 @@ _SOURCE_KEYS = (
     "remotive", "hn_who_is_hiring", "greenhouse", "lever",
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
     "jobspresso",
-    "wellfound", "peopleperhour", "freelancer", "twine", "truelancer", "upwork",
+    "peopleperhour", "freelancer", "twine", "truelancer", "upwork",
     "jobicy", "working_nomads",
     "arc_dev",
     "indeed",

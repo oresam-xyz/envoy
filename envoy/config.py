@@ -140,11 +140,6 @@ class HNWhoIsHiringConfig(BaseModel):
     months_back: int = Field(default=1, ge=0, le=6)
 
 
-class WellfoundConfig(BaseModel):
-    remote_only: bool = True                                  # /role/r/ vs /role/
-    max_pages: int = Field(default=3, ge=1)                   # pages per slug
-    min_contact_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
-
 
 class DiscoverySourcesConfig(BaseModel):
     """Enabled/disabled flags for each discovery source.
@@ -165,7 +160,6 @@ class DiscoverySourcesConfig(BaseModel):
     emerge: bool = False
     hire_resolve: bool = False
     jobspresso: bool = False   # global remote tech board — WP REST API, Level 1
-    wellfound: bool = False   # Playwright required — persistent Chrome session
     peopleperhour: bool = False  # PPH freelance marketplace — Level 1 httpx scraping
     freelancer: bool = False     # Freelancer.com marketplace — Level 1 REST API, manual-approve only
     twine: bool = False          # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
@@ -199,7 +193,6 @@ class DiscoveryConfig(BaseModel):
     hire_resolve: HireResolveConfig = Field(default_factory=HireResolveConfig)
     jobspresso: JobspressoConfig = Field(default_factory=JobspressoConfig)
     hn_who_is_hiring: HNWhoIsHiringConfig = Field(default_factory=HNWhoIsHiringConfig)
-    wellfound: WellfoundConfig = Field(default_factory=WellfoundConfig)
     peopleperhour: PeoplePerHourConfig = Field(default_factory=PeoplePerHourConfig)
     freelancer: FreelancerConfig = Field(default_factory=FreelancerConfig)
     twine: TwineConfig = Field(default_factory=TwineConfig)
@@ -354,7 +347,6 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.emerge               = get("discovery.sources.emerge",               s.emerge)
     s.hire_resolve         = get("discovery.sources.hire_resolve",         s.hire_resolve)
     s.jobspresso           = get("discovery.sources.jobspresso",           s.jobspresso)
-    s.wellfound            = get("discovery.sources.wellfound",            s.wellfound)
     s.peopleperhour        = get("discovery.sources.peopleperhour",        s.peopleperhour)
     s.freelancer           = get("discovery.sources.freelancer",           s.freelancer)
     s.twine                = get("discovery.sources.twine",                s.twine)

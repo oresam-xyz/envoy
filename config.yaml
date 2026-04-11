@@ -44,7 +44,6 @@ discovery:
     emerge: true                 # SA IT recruitment agency — Level 1 scraping + Playwright apply
     hire_resolve: true           # SA recruiter — WP REST API discovery + Simplify HR apply (Level 1)
     jobspresso: false            # global remote tech board — WP REST API, Level 1
-    wellfound: false             # Wellfound startups — Playwright required, disabled until Chrome session logged in
     peopleperhour: false         # PPH freelance marketplace — Level 1 scraping, proposal generation
     freelancer: false            # Freelancer.com marketplace — Level 1 REST API, manual-approve only
     twine: false                 # Twine.net freelance marketplace — Level 1 REST API, manual-approve only
@@ -84,10 +83,6 @@ discovery:
     max_jobs: 100           # max jobs per candidate role
   jobspresso:
     max_jobs: 200           # max jobs per type pass (Engineer + AI & Data)
-  wellfound:
-    remote_only: true       # use /role/r/ (remote) vs /role/ (all locations)
-    max_pages: 3            # pages per role slug (~25-30 jobs/page)
-    min_contact_confidence: 0.70  # minimum confidence for mailto: apply URL
   peopleperhour:
     max_pages: 3            # pages per search term (~20 jobs/page = 60 max)
     max_jobs: 60            # cap per search term
