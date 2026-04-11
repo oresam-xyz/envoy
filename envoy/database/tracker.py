@@ -37,7 +37,7 @@ VALID_APPLICATION_STATES = {
     "unknown_ats",
 }
 _STATE_TRANSITIONS: dict[str, set[str]] = {
-    "pending":              {"form_fetched", "unknown_ats"},
+    "pending":              {"form_fetched", "unknown_ats", "rejected"},
     "form_fetched":         {"needs_input", "ready_to_submit"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
@@ -1132,7 +1132,27 @@ class DatabaseTracker:
     def get_settings(self) -> dict:
         """Return all settings as {key: parsed_value}."""
         rows = self._conn.execute("SELECT key, value FROM settings").fetchall()
-        return {row["key"]: json.loads(row["value"]) for row in rows}
+        result = {}
+        for row in rows:
+            if not row["value"]:
+                continue
+            try:
+                result[row["key"]] = json.loads(row["value"])
+            except json.JSONDecodeError:
+                pass  # corrupt row — skip rather than crash the whole pipeline
+        return result
+
+    def get_setting(self, key: str, default=None):
+        """Return a single setting value (JSON-decoded), or *default* if not found."""
+        row = self._conn.execute(
+            "SELECT value FROM settings WHERE key = ?", (key,)
+        ).fetchone()
+        if not row or not row["value"]:
+            return default
+        try:
+            return json.loads(row["value"])
+        except json.JSONDecodeError:
+            return default
 
     def set_setting(self, key: str, value) -> None:
         """Upsert a single setting. value is JSON-encoded before storage."""
@@ -1228,6 +1248,7 @@ class DatabaseTracker:
 
         # GitLab monitor
         _add("gitlab_monitor.enabled",                       config.gitlab_monitor.enabled)
+        _add("gitlab_monitor.seed_enabled",                  config.gitlab_monitor.seed_enabled)
 
         # Proactive outreach
         _add("outreach.enabled",                             config.outreach.enabled)
@@ -2062,3 +2083,72 @@ class DatabaseTracker:
             "SELECT * FROM platform_bid_budgets ORDER BY platform"
         ).fetchall()
         return [dict(r) for r in rows]
+
+    # ── LLM task queue (credits exhaustion) ───────────────────────────────────
+
+    def enqueue_llm_task(
+        self,
+        task_type: str,
+        job_id: int | None = None,
+        application_id: int | None = None,
+        error_message: str | None = None,
+    ) -> int:
+        """Record an LLM task that could not be completed due to credits exhaustion.
+
+        task_type examples: 'llm_fit', 'cv_tailoring', 'cover_letter',
+        'answer_generation', 'web_signals', 'outreach_draft'.
+
+        Returns the new row id.
+        """
+        now = _now()
+        cur = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO llm_task_queue
+                (task_type, job_id, application_id, status, error_message, created_at)
+            VALUES (?, ?, ?, 'pending', ?, ?)
+            """,
+            (task_type, job_id, application_id, error_message, now),
+        )
+        self._conn.commit()
+        return cur.lastrowid
+
+    def get_llm_queue(self, status: str = "pending") -> list[dict]:
+        """Return queued LLM tasks, joined with job title/company for display."""
+        rows = self._conn.execute(
+            """
+            SELECT q.*,
+                   j.title       AS job_title,
+                   j.company     AS job_company,
+                   j.source      AS job_source
+            FROM llm_task_queue q
+            LEFT JOIN jobs j ON q.job_id = j.id
+            WHERE q.status = ?
+            ORDER BY q.created_at DESC
+            LIMIT 200
+            """,
+            (status,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_llm_queue_count(self) -> int:
+        """Return count of pending LLM queue items."""
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM llm_task_queue WHERE status = 'pending'"
+        ).fetchone()
+        return row["n"] if row else 0
+
+    def mark_llm_task_completed(self, task_id: int) -> None:
+        """Mark a single queue item as completed."""
+        self._conn.execute(
+            "UPDATE llm_task_queue SET status = 'completed', processed_at = ? WHERE id = ?",
+            (_now(), task_id),
+        )
+        self._conn.commit()
+
+    def clear_llm_queue(self) -> int:
+        """Delete all pending queue items. Returns count deleted."""
+        cur = self._conn.execute(
+            "DELETE FROM llm_task_queue WHERE status = 'pending'"
+        )
+        self._conn.commit()
+        return cur.rowcount

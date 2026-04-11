@@ -118,7 +118,8 @@ class BaseVCSMonitor(ABC):
 
     def run(self) -> dict:
         """Run the monitor. Never raises. Returns summary dict."""
-        summary = {"orgs_polled": 0, "signals_added": 0, "org_discoveries": 0, "errors": 0}
+        summary = {"orgs_polled": 0, "signals_added": 0, "org_discoveries": 0,
+                   "seeded_new_orgs": 0, "errors": 0}
 
         if not self._is_enabled():
             return summary
@@ -135,6 +136,17 @@ class BaseVCSMonitor(ABC):
         candidate_skills: list[str] = self._load_candidate_skills()
         cfg = self._monitor_config()
 
+        # Seeding hook — subclasses override _seed_new_orgs() to populate the DB
+        # with new company stubs before the main polling loop runs.
+        if getattr(cfg, "seed_enabled", False):
+            try:
+                summary["seeded_new_orgs"] = self._seed_new_orgs(token, candidate_skills)
+            except Exception as exc:
+                logger.warning(
+                    "%s org seeding failed: %s", self.source_name, exc,
+                    extra={"phase": f"{self.source_name}_monitor", "action": "seed_error"},
+                )
+
         rows = self._db._conn.execute(
             f"""
             SELECT id, name, domain, {self.org_col}, {self.org_checked_col}
@@ -146,7 +158,11 @@ class BaseVCSMonitor(ABC):
                 WHERE blacklisted = 0
                 GROUP BY normalised_name
               )
-            ORDER BY company_match_score DESC NULLS LAST
+            ORDER BY
+                -- Companies with a known org slug first so seeded stubs
+                -- are never pushed past the LIMIT by undiscovered companies.
+                CASE WHEN {self.org_col} IS NOT NULL AND {self.org_col} != '' THEN 0 ELSE 1 END ASC,
+                company_match_score DESC NULLS LAST
             LIMIT ?
             """,
             (cfg.max_orgs_per_run * 2,),
@@ -365,6 +381,14 @@ class BaseVCSMonitor(ABC):
     def _monitor_config(self):
         """Return the monitor-specific config block (e.g. config.github_monitor)."""
         return getattr(self._config, f"{self.source_name}_monitor")
+
+    def _seed_new_orgs(self, token: str, candidate_skills: list[str]) -> int:
+        """Discover and seed new company stubs from VCS search. Override in subclasses.
+
+        Default is a no-op — returns 0.  Subclasses that implement seeding
+        (GitLabMonitor._seed_orgs_from_gitlab, etc.) override this.
+        """
+        return 0
 
     # ------------------------------------------------------------------ #
     # Abstract — VCS-specific implementations required                    #

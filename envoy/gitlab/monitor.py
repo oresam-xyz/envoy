@@ -20,6 +20,7 @@ If absent the monitor exits immediately as a no-op.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 import httpx
 
@@ -28,6 +29,7 @@ from envoy.vcs.base import (
     _TECH_KEYWORDS,
     _now_iso,
     _name_to_slug,
+    _parse_iso,
 )
 
 logger = logging.getLogger("envoy.gitlab.monitor")
@@ -364,6 +366,184 @@ class GitLabMonitor(BaseVCSMonitor):
             "Authorization": f"Bearer {token}",
             "User-Agent": _USER_AGENT,
         }
+
+    # ------------------------------------------------------------------
+    # Org search seeding
+    # ------------------------------------------------------------------
+
+    # Map candidate skill names to GitLab's programming_language filter values.
+    _SKILL_TO_GL_LANGUAGE: dict[str, str] = {
+        "python": "Python", "typescript": "TypeScript", "javascript": "JavaScript",
+        "go": "Go", "golang": "Go", "rust": "Rust", "kotlin": "Kotlin",
+        "java": "Java", "swift": "Swift", "ruby": "Ruby", "php": "PHP",
+        "scala": "Scala", "elixir": "Elixir", "dart": "Dart",
+        "flutter": "Dart", "haskell": "Haskell", "c#": "C#", "dotnet": "C#",
+    }
+
+    def _seed_orgs_from_gitlab(self, token: str, candidate_skills: list[str]) -> int:
+        """Discover new company orgs via GitLab project search and seed DB stubs.
+
+        Queries projects by candidate tech stack languages, collects unique group
+        namespaces, fetches group details, and creates company records with
+        ``gitlab_org`` pre-set so they enter the polling loop without needing
+        separate org discovery.
+
+        Returns the count of new stubs created.  Respects ``seed_interval_days``
+        gate stored in settings so it only runs once per week by default.
+        """
+        cfg = self._config.gitlab_monitor
+
+        # Interval gate
+        try:
+            settings = self._db.get_settings()
+            last_seeded_str = settings.get("gitlab_monitor.last_seeded_at")
+            if last_seeded_str:
+                last_seeded = _parse_iso(str(last_seeded_str))
+                if last_seeded:
+                    elapsed_days = (datetime.now(timezone.utc) - last_seeded).days
+                    if elapsed_days < cfg.seed_interval_days:
+                        logger.debug(
+                            "GitLab org seeding: last run %d days ago (interval %d) — skipping",
+                            elapsed_days, cfg.seed_interval_days,
+                        )
+                        return 0
+        except Exception as exc:
+            logger.debug("Could not read gitlab_monitor.last_seeded_at: %s", exc)
+
+        # Map candidate skills to GitLab language filter values (top 5 unique)
+        languages: list[str] = []
+        seen_langs: set[str] = set()
+        for skill in candidate_skills:
+            lang = self._SKILL_TO_GL_LANGUAGE.get(skill.lower())
+            if lang and lang not in seen_langs:
+                seen_langs.add(lang)
+                languages.append(lang)
+            if len(languages) >= 5:
+                break
+
+        if not languages:
+            logger.debug("GitLab org seeding: no candidate skills map to GitLab languages")
+            self._db.set_setting("gitlab_monitor.last_seeded_at", _now_iso())
+            return 0
+
+        # Load existing tracked orgs to skip them
+        try:
+            existing_rows = self._db._conn.execute(
+                "SELECT gitlab_org FROM companies WHERE gitlab_org IS NOT NULL AND gitlab_org != ''"
+            ).fetchall()
+            existing_orgs: set[str] = {r["gitlab_org"] for r in existing_rows}
+        except Exception:
+            existing_orgs = set()
+
+        headers = self._headers(token)
+        candidate_orgs: list[str] = []
+        seen_candidates: set[str] = set()
+
+        for language in languages:
+            try:
+                resp = httpx.get(
+                    f"{_GITLAB_API}/projects",
+                    params={
+                        "with_programming_language": language,
+                        "order_by": "last_activity_at",
+                        "sort": "desc",
+                        "per_page": 100,
+                        "visibility": "public",
+                    },
+                    headers=headers,
+                    timeout=_REQUEST_TIMEOUT,
+                )
+                if resp.status_code == 429:
+                    logger.warning(
+                        "GitLab search rate-limited during seeding — stopping early",
+                        extra={"phase": "gitlab_monitor", "action": "seed_rate_limited"},
+                    )
+                    break
+                if resp.status_code == 200:
+                    for item in resp.json():
+                        ns = item.get("namespace", {})
+                        if ns.get("kind") == "group":
+                            path = ns.get("full_path", "")
+                            if path and path not in seen_candidates and path not in existing_orgs:
+                                seen_candidates.add(path)
+                                candidate_orgs.append(path)
+            except Exception as exc:
+                logger.debug("GitLab project search for language %r failed: %s", language, exc)
+
+        if not candidate_orgs:
+            logger.debug("GitLab org seeding: no new candidate orgs found")
+            self._db.set_setting("gitlab_monitor.last_seeded_at", _now_iso())
+            return 0
+
+        try:
+            from envoy.discovery.dedup import normalise_company_name
+        except ImportError:
+            import re
+            def normalise_company_name(n: str) -> str:  # type: ignore[misc]
+                return re.sub(r"\s+", " ", n.strip().lower())
+
+        new_count = 0
+        for org_path in candidate_orgs:
+            if new_count >= cfg.seed_max_new_orgs:
+                break
+            try:
+                resp = httpx.get(
+                    f"{_GITLAB_API}/groups/{org_path}",
+                    headers=headers,
+                    timeout=_REQUEST_TIMEOUT,
+                )
+                if resp.status_code != 200:
+                    continue
+                org_data = resp.json()
+
+                # Skip groups with too few projects.
+                # GitLab embeds up to 100 projects inline in the group response;
+                # projects_count is not returned without the &statistics=true param
+                # which requires extra permissions.  Using the inline list is sufficient.
+                project_count = len(org_data.get("projects") or [])
+                if project_count < cfg.seed_min_repos:
+                    continue
+
+                name = org_data.get("name") or org_path
+                description = (org_data.get("description") or "").strip() or None
+                # web_url is always https://gitlab.com/path — not a useful company domain
+                domain = None
+
+                company_id = self._db.upsert_company({
+                    "name": name,
+                    "normalised_name": normalise_company_name(name),
+                    "domain": domain,
+                    "description": description,
+                })
+                self._db._conn.execute(
+                    "UPDATE companies SET gitlab_org = ?, gitlab_org_checked_at = ? WHERE id = ?",
+                    (org_path, _now_iso(), company_id),
+                )
+                self._db._conn.commit()
+
+                new_count += 1
+                logger.info(
+                    "Seeded company stub from GitLab: %r (org=%r)",
+                    name, org_path,
+                    extra={"phase": "gitlab_monitor", "action": "org_seeded"},
+                )
+            except Exception as exc:
+                logger.debug("Failed to seed GitLab org %r: %s", org_path, exc)
+
+        try:
+            self._db.set_setting("gitlab_monitor.last_seeded_at", _now_iso())
+        except Exception as exc:
+            logger.debug("Could not update gitlab_monitor.last_seeded_at: %s", exc)
+
+        logger.info(
+            "GitLab org seeding complete: %d new company stubs",
+            new_count,
+            extra={"phase": "gitlab_monitor", "action": "seeding_complete", "seeded": new_count},
+        )
+        return new_count
+
+    def _seed_new_orgs(self, token: str, candidate_skills: list[str]) -> int:
+        return self._seed_orgs_from_gitlab(token, candidate_skills)
 
     def _is_enabled(self) -> bool:
         return self._config.gitlab_monitor.enabled

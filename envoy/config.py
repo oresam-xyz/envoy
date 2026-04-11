@@ -280,6 +280,10 @@ class GitLabMonitorConfig(BaseModel):
     poll_interval_hours: int = 24
     max_orgs_per_run: int = 200
     org_retry_days: int = 30
+    seed_enabled: bool = True    # seed new company stubs from GitLab project search
+    seed_interval_days: int = 7  # re-seed at most once per week
+    seed_max_new_orgs: int = 50  # cap new stubs per seed run
+    seed_min_repos: int = 5      # minimum public projects for a group to qualify
 
 
 class OutreachConfig(BaseModel):
@@ -380,7 +384,8 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     cfg.github_monitor.seed_enabled = get("github_monitor.seed_enabled",  cfg.github_monitor.seed_enabled)
 
     # GitLab monitor
-    cfg.gitlab_monitor.enabled = get("gitlab_monitor.enabled", cfg.gitlab_monitor.enabled)
+    cfg.gitlab_monitor.enabled      = get("gitlab_monitor.enabled",      cfg.gitlab_monitor.enabled)
+    cfg.gitlab_monitor.seed_enabled = get("gitlab_monitor.seed_enabled", cfg.gitlab_monitor.seed_enabled)
 
     # Proactive outreach
     cfg.outreach.enabled = get("outreach.enabled", cfg.outreach.enabled)
