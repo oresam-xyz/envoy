@@ -200,10 +200,18 @@ class AnswerResolver:
         filled: list[FilledAnswer] = []
         blocked: list[FormQuestion] = []
 
+        # When using a remote (paid) LLM, stop processing as soon as a required
+        # question can't be resolved — the application will go to needs_input
+        # regardless, and any Level 2 textarea calls after the first blocked field
+        # are wasted tokens. Ollama (local, free) processes the full form always.
+        _llm_is_remote = bool(self._llm) and not getattr(self._llm, "is_local", True)
+
         for question in form_spec.questions:
             resolution = self._resolve_one(question, job)
             if resolution.source == "blocked":
                 blocked.append(question)
+                if _llm_is_remote:
+                    break
             elif resolution.source == "skipped":
                 pass  # optional field with no answer — omit from submission
             else:

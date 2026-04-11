@@ -65,6 +65,8 @@ _CLAUDE_API_VERSION = "2023-06-01"
 class LLMClient:
     """Thin wrapper around Ollama /api/generate."""
 
+    is_local: bool = True
+
     def __init__(
         self,
         base_url: str = "http://localhost:11434",
@@ -180,6 +182,8 @@ class ClaudeClient:
     Structured output uses assistant prefill (``{"`` ) so Claude is forced to
     begin its response inside a JSON object, then we prepend the brace and parse.
     """
+
+    is_local: bool = False
 
     def __init__(
         self,

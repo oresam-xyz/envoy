@@ -1492,7 +1492,12 @@ class DatabaseTracker:
                         AND j3.source NOT IN ({rp})
                   )
               )
-            ORDER BY j.score DESC, j.discovered_at DESC
+            ORDER BY
+              CASE WHEN j.source IN ('freelancer','truelancer','peopleperhour','twine','upwork')
+                   THEN 0 ELSE 1 END ASC,
+              COUNT(*) OVER (PARTITION BY j.source) DESC,
+              j.score DESC,
+              j.discovered_at DESC
             LIMIT ?
             """,
             (

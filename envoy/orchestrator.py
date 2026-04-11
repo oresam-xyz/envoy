@@ -44,6 +44,7 @@ from envoy.ats.twine import TwineATSAdapter
 from envoy.ats.upwork import UpworkATSAdapter
 from envoy.ats.workday import WorkdayATSAdapter
 from envoy.ats.greenhouse import GreenhouseAdapter
+from envoy.ats.jobicy import JobicyATSAdapter
 from envoy.ats.lever import LeverATSAdapter
 from envoy.ats.mock_board import MockBoardATSAdapter
 from envoy.ats.smartrecruiters import SmartRecruitersATSAdapter
@@ -205,6 +206,7 @@ class Orchestrator:
 
         # ATS adapters — explicit list, not auto-discovered
         _candidate_email = None  # resolved lazily from profile when needed
+        _jobicy = JobicyATSAdapter(browser=self._browser, db=self._db)
         self._adapters = [
             MockBoardATSAdapter(),
             GreenhouseAdapter(),
@@ -225,7 +227,9 @@ class Orchestrator:
                 gmail_client=self._gmail,
                 candidate_email=_candidate_email,  # patched at apply time — see _apply_to_candidates
             ),
+            _jobicy,  # last — specific adapters take priority; resolves jobicy.com listings
         ]
+        _jobicy.set_adapters(self._adapters)  # inject full list after build
 
         # Discord notifier — optional; skipped if webhook not configured
         webhook = self._credentials_store.get("discord_webhook_url")

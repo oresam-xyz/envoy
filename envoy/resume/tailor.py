@@ -226,10 +226,14 @@ _SUMMARY_MAX_ATTEMPTS = 3
 def _build_candidate_context(structured: dict) -> str:
     """Build a factual ground-truth block from structured resume for the LLM.
 
-    Includes current summary + all experience bullets so the model knows exactly
-    what it is and isn't allowed to claim.
+    Includes skills (if present), current summary, and all experience bullets so
+    the model knows exactly what it is and isn't allowed to claim.
     """
     lines: list[str] = []
+    skills = structured.get("skills")
+    if skills:
+        skills_str = ", ".join(skills) if isinstance(skills, list) else str(skills)
+        lines.append(f"Skills: {skills_str}")
     if structured.get("summary"):
         lines.append(f"Current summary: {structured['summary']}")
     for exp in structured.get("experience") or []:

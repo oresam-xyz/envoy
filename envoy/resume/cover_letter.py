@@ -281,6 +281,48 @@ def generate_cover_letter(
     return text
 
 
+_PLATFORM_LABELS: dict[str, str] = {
+    "peopleperhour": "PeoplePerHour",
+    "upwork": "Upwork",
+    "freelancer": "Freelancer.com",
+    "twine": "Twine",
+    "truelancer": "Truelancer",
+}
+
+_QUESTION_PATTERNS = re.compile(
+    r"(?i)^(?:please\s+(?:tell|describe|explain|share|outline|provide|include|mention|list)|"
+    r"(?:can|could|would)\s+you\s+(?:tell|describe|explain|share|outline|provide|include|mention)|"
+    r"what\s+is\s+your\s+(?:approach|experience|background|process|methodology|strategy)|"
+    r"how\s+(?:would|will|do)\s+you)"
+)
+
+
+def _extract_brief_questions(description: str) -> list[str]:
+    """Extract explicit questions or asks embedded in a project brief.
+
+    Looks for sentences that invite a freelancer response — questions ending
+    in '?' or imperative asks like "Please describe your approach to X".
+    Capped at 5 to avoid prompt bloat.
+    """
+    questions: list[str] = []
+    # Split on newlines and sentence boundaries
+    for line in re.split(r"[\n.!]", description):
+        stripped = re.sub(r"^[\s•\-\*\d\.]+", "", line).strip()
+        if len(stripped) < 20:
+            continue
+        if stripped.endswith("?") or _QUESTION_PATTERNS.match(stripped):
+            questions.append(stripped.rstrip("?") + ("?" if stripped.endswith("?") else ""))
+    # Deduplicate while preserving order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for q in questions:
+        key = q.lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(q)
+    return unique[:5]
+
+
 def generate_freelance_proposal(
     job: dict,
     profile: "CandidateProfile",
@@ -290,19 +332,21 @@ def generate_freelance_proposal(
 ) -> str:
     """Generate a freelance proposal for a project listing (PPH, Freelancer, Twine, Truelancer).
 
-    Distinct from generate_cover_letter — this is pitch copy, not a job
-    application letter.  Uses the poster's name as the greeting.  Shorter,
-    more direct, no CV attachment references, no interview scheduling language.
+    Distinct from generate_cover_letter — this is a pitch, not a job application
+    letter.  Uses the poster's name as the greeting.  Leads with a concrete
+    delivery approach, answers any explicit questions in the brief, then
+    supports with relevant evidence.
 
     Args:
-        job: Job row dict (title, description, company — poster's username/name)
+        job: Job row dict (title, description, company — poster's username/name,
+             source — platform key e.g. "peopleperhour")
         profile: CandidateProfile
         projects: Selected portfolio projects
         tailored_cv: Tailored structured CV dict, or None
         llm: LLMClient instance
 
     Returns:
-        Proposal text (150–200 words), ready to paste into PPH.
+        Proposal text (200–300 words), ready to paste into the platform.
 
     Raises:
         RuntimeError: On LLM call failure or empty result.
@@ -310,7 +354,11 @@ def generate_freelance_proposal(
     job_title = job.get("title", "")
     poster_name = job.get("company") or job.get("company_name") or ""
     greeting = f"Dear {poster_name}," if poster_name else "Hi,"
-    job_desc_excerpt = (job.get("description") or "")[:600]
+    platform_label = _PLATFORM_LABELS.get(job.get("source") or "", "a freelance platform")
+
+    # Use a larger excerpt so requirements and embedded questions are visible to the LLM.
+    job_desc_excerpt = (job.get("description") or "")[:1500]
+    brief_questions = _extract_brief_questions(job_desc_excerpt)
 
     first_name = profile.preferred_name or profile.first_name or "Sam"
     candidate_name = f"{profile.first_name} {profile.last_name}".strip() or first_name
@@ -335,7 +383,7 @@ def generate_freelance_proposal(
 
     prompt = (
         "BEFORE WRITING ANYTHING, read all constraints below.\n\n"
-        "CONSTRAINT 1 — FORMAT: This is a FREELANCE PROPOSAL on PeoplePerHour, not a job "
+        f"CONSTRAINT 1 — FORMAT: This is a FREELANCE PROPOSAL on {platform_label}, not a job "
         "application letter. Do NOT use corporate HR phrases. Do NOT mention attaching a CV "
         "or resume. Do NOT suggest scheduling an interview. Do NOT say 'joining your team' "
         "or 'Dear Hiring Manager'. Write like a capable freelancer speaking directly to a client.\n\n"
@@ -349,28 +397,57 @@ def generate_freelance_proposal(
         "in WORK EXPERIENCE or PORTFOLIO PROJECTS.\n\n"
         "CONSTRAINT 5 — PORTFOLIO ≠ EMPLOYER: Personal portfolio projects were built "
         "independently. Never attribute a portfolio project to an employer.\n\n"
+        "CONSTRAINT 6 — APPROACH OVER BIOGRAPHY: The proposal must explain HOW you would "
+        "tackle this specific project — architecture choices, tools, or delivery method — "
+        "not just that you have relevant experience. Generic claims without a concrete approach "
+        "are not acceptable.\n\n"
         "---\n\n"
-        f"Write a PPH freelance proposal for this project.\n\n"
+        f"Write a freelance proposal for this {platform_label} project.\n\n"
         f"PROJECT TITLE: {job_title}\n"
         f"PROJECT DESCRIPTION:\n{job_desc_excerpt}\n\n"
+    )
+
+    if brief_questions:
+        q_list = "\n".join(f"  - {q}" for q in brief_questions)
+        prompt += (
+            f"QUESTIONS FROM THE BRIEF (answer every one of these directly in the proposal):\n"
+            f"{q_list}\n\n"
+        )
+
+    prompt += (
         f"CANDIDATE NAME: {candidate_name}\n"
         f"WORK EXPERIENCE:\n{experience_text}\n\n"
         f"PERSONAL PORTFOLIO PROJECTS (independent, not done at any employer):\n{projects_text}\n\n"
-        f"PROPOSAL STRUCTURE:\n"
+        "PROPOSAL STRUCTURE:\n"
         f"0. Greeting: {greeting}\n\n"
-        "1. Opening (1–2 sentences): acknowledge the specific project need directly — "
-        "show you read the brief. First word must NOT be 'I'.\n"
-        "2. Middle (2–3 sentences): the most relevant experience or project from your background "
-        "that proves you can deliver this. Be specific — name the work, the tech, the outcome.\n"
-        "3. Close (1–2 sentences): brief statement of what you'll deliver and why you're the "
-        "right fit. Confident, not boastful.\n"
-        f"4. Sign-off exactly: Regards,\\n{first_name}\n\n"
-        "OTHER: 150–200 words total. Conversational but professional. "
-        "No brackets, no placeholders, no filler phrases.\n"
+        "1. Opening (1–2 sentences): Name the specific deliverable you'll build and one key "
+        "technical decision relevant to this project. First word must NOT be 'I'. "
+        "Do not restate the job title verbatim.\n"
+        "2. Approach (2–3 sentences): Concretely describe HOW you'd tackle the core "
+        "technical challenge — specific tools, architecture choices, or delivery method for "
+        "THIS project. Do not write generic statements like 'I will use best practices'.\n"
+        "3. Evidence (1–2 sentences): One specific past project or role where you solved a "
+        "closely related problem. Name the context and a concrete outcome if available.\n"
     )
 
+    if brief_questions:
+        prompt += (
+            "4. Answers: Address each question from the brief in turn. "
+            "One short paragraph per question, direct and specific. Do not skip any.\n"
+            f"5. Sign-off exactly: Regards,\\n{first_name}\n\n"
+            "OTHER: 200–350 words total (use the higher end when answering brief questions). "
+            "Conversational but professional. No brackets, no placeholders, no filler phrases.\n"
+        )
+    else:
+        prompt += (
+            "4. Close (1 sentence): State what they'll receive and invite a natural next step.\n"
+            f"5. Sign-off exactly: Regards,\\n{first_name}\n\n"
+            "OTHER: 200–250 words total. Conversational but professional. "
+            "No brackets, no placeholders, no filler phrases.\n"
+        )
+
     system = (
-        "You are writing a freelance proposal for a PeoplePerHour project. "
+        f"You are writing a freelance proposal for a {platform_label} project. "
         "Output only the proposal text — no preamble, no commentary. "
         f"Start with '{greeting}' then the body."
     )

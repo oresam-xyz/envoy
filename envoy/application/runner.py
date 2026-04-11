@@ -152,20 +152,39 @@ class ApplicationRunner:
 
                 bid_count = int(fresh_raw.get("bid_count") or 0)
                 age_h = float(existing_raw.get("project_age_hours") or 0)
+                pf_only = bool(existing_raw.get("upgrades_pf_only"))
+                qualified = bool(existing_raw.get("upgrades_qualified"))
+                proj_status = existing_raw.get("project_status", "open")
                 saturated = (
-                    (source == "freelancer" and (bid_count >= 200 or (bid_count >= 50 and age_h >= 168)))
+                    (source == "freelancer" and (
+                        proj_status != "open"
+                        or pf_only
+                        or qualified
+                        or bid_count >= 80
+                        or (bid_count >= 40 and age_h >= 72)
+                    ))
                     or (source == "truelancer" and bid_count >= 20 and age_h >= 168)
                 )
                 if saturated:
+                    if source == "freelancer":
+                        if proj_status != "open":
+                            skip_reason = f"project closed (status={proj_status!r})"
+                        elif pf_only:
+                            skip_reason = "Preferred Freelancers only"
+                        elif qualified:
+                            skip_reason = "skill test required (qualified)"
+                        else:
+                            skip_reason = f"{bid_count} bids (age {age_h:.0f}h) — competition too high"
+                    else:
+                        skip_reason = f"{bid_count} bids (age {age_h:.0f}h) — competition too high"
                     logger.info(
-                        "Pre-apply competition check: skipping job_id=%s source=%s "
-                        "bid_count=%d age_h=%.0f — too competitive",
-                        job_id, source, bid_count, age_h,
+                        "Pre-apply competition check: skipping job_id=%s source=%s — %s",
+                        job_id, source, skip_reason,
                     )
                     self._db.update_application_state(app_id, "rejected")
                     self._db.update_application_status(
                         app_id, "rejected",
-                        notes=f"Skipped at apply time: {bid_count} bids (age {age_h:.0f}h) — competition too high",
+                        notes=f"Skipped at apply time: {skip_reason}",
                     )
                     return "skipped"
 
@@ -238,6 +257,11 @@ class ApplicationRunner:
                     from envoy.resume.renderer import render_pdf
                     items = [dict(r) for r in self._db.get_portfolio_items()]
                     _selected_projects = select_projects(items, job, self._llm)
+                    # Augment structured with profile skills so the hallucination
+                    # checker can verify skill claims against the full skills list,
+                    # not just the experience bullets extracted from the PDF.
+                    if self._candidate.skills and "skills" not in structured:
+                        structured = {**structured, "skills": self._candidate.skills}
                     _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm)
                     # Tag the CV email with a hashed alias so replies link back to this application
                     if self._candidate.email:
@@ -590,7 +614,12 @@ class ApplicationRunner:
 
     @staticmethod
     def _refresh_freelancer(external_id: str) -> dict | None:
-        """GET a single Freelancer project and return fresh bid_count."""
+        """GET a single Freelancer project and return fresh competition signals.
+
+        Returns bid_count plus upgrade flags (pf_only, qualified) and project
+        status so the saturation check can skip ineligible or closed projects
+        before any LLM work is done.
+        """
         import httpx
 
         project_id = external_id.removeprefix("freelancer_")
@@ -619,8 +648,14 @@ class ApplicationRunner:
         project = projects_raw[0]
         bid_stats = project.get("bid_stats") or {}
         bid_count = int(bid_stats.get("bid_count") or 0)
+        upgrades = project.get("upgrades") or {}
         logger.debug("Freelancer refresh: project_id=%s bid_count=%d", project_id, bid_count)
-        return {"bid_count": bid_count}
+        return {
+            "bid_count": bid_count,
+            "project_status": project.get("frontend_project_status") or "open",
+            "upgrades_pf_only": bool(upgrades.get("pf_only")),
+            "upgrades_qualified": bool(upgrades.get("qualified")),
+        }
 
     @staticmethod
     def _refresh_truelancer(external_id: str) -> dict | None:
