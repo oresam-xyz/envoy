@@ -16,6 +16,15 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
 
+# Imported lazily to avoid circular imports at module load time.
+# Used to re-raise credits exhaustion instead of silently falling back.
+def _is_credits_exhausted(exc: Exception) -> bool:
+    try:
+        from envoy.llm.client import ClaudeCreditsExhaustedError
+        return isinstance(exc, ClaudeCreditsExhaustedError)
+    except ImportError:
+        return False
+
 logger = logging.getLogger("envoy.resume.tailor")
 
 # Keywords that identify a project as belonging to a given domain.
@@ -183,7 +192,9 @@ def select_projects(
             if isinstance(i, int) and 0 <= i < len(candidates)
         ]
         indices = indices[:3]
-    except Exception:
+    except Exception as _exc:
+        if _is_credits_exhausted(_exc):
+            raise
         logger.warning("select_projects LLM call failed", exc_info=True)
         return []
 
@@ -310,7 +321,9 @@ def _grade_summary(
         passed = bool(result.get("pass", True))
         violation = (result.get("violation") or "").strip()
         return passed, violation
-    except Exception:
+    except Exception as _exc:
+        if _is_credits_exhausted(_exc):
+            raise
         logger.debug("Summary grader call failed — treating as passed", exc_info=True)
         return True, ""
 
@@ -334,7 +347,9 @@ def _tailor_summary(
         try:
             result = llm.complete_structured(prompt, {"summary": "string"})
             candidate = (result.get("summary") or "").strip()
-        except Exception:
+        except Exception as _exc:
+            if _is_credits_exhausted(_exc):
+                raise
             logger.warning("Summary generation attempt %d failed", attempt, exc_info=True)
             break
 
@@ -451,7 +466,9 @@ def tailor(
                 # Python-level sort by JD relevance — more reliable than model ordering
                 new_bullets.sort(key=_bullet_relevance, reverse=True)
                 entry["bullets"] = new_bullets[:6]
-        except Exception:
+        except Exception as _exc:
+            if _is_credits_exhausted(_exc):
+                raise
             logger.warning(
                 "Failed to rewrite bullets for %s, keeping original",
                 entry.get("company"),

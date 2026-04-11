@@ -6,11 +6,9 @@ each proposal costs 6 Connects (~$0.90). Applications reach awaiting_approval
 for candidate review and manual submission from their Upwork account.
 
 Proposal form fields:
-  cover_letter  — textarea, main proposal body.
-                  ApplicationRunner detects this field name and calls
-                  generate_freelance_proposal() — a freelance-pitch generator
-                  that uses the poster name as the greeting and writes
-                  direct pitch copy rather than a cover letter.
+  proposal_text — textarea, main proposal body. ApplicationRunner generates
+                  a freelance pitch via generate_freelance_proposal() and
+                  injects it here (consistent with all other freelance adapters).
   bid_amount    — optional input_text for hourly rate or fixed-price bid.
                   Pre-filled from the job's posted budget by the resolver's
                   Level 1 bid_amount mapping; left blank if no budget listed.
@@ -59,8 +57,8 @@ class UpworkATSAdapter(ATSAdapter):
 
         static_questions = [
             FormQuestion(
-                name="cover_letter",
-                label="Cover Letter",
+                name="proposal_text",
+                label="Proposal",
                 field_type="textarea",
                 required=True,
             ),

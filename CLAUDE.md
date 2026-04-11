@@ -2361,6 +2361,7 @@ and update the matching `_delete_*` helper in `dashboard/api/routes/settings.py`
 | `location_compat_cache`    | system    | —            | Re-generated on demand                                      |
 | `exchange_rates`           | system    | —            | Re-fetched on demand                                        |
 | `salary_floor_conversions` | system    | —            | Re-computed on demand                                       |
+| `llm_task_queue`           | system    | —            | LLM tasks queued when Claude credits exhausted — cleared on demand via /api/llm/queue |
 
 **Categories at a glance:**
 - `candidate` — profile, portfolio, answer bank, story bank (Phase 3c when added)

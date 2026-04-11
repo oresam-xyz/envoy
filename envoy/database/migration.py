@@ -1042,3 +1042,34 @@ def apply_llm_usage_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def apply_llm_queue_migration(db_path: Path) -> None:
+    """Add llm_task_queue table for Claude API credits-exhaustion review queue.
+
+    When the Anthropic API returns HTTP 402 (credits exhausted), the orchestrator
+    records affected jobs/applications here so the dashboard can surface them for
+    reprocessing once credits are replenished.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS llm_task_queue (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_type        TEXT NOT NULL,
+                job_id           INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+                application_id   INTEGER REFERENCES applications(id) ON DELETE CASCADE,
+                status           TEXT NOT NULL DEFAULT 'pending',
+                error_message    TEXT,
+                created_at       TEXT NOT NULL,
+                processed_at     TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_llm_task_queue_status
+                ON llm_task_queue (status);
+        """)
+        conn.commit()
+    finally:
+        conn.close()

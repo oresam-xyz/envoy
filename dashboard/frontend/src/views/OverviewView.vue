@@ -37,10 +37,10 @@ const atsMax = computed(() => {
   if (!d?.ats_distribution?.length) return 1
   return Math.max(...d.ats_distribution.map(r => r.count), 1)
 })
-const sourceMax = computed(() => {
+const sourceQualMax = computed(() => {
   const d = data.value
   if (!d?.by_source?.length) return 1
-  return Math.max(...d.by_source.map(r => r.count), 1)
+  return Math.max(...d.by_source.map(r => r.qualifying), 1)
 })
 const roleTypeMax = computed(() => {
   const d = data.value
@@ -134,6 +134,35 @@ const skillsMax = computed(() =>
   Math.max(...missingSkills.value.map(s => s.count), 1)
 )
 
+// LLM credits exhaustion banner
+const llmCreditsExhausted = ref(false)
+const llmQueueCount = ref(0)
+const clearingCredits = ref(false)
+
+async function fetchLlmStatus() {
+  try {
+    const res = await fetch('/api/llm/status')
+    if (!res.ok) return
+    const d = await res.json()
+    llmCreditsExhausted.value = d.credits_exhausted
+    llmQueueCount.value = d.queue_count
+  } catch { /* ignore — LLM status is non-critical */ }
+}
+fetchLlmStatus()
+
+async function clearCreditsFlag() {
+  if (clearingCredits.value) return
+  clearingCredits.value = true
+  try {
+    await fetch('/api/llm/credits/clear', { method: 'POST' })
+    llmCreditsExhausted.value = false
+  } catch (e) {
+    console.error('Failed to clear credits flag:', e)
+  } finally {
+    clearingCredits.value = false
+  }
+}
+
 // Add-to-profile for skills gap
 const addedSkills = ref<Set<string>>(new Set())
 const addingSkill = ref<string | null>(null)
@@ -169,6 +198,24 @@ async function addSkill(skill: string) {
 
 <template>
   <div class="h-full overflow-y-auto p-6 space-y-6">
+    <!-- Claude credits exhausted banner -->
+    <div
+      v-if="llmCreditsExhausted"
+      class="flex items-center gap-3 bg-cyber-magenta/10 border border-cyber-magenta rounded px-4 py-3 text-sm"
+    >
+      <span class="text-cyber-magenta font-cyber font-semibold tracking-wide">
+        ⚠ Claude API credits exhausted — LLM scoring &amp; generation degraded
+        <span v-if="llmQueueCount > 0" class="ml-2 font-mono text-xs opacity-80">({{ llmQueueCount }} task{{ llmQueueCount === 1 ? '' : 's' }} queued)</span>
+      </span>
+      <button
+        class="ml-auto font-mono text-xs text-cyber-magenta hover:text-white border border-cyber-magenta/50 hover:border-cyber-magenta px-2 py-1 rounded transition-colors disabled:opacity-40"
+        :disabled="clearingCredits"
+        @click="clearCreditsFlag"
+      >
+        {{ clearingCredits ? 'Clearing…' : 'Mark resolved →' }}
+      </button>
+    </div>
+
     <!-- Blocked alert -->
     <div
       v-if="data && data.blocked_count > 0"
@@ -393,25 +440,27 @@ async function addSkill(skill: string) {
         class="bg-gray-900 rounded p-5 border border-cyan-900/40"
       >
         <h2 class="text-xs font-cyber font-semibold text-gray-400 tracking-widest uppercase mb-1">By Source</h2>
-        <p class="text-[10px] text-gray-600 font-mono mb-4">bar colour = avg match score</p>
+        <p class="text-[10px] text-gray-600 font-mono mb-4">bar = qualifying jobs contributed to pool</p>
         <div class="space-y-2">
           <div v-for="row in data.by_source" :key="row.source" class="flex items-center gap-2">
-            <span class="w-28 text-xs text-gray-400 truncate font-mono">{{ row.source }}</span>
+            <span class="w-28 text-xs truncate font-mono"
+              :class="row.qualifying === 0 ? 'text-gray-600' : 'text-gray-400'"
+            >{{ row.source }}</span>
             <div class="flex-1 h-3 bg-gray-800 rounded-sm overflow-hidden">
               <div
                 class="h-full rounded-sm transition-all"
-                :style="{
-                  width: `${(row.count / sourceMax) * 100}%`,
-                  backgroundColor: scoreColour(row.avg_score),
-                }"
+                :class="row.qualifying === 0 ? 'bg-gray-700' : 'bg-cyber-cyan/70'"
+                :style="{ width: `${(row.qualifying / sourceQualMax) * 100}%` }"
               />
             </div>
-            <span class="w-10 text-right text-xs text-gray-500 font-mono">{{ row.count }}</span>
-            <span
-              v-if="row.avg_score != null"
-              class="w-10 text-right text-xs font-mono"
-              :style="{ color: scoreColour(row.avg_score) }"
-            >{{ row.avg_score.toFixed(2) }}</span>
+            <!-- qualifying / total -->
+            <span class="w-16 text-right text-xs font-mono"
+              :class="row.qualifying === 0 ? 'text-gray-700' : 'text-cyber-cyan'"
+            >{{ row.qualifying }}<span class="text-gray-700">/{{ row.total }}</span></span>
+            <!-- pool share -->
+            <span class="w-10 text-right text-xs font-mono"
+              :class="row.qualifying === 0 ? 'text-gray-700' : 'text-gray-500'"
+            >{{ row.qualifying === 0 ? '—' : row.pct + '%' }}</span>
           </div>
         </div>
       </div>

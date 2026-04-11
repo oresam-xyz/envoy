@@ -137,3 +137,8 @@ class Company(BaseModel):
 
     # GitHub monitor
     github_org: str | None = None
+    github_org_checked_at: datetime | None = None
+
+    # GitLab monitor
+    gitlab_org: str | None = None
+    gitlab_org_checked_at: datetime | None = None

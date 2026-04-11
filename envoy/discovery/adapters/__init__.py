@@ -25,7 +25,6 @@ from envoy.discovery.adapters import (  # noqa: F401
     twine,
     upwork,
     wellfound,
-    weworkremotely,
     working_nomads,
 )
 
@@ -54,6 +53,5 @@ __all__ = [
     "twine",
     "upwork",
     "jobicy",
-    "weworkremotely",
     "working_nomads",
 ]

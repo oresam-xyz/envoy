@@ -7,12 +7,15 @@ so we don't waste tokens on jobs that are definitively unsuitable.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
     from envoy.discovery.schemas import Company, Job
+
+logger = logging.getLogger("envoy.scoring.disqualifiers")
 
 # Matches salary/rate data that sometimes appears in the location field
 _SALARY_LOC_RE = re.compile(
@@ -21,6 +24,97 @@ _SALARY_LOC_RE = re.compile(
 )
 
 _UNKNOWN_LOCATIONS = {"undisclosed", "n/a", "na", "unknown", "tbc", "tbd", "various"}
+
+# Minimum description length (chars) before attempting language detection.
+# Short descriptions don't have enough signal — skip detection to avoid false positives.
+_LANG_DETECT_MIN_CHARS = 150
+
+# Maps langdetect ISO 639-1 codes to common English language names.
+# Only needs to cover languages likely to appear in job descriptions.
+_LANG_CODE_TO_NAME: dict[str, str] = {
+    "af": "Afrikaans",
+    "ar": "Arabic",
+    "bg": "Bulgarian",
+    "bn": "Bengali",
+    "ca": "Catalan",
+    "cs": "Czech",
+    "cy": "Welsh",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "et": "Estonian",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fr": "French",
+    "gu": "Gujarati",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "hr": "Croatian",
+    "hu": "Hungarian",
+    "id": "Indonesian",
+    "it": "Italian",
+    "ja": "Japanese",
+    "kn": "Kannada",
+    "ko": "Korean",
+    "lt": "Lithuanian",
+    "lv": "Latvian",
+    "mk": "Macedonian",
+    "ml": "Malayalam",
+    "mr": "Marathi",
+    "ms": "Malay",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "pa": "Punjabi",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ro": "Romanian",
+    "ru": "Russian",
+    "sk": "Slovak",
+    "sl": "Slovenian",
+    "sq": "Albanian",
+    "sr": "Serbian",
+    "sv": "Swedish",
+    "sw": "Swahili",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "th": "Thai",
+    "tl": "Filipino",
+    "tr": "Turkish",
+    "uk": "Ukrainian",
+    "ur": "Urdu",
+    "vi": "Vietnamese",
+    "zh-cn": "Chinese",
+    "zh-tw": "Chinese",
+    "zu": "Zulu",
+}
+
+
+def _detect_jd_language(description: str) -> str | None:
+    """Return the detected language name (e.g. "French"), or None on failure.
+
+    Uses the first 2000 chars of the description — enough signal, avoids
+    unnecessary work on long JDs. Returns None if langdetect is unavailable,
+    the description is too short, or detection confidence is low.
+    """
+    if len(description) < _LANG_DETECT_MIN_CHARS:
+        return None
+    try:
+        from langdetect import DetectorFactory, detect_langs
+        # Seed for reproducible results — langdetect is non-deterministic by default
+        DetectorFactory.seed = 0
+        results = detect_langs(description[:2000])
+        if not results:
+            return None
+        top = results[0]
+        # Only act on high-confidence detections to avoid false positives
+        if top.prob < 0.90:
+            return None
+        return _LANG_CODE_TO_NAME.get(top.lang)
+    except Exception:
+        logger.debug("Language detection failed", exc_info=True)
+        return None
 
 
 def check_disqualifiers(
@@ -77,13 +171,21 @@ def check_disqualifiers(
                     return True, "location_mismatch"
             # If no compat map provided, skip — LLM scoring will penalise appropriately
 
-    # 5. IR35 mismatch (contract roles)
+    # 5. JD language mismatch — candidate cannot work in the JD's language
+    if candidate.languages:
+        jd_lang = _detect_jd_language(job.description or "")
+        if jd_lang is not None:
+            candidate_langs_lower = {lang.lower() for lang in candidate.languages}
+            if jd_lang.lower() not in candidate_langs_lower:
+                return True, f"jd_language_mismatch: {jd_lang}"
+
+    # 6. IR35 mismatch (contract roles)
     if job.inside_ir35 is True:
         pref = getattr(candidate, "ir35_preference", None)
         if pref == "outside_only":
             return True, "inside_ir35"
 
-    # 6. Day rate below floor (contract roles, 80% threshold)
+    # 7. Day rate below floor (contract roles, 80% threshold)
     if job.day_rate is not None:
         preferred = getattr(candidate, "preferred_day_rate", None) or 0
         if preferred > 0:

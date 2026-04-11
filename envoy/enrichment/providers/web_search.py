@@ -119,7 +119,7 @@ Step 1. Filter out aggregator/directory URLs: linkedin.com, wikipedia.org, githu
 glassdoor, indeed, crunchbase, dnb.com, clutch.co, g2.com, grokipedia.com, reddit.com, \
 medium.com, youtube.com, instagram.com, facebook.com, twitter.com, pinterest.com, \
 amazon.com, ebay.com, softwareadvice.com, getapp, capterra, webcatalog.io, \
-welcometothejungle, himalayas.app, weworkremotely.com, remoteok.io, angel.co, \
+welcometothejungle, himalayas.app, remoteok.io, angel.co, \
 wellfound.com, chromewebstore.google.com, gartner.com
 
 Step 2. From the remaining URLs, pick the one whose hostname most closely matches \

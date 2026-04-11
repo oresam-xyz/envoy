@@ -92,6 +92,18 @@ class EnrichmentRunner:
         Returns the full list of EnrichmentResult objects (one per provider
         that was run, including failures).
         """
+        # Skip enrichment for known placeholder company names used when the real
+        # client is hidden by the recruiter (e.g. EP Recruiter, Hire Resolve).
+        # These names produce noisy DDG queries with zero useful signal.
+        _PLACEHOLDER_NAMES = {"EP Recruiter", "Hire Resolve", "Upwork Client"}
+        if company.name in _PLACEHOLDER_NAMES:
+            logger.debug(
+                "Skipping enrichment for placeholder company name %r",
+                company.name,
+                extra={"phase": "enrichment", "action": "placeholder_skip"},
+            )
+            return []
+
         results: list[EnrichmentResult] = []
 
         for provider in self._providers:

@@ -60,15 +60,16 @@ _JOBS_PAGE = f"{_BASE_URL}/jobs"
 _ROLE_REMOTE_URL = f"{_BASE_URL}/role/r/{{slug}}"
 _ROLE_ALL_URL = f"{_BASE_URL}/role/{{slug}}"
 
-_PAGE_LOAD_TIMEOUT = 20_000   # ms
-_SELECTOR_TIMEOUT = 15_000    # ms
+_PAGE_LOAD_TIMEOUT = 30_000   # ms
+_SELECTOR_TIMEOUT = 30_000    # ms  — React needs time to hydrate on cold Chrome start
 _PAGE_DELAY = 2.0              # seconds between pages (polite crawl)
 _CONTACT_TIMEOUT = 30.0        # seconds budget for contact lookup per company
 
-# Stable URL patterns — job links always follow /company/{slug}/jobs/{id-slug}
-_JOB_HREF_RE = re.compile(r"^/company/([^/]+)/jobs/([^/?#]+)")
+# Job links changed format (confirmed Apr 2026):
+#   Old (defunct): /company/{slug}/jobs/{id-slug}
+#   New (current):  /jobs/{id}-{title-slug}
+_JOB_HREF_RE = re.compile(r"^/jobs/(\d+)-")
 _COMPANY_HREF_RE = re.compile(r"^/company/([^/]+)$")
-_JOB_ID_RE = re.compile(r"^(\d+)")
 
 # Salary: "$180K – $250K", "$120k - $180k", "$80,000 - $120,000"
 _SALARY_RE = re.compile(r"\$([\d,]+)\s*[Kk]?\s*[-–—]\s*\$([\d,]+)\s*[Kk]?")
@@ -288,10 +289,10 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
         )
         try:
             await page.goto(url, timeout=_PAGE_LOAD_TIMEOUT, wait_until="domcontentloaded")
-            # If we got redirected back to /jobs, slug doesn't exist
-            if "/jobs" == page.url.rstrip("/") or page.url.startswith(f"{_BASE_URL}/jobs"):
+            # If redirected to the generic /jobs page (not a /role/ URL), slug doesn't exist
+            if page.url.rstrip("/") == f"{_BASE_URL}/jobs":
                 return False
-            await page.wait_for_selector(
+            await page.wait_for_selector(  # React SPA — allow full hydration time
                 'a[href*="/jobs/"]', timeout=_SELECTOR_TIMEOUT
             )
             return True
@@ -371,11 +372,12 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
         try:
             await page.goto(url, timeout=_PAGE_LOAD_TIMEOUT, wait_until="domcontentloaded")
 
-            # If redirected to /jobs, we've gone past the last page
-            if page.url.startswith(f"{_BASE_URL}/jobs") and "/role" not in page.url:
+            # If redirected to the generic /jobs page, we've gone past the last page
+            if page.url.rstrip("/") == f"{_BASE_URL}/jobs":
                 return []
 
-            # Wait for job links to appear
+            # Wellfound is a React SPA — wait for job cards to render.
+            # On a cold Chrome start (no cached JS/CSS) this can take 20–25s.
             await page.wait_for_selector(
                 'a[href*="/jobs/"]', timeout=_SELECTOR_TIMEOUT
             )
@@ -389,9 +391,18 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
             return raw
 
         except Exception as exc:
+            # Capture page state for diagnosis — helps distinguish bot-block
+            # from selector mismatch from slow render
+            try:
+                actual_url = page.url
+                actual_title = await page.title()
+            except Exception:
+                actual_url = "unknown"
+                actual_title = "unknown"
             logger.warning(
-                "Wellfound: failed to fetch role page slug=%r page=%d: %s",
-                slug, page_num, exc,
+                "Wellfound: failed to fetch role page slug=%r page=%d "
+                "(actual_url=%r title=%r): %s",
+                slug, page_num, actual_url, actual_title, exc,
                 extra={"phase": "discovery", "action": "page_error"},
             )
             return []
@@ -408,12 +419,7 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
             if not m:
                 continue
 
-            company_slug = m.group(1)
-            job_slug = m.group(2)
-
-            # Extract numeric job ID from the slug (e.g. "12345-senior-engineer" → "12345")
-            id_m = _JOB_ID_RE.match(job_slug)
-            job_id = id_m.group(1) if id_m else job_slug
+            job_id = m.group(1)
 
             if job_id in seen_ids:
                 continue
@@ -423,10 +429,10 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
             if not title or len(title) < 3:
                 continue
 
-            # Walk up the DOM to find a container that holds both the job link
-            # and its company header (company link at /company/{slug})
-            company_name, container_text = self._extract_card_context(
-                a_tag, company_slug
+            # Walk up the DOM to find a container that holds the company link
+            # (/company/{slug}) and extract name + company_slug from it
+            company_name, container_text, company_slug = self._extract_card_context(
+                a_tag, ""
             )
 
             salary_min, salary_max = _parse_salary(container_text)
@@ -435,10 +441,10 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
 
             jobs.append({
                 "job_id": job_id,
-                "job_url": f"{_BASE_URL}{href}",
+                "job_url": f"{_BASE_URL}{href}",  # https://wellfound.com/jobs/{id}-{slug}
                 "title": title,
                 "company_name": company_name,
-                "company_slug": company_slug,
+                "company_slug": company_slug,      # from /company/{slug} link in card
                 "salary_min": salary_min,
                 "salary_max": salary_max,
                 "remote": remote,
@@ -447,8 +453,12 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
 
         return jobs
 
-    def _extract_card_context(self, job_a, company_slug: str) -> tuple[str, str]:
-        """Walk up from job anchor, find card container, return (company_name, card_text)."""
+    def _extract_card_context(self, job_a, company_slug: str) -> tuple[str, str, str]:
+        """Walk up from job anchor, find card container.
+
+        Returns (company_name, card_text, company_slug).
+        company_slug is extracted from the /company/{slug} link found in the card.
+        """
         company_name = company_slug.replace("-", " ").title()  # fallback
         container = job_a.parent
 
@@ -464,6 +474,11 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
                 raw_name = comp_a.get_text(separator=" ", strip=True)
                 # Trim trailing metadata like "· 50-200 employees"
                 company_name = re.split(r"[·|•]", raw_name)[0].strip() or company_name
+                # Extract slug from /company/{slug}
+                comp_href = str(comp_a.get("href", ""))
+                cm = _COMPANY_HREF_RE.match(comp_href)
+                if cm:
+                    company_slug = cm.group(1)
                 break
             container = container.parent
 
@@ -473,7 +488,7 @@ class WellfoundAdapter(BaseDiscoveryAdapter):
         else:
             card_text = ""
 
-        return company_name, card_text
+        return company_name, card_text, company_slug
 
     # ------------------------------------------------------------------
     # Contact lookup

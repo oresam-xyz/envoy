@@ -130,7 +130,7 @@ const status = ref<OrchestratorStatus | null>(null)
 const fetchError = ref<string | null>(null)
 const triggering = ref(false)
 const triggerMsg = ref<string | null>(null)
-const resetting = ref(false)
+const stopping = ref(false)
 const eventLog = ref<RunEvent[]>([])
 // Live counters accumulated from events during an active run
 const liveStats = ref<Record<string, any>>({})
@@ -355,25 +355,14 @@ function connectEventStream() {
   }
 }
 
-// ── stale run detection ───────────────────────────────────────────
-// A run is considered stuck if it's been "running" for >10 minutes
-// with no stage transition in the last 5 minutes.
-const isStuck = computed(() => {
-  const run = activeRun.value
-  if (!run) return false
-  const stageAge = run.stage_started_at
-    ? (Date.now() - new Date(run.stage_started_at).getTime()) / 1000
-    : (Date.now() - new Date(run.started_at).getTime()) / 1000
-  return stageAge > 300  // 5 minutes with no stage change
-})
-
-async function resetStuck() {
-  resetting.value = true
+async function stopAndRestart() {
+  stopping.value = true
   try {
-    await fetch('/api/orchestrator/reset', { method: 'POST' })
+    await fetch('/api/orchestrator/stop', { method: 'POST' })
+    autoScroll.value = true
     await fetchStatus()
   } finally {
-    resetting.value = false
+    stopping.value = false
   }
 }
 
@@ -586,15 +575,15 @@ function logTimestamp(iso: string): string {
           <template v-else-if="lastRun?.completed_at"> · {{ elapsedSince(lastRun.completed_at) }}</template>
         </span>
 
-        <!-- Reset stuck run -->
+        <!-- Stop run + restart -->
         <button
-          v-if="isStuck"
-          :disabled="resetting"
-          @click="resetStuck"
+          v-if="status?.is_running"
+          :disabled="stopping"
+          @click="stopAndRestart"
           class="flex items-center gap-1.5 px-3 py-1.5 rounded border font-cyber font-bold text-xs tracking-widest transition-all duration-150 border-cyber-amber/50 text-cyber-amber hover:bg-cyber-amber/10 cursor-pointer"
-          title="Run appears stuck — click to mark it as interrupted and unlock"
+          title="Run appears stuck — click to stop it and restart the orchestrator"
         >
-          {{ resetting ? '…' : '⚠ RESET STUCK' }}
+          {{ stopping ? '…' : '⚠ STOP' }}
         </button>
 
         <!-- Run Now button -->

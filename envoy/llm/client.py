@@ -11,6 +11,18 @@ Both clients expose the same interface:
   complete_structured(prompt, schema, temperature) -> dict
 
 No global state — always inject via constructor or build_llm_client().
+
+Credits exhaustion handling
+----------------------------
+When the Anthropic API returns HTTP 402 (Payment Required) or a billing-related
+400, ``ClaudeClient._call()`` raises ``ClaudeCreditsExhaustedError`` instead of
+the generic RuntimeError.  Callers that can enqueue work for later (scoring,
+application runner) should catch this and call ``db.enqueue_llm_task()`` so the
+review queue shows what needs to be retried after credits are topped up.
+
+``build_llm_client()`` accepts an optional ``db`` argument.  When supplied, it
+reads the ``llm.claude_credits_exhausted`` setting and skips Claude entirely
+(falling back to Ollama) until the flag is cleared via the dashboard.
 """
 
 from __future__ import annotations
@@ -23,6 +35,18 @@ import time
 import httpx
 
 logger = logging.getLogger("envoy.llm.client")
+
+
+class ClaudeCreditsExhaustedError(RuntimeError):
+    """Raised when the Anthropic API key has no remaining credits (HTTP 402).
+
+    Callers should:
+    1. Log the failure with the job/application context.
+    2. Call ``db.enqueue_llm_task(task_type, job_id, application_id)`` so the
+       dashboard review queue shows what needs reprocessing.
+    3. Set the ``llm.claude_credits_exhausted`` setting to ``True`` so
+       subsequent calls skip Claude and fall back to Ollama.
+    """
 
 _RETRY_DELAYS = (1.0, 2.0, 4.0)
 _OLLAMA_TIMEOUT = 60.0
@@ -207,11 +231,30 @@ class ClaudeClient:
                 self._session_calls         += 1
                 return body["content"][0]["text"]
             except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                # 402 = credits exhausted — not retryable, surface immediately
+                if status == 402:
+                    raise ClaudeCreditsExhaustedError(
+                        "Anthropic API credits exhausted (HTTP 402). "
+                        "Top up your account and clear the flag in the dashboard."
+                    ) from exc
+                # Billing errors can also come as 400 with a specific error type
+                if status == 400:
+                    try:
+                        body = exc.response.json()
+                        err_type = body.get("error", {}).get("type", "")
+                        err_msg  = body.get("error", {}).get("message", "")
+                    except Exception:
+                        err_type, err_msg = "", ""
+                    if "billing" in err_type or "credit" in err_msg.lower():
+                        raise ClaudeCreditsExhaustedError(
+                            f"Anthropic API billing error: {err_msg}"
+                        ) from exc
                 # 529 = overloaded; 429 = rate-limited — both are retryable
-                if exc.response.status_code in (429, 529) and delay is not None:
+                if status in (429, 529) and delay is not None:
                     logger.debug(
                         "Claude %d on attempt %d, retrying in %.0fs",
-                        exc.response.status_code, attempt, delay,
+                        status, attempt, delay,
                     )
                     last_exc = exc
                     time.sleep(delay)
@@ -295,26 +338,44 @@ class ClaudeClient:
 # Factory
 # ---------------------------------------------------------------------------
 
-def build_llm_client(config, credentials_store=None) -> "LLMClient | ClaudeClient | None":
+def build_llm_client(config, credentials_store=None, db=None) -> "LLMClient | ClaudeClient | None":
     """Build the best available LLM client.
 
     Priority:
       1. Claude Haiku (Anthropic API) — if ``anthropic_api_key`` is in CredentialsStore
+         AND ``llm.claude_credits_exhausted`` is not set in the DB.
       2. Local Ollama               — if reachable at config.llm.base_url
       3. None                       — LLM features disabled
 
     ``credentials_store`` is optional; a fresh CredentialsStore() is used when omitted.
+    ``db`` is optional; when supplied, the ``llm.claude_credits_exhausted`` setting is
+    checked before attempting Claude so exhausted runs skip straight to Ollama.
     """
     from envoy.credentials.store import CredentialsStore
 
     creds = credentials_store or CredentialsStore()
     api_key = creds.get("anthropic_api_key")
     if api_key:
-        logger.info(
-            "LLM: using Claude Haiku via Anthropic API",
-            extra={"phase": "llm", "action": "client_init", "backend": "claude", "model": _CLAUDE_MODEL},
-        )
-        return ClaudeClient(api_key)
+        # Skip Claude if credits were previously flagged as exhausted
+        credits_exhausted = False
+        if db is not None:
+            try:
+                credits_exhausted = bool(db.get_setting("llm.claude_credits_exhausted", False))
+            except Exception:
+                pass
+
+        if credits_exhausted:
+            logger.warning(
+                "LLM: Claude credits marked exhausted — skipping Claude, falling back to Ollama. "
+                "Clear the flag in the dashboard once credits are replenished.",
+                extra={"phase": "llm", "action": "client_init", "backend": "claude_skipped"},
+            )
+        else:
+            logger.info(
+                "LLM: using Claude Haiku via Anthropic API",
+                extra={"phase": "llm", "action": "client_init", "backend": "claude", "model": _CLAUDE_MODEL},
+            )
+            return ClaudeClient(api_key)
 
     # Fall back to local Ollama
     try:

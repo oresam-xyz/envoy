@@ -48,7 +48,9 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     logger.info("rescore_stale: %d stale job(s) to process", len(rows))
 
     floor_cache = {k: v[0] for k, v in db.get_salary_floor_conversions().items()}
-    llm = build_llm_client(config)
+    from envoy.llm.client import ClaudeCreditsExhaustedError
+
+    llm = build_llm_client(config, db=db)
     if llm is None:
         logger.warning("rescore_stale: no LLM available — skipping")
         return {"rescored": 0, "disqualified": 0, "suppressed": 0}
@@ -57,20 +59,17 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     suppressed_sources: set[str] = set()
     if getattr(config.scoring, "source_auto_disable", False):
         min_score = config.limits.min_match_score
-        health = db.get_source_health(min_score, min_sample=200)
-        # Flag sources whose qualifying rate is less than half the global qualifying rate.
-        # This preserves noisy-but-productive sources (e.g. hire_resolve, freelancer)
-        # and only disables genuinely zero-yield sources.
-        global_rate = health[0]["global_qualifying_rate"] if health else 0.0
-        threshold = global_rate * 0.5
+        health = db.get_source_health(min_score, min_sample=100)
+        # Suppress sources with zero absolute qualifying jobs.
+        # A noisy source that still contributes some qualifying jobs is worth keeping.
         suppressed_sources = {
             h["source"] for h in health
-            if h["qualifying_rate"] < threshold
+            if h["qualifying_count"] == 0
         }
         if suppressed_sources:
             logger.info(
-                "Source suppression active (global_qualify_rate=%.1f%%, threshold=%.1f%%): %s",
-                global_rate, threshold, sorted(suppressed_sources),
+                "Source suppression active (zero qualifying jobs): %s",
+                sorted(suppressed_sources),
             )
             all_settings = db.get_settings()
             for src in suppressed_sources:
@@ -147,6 +146,13 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                     "total": total,
                 })
 
+        except ClaudeCreditsExhaustedError:
+            logger.warning(
+                "rescore_stale: Claude credits exhausted — queuing job id=%d and stopping", row["id"]
+            )
+            db.set_setting("llm.claude_credits_exhausted", True)
+            db.enqueue_llm_task("llm_fit", job_id=row["id"])
+            break
         except Exception:
             logger.exception("rescore_stale: failed for job id=%d", row["id"])
 

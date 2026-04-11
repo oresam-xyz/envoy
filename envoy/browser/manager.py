@@ -171,6 +171,11 @@ class BrowserManager:
             f"--user-data-dir={self._user_data_dir}",
             "--no-first-run",
             "--no-default-browser-check",
+            # Anti-detection: remove Chrome-level automation indicators that
+            # bot detectors (DataDome, Cloudflare) check before JS stealth runs
+            "--disable-blink-features=AutomationControlled",
+            "--disable-infobars",
+            "--excludeSwitches=enable-automation",
         ]
         if self._headless:
             chrome_args.append("--headless=new")

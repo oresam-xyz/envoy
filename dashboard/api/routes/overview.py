@@ -289,16 +289,33 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         pass
 
     # ── 7b: By source ─────────────────────────────────────────────────────────
+    # Metric: contribution to the qualifying pool (score >= min_match_score AND active).
+    # A source with zero qualifying jobs is producing pure noise regardless of volume.
     by_source: list[dict] = []
     try:
-        rows = conn.execute("""
-            SELECT source, COUNT(*) as count, ROUND(AVG(score), 3) as avg_score
+        rows = conn.execute(
+            f"""
+            SELECT
+                source,
+                COUNT(*) as total,
+                COUNT(CASE WHEN score >= ? AND status = 'active' THEN 1 END) as qualifying
             FROM jobs
             GROUP BY source
-            ORDER BY count DESC
-        """).fetchall()
+            ORDER BY qualifying DESC, total DESC
+            """,
+            [min_score],
+        ).fetchall()
+        total_qualifying = sum(
+            r["qualifying"] for r in rows
+            if r["source"] not in _disabled_sources
+        ) or 1  # avoid div-by-zero
         by_source = [
-            {"source": r["source"], "count": r["count"], "avg_score": r["avg_score"]}
+            {
+                "source": r["source"],
+                "total": r["total"],
+                "qualifying": r["qualifying"],
+                "pct": round(r["qualifying"] / total_qualifying * 100, 1),
+            }
             for r in rows
             if r["source"] not in _disabled_sources
         ]

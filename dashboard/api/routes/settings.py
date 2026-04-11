@@ -32,7 +32,7 @@ _SOURCE_KEYS = (
     "smartrecruiters", "careerjunction", "pnet", "executive_placements", "emerge", "hire_resolve",
     "jobspresso",
     "wellfound", "peopleperhour", "freelancer", "twine", "truelancer", "upwork",
-    "weworkremotely", "jobicy", "working_nomads",
+    "jobicy", "working_nomads",
     "arc_dev",
     "indeed",
     "mozilla",
@@ -219,9 +219,14 @@ async def get_source_health(db: DatabaseTracker = Depends(get_db)) -> dict:
     min_score = config.limits.min_match_score
     min_sample = 100
     rows = db.get_source_health(min_score, min_sample=min_sample)
-    global_rate = rows[0]["global_qualifying_rate"] if rows else 0.0
-    threshold = global_rate * 0.5
-    sources = [{**r, "flagged": r["qualifying_rate"] < threshold} for r in rows]
+    sources = [
+        {
+            **r,
+            "flagged": r["qualifying_count"] == 0,          # zero absolute qualifying = dead weight
+            "low_avg": r["avg_score"] is not None and r["avg_score"] < 0.4,
+        }
+        for r in rows
+    ]
     return {"min_match_score": min_score, "min_sample": min_sample, "sources": sources}
 
 

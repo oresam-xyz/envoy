@@ -1225,7 +1225,6 @@ class DatabaseTracker:
         _add("discovery.sources.truelancer",          config.discovery.sources.truelancer)
         _add("discovery.sources.upwork",              config.discovery.sources.upwork)
         _add("discovery.sources.jobicy",              config.discovery.sources.jobicy)
-        _add("discovery.sources.weworkremotely",      config.discovery.sources.weworkremotely)
         _add("discovery.sources.working_nomads",      config.discovery.sources.working_nomads)
         _add("discovery.sources.arc_dev",             config.discovery.sources.arc_dev)
         _add("discovery.sources.indeed",              config.discovery.sources.indeed)

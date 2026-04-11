@@ -13,15 +13,16 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from envoy.config import load_config, load_config_from_db
-from envoy.database.migration import apply_migration
+from envoy.database.migration import apply_migration, apply_llm_queue_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
-from .routes import applications, companies, credentials as credentials_router, emails, jobs, orchestrator as orchestrator_router, overview, profile, review as review_router, settings as settings_router
+from .routes import applications, companies, credentials as credentials_router, emails, jobs, llm as llm_router, orchestrator as orchestrator_router, overview, profile, review as review_router, settings as settings_router
 from .routes.profile import portfolio_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     apply_migration(_DEFAULT_DB)
+    apply_llm_queue_migration(_DEFAULT_DB)
     db = DatabaseTracker()
     app.state.db = db
     # Seed all config.yaml settings to DB on first run (INSERT OR IGNORE).
@@ -57,6 +58,7 @@ app.include_router(settings_router.router,   prefix="/api/settings")
 app.include_router(credentials_router.router, prefix="/api/credentials")
 app.include_router(emails.router,            prefix="/api/emails")
 app.include_router(review_router.router,     prefix="/api/review")
+app.include_router(llm_router.router,          prefix="/api/llm")
 app.include_router(orchestrator_router.router, prefix="/api/orchestrator")
 
 # Serve built Vue SPA — must come after all API routes

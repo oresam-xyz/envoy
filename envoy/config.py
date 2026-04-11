@@ -172,7 +172,6 @@ class DiscoverySourcesConfig(BaseModel):
     truelancer: bool = False     # Truelancer freelance marketplace — Level 1 public JSON API, manual-approve only
     upwork: bool = False         # Upwork freelance marketplace — Playwright Level 2, manual-approve only
     jobicy: bool = False         # Jobicy remote job board — Level 1 public JSON API
-    weworkremotely: bool = False  # We Work Remotely RSS feed — Level 1 httpx, no credentials
     working_nomads: bool = False  # Working Nomads remote job board — Level 1 public JSON API
     arc_dev: bool = False        # Arc.dev remote developer marketplace — Level 1 httpx, __NEXT_DATA__
     indeed: bool = False         # Indeed ZA — Level 2 Playwright, manual-approve only
@@ -362,7 +361,6 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.truelancer           = get("discovery.sources.truelancer",           s.truelancer)
     s.upwork               = get("discovery.sources.upwork",               s.upwork)
     s.jobicy               = get("discovery.sources.jobicy",               s.jobicy)
-    s.weworkremotely       = get("discovery.sources.weworkremotely",       s.weworkremotely)
     s.working_nomads       = get("discovery.sources.working_nomads",       s.working_nomads)
     s.arc_dev              = get("discovery.sources.arc_dev",              s.arc_dev)
     s.indeed               = get("discovery.sources.indeed",               s.indeed)

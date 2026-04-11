@@ -28,7 +28,7 @@ const _defaultSources: DiscoverySources = {
   lever: false, smartrecruiters: false,
   careerjunction: false, pnet: false, executive_placements: false,
   emerge: false, hire_resolve: false, jobspresso: false, wellfound: false, peopleperhour: false, freelancer: false, twine: false, truelancer: false, upwork: false,
-  weworkremotely: false, jobicy: false, working_nomads: false,
+  jobicy: false, working_nomads: false,
   arc_dev: false,
   indeed: false,
   mozilla: false,
@@ -323,7 +323,6 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'truelancer',          label: 'Truelancer' },
   { key: 'upwork',              label: 'Upwork' },
   { key: 'jobicy',              label: 'Jobicy' },
-  { key: 'weworkremotely',      label: 'We Work Remotely' },
   { key: 'working_nomads',      label: 'Working Nomads' },
   { key: 'arc_dev',             label: 'Arc.dev' },
   { key: 'indeed',              label: 'Indeed ZA' },
@@ -415,9 +414,10 @@ async function saveSettings() {
 // ------------------------------------------------------------------
 interface SourceHealthEntry {
   scored_count: number
-  avg_score: number
-  pct_below_threshold: number
-  flagged: boolean
+  qualifying_count: number
+  avg_score: number | null
+  flagged: boolean   // true when qualifying_count === 0
+  low_avg: boolean   // true when avg_score < 0.4
 }
 const sourceHealth = ref<Record<string, SourceHealthEntry>>({})
 
@@ -588,8 +588,8 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
             <div>
               <span class="text-sm text-gray-300 font-cyber tracking-wide">Auto-suppress low-quality sources</span>
               <p class="text-xs text-gray-500 mt-1">
-                Automatically disables sources whose qualifying rate falls below half the global qualifying rate (requires ≥100 scored jobs).
-                Skips LLM scoring and turns off discovery for zero-yield sources while preserving noisy-but-productive ones.
+                Automatically disables discovery sources that have produced zero qualifying jobs (requires ≥100 scored jobs).
+                Sources that contribute at least one qualifying job are preserved, even if noisy.
               </p>
             </div>
             <button
@@ -626,12 +626,17 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
               <template v-if="sourceHealth[key]">
-                <!-- Flagged: qualifying rate well below global average — show warning -->
+                <!-- Zero qualifying jobs — genuinely dead weight -->
                 <span
                   v-if="sourceHealth[key].flagged"
                   class="text-xs font-mono px-1.5 py-0.5 rounded border bg-cyber-magenta/20 text-cyber-magenta border-cyber-magenta/40"
-                >⚠ only {{ (100 - sourceHealth[key].pct_below_threshold).toFixed(1) }}% qualify</span>
-                <!-- Not flagged but has data — show avg score quietly -->
+                >⚠ 0 qualifying</span>
+                <!-- Has qualifying jobs but avg score is low -->
+                <span
+                  v-else-if="sourceHealth[key].low_avg"
+                  class="text-xs font-mono px-1.5 py-0.5 rounded border bg-cyber-amber/20 text-cyber-amber border-cyber-amber/40"
+                >avg {{ sourceHealth[key].avg_score?.toFixed(2) }}</span>
+                <!-- Healthy — show avg score quietly -->
                 <span
                   v-else
                   class="text-xs font-mono text-gray-600"

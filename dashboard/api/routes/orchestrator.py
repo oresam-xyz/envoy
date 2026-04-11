@@ -86,15 +86,20 @@ def trigger_run(
     return JSONResponse({"accepted": True, "steps": steps_list}, status_code=202)
 
 
-@router.post("/reset")
-def reset_stuck_run(db: DatabaseTracker = Depends(get_db)) -> dict:
-    """Mark any stuck 'running' rows as 'interrupted'.
+@router.post("/stop")
+def stop_and_restart(
+    background_tasks: BackgroundTasks,
+    db: DatabaseTracker = Depends(get_db),
+) -> dict:
+    """Mark any stuck 'running' rows as 'interrupted', then restart the orchestrator.
 
     Escape hatch for when a background task was killed mid-run and the
-    status is perpetually stuck on RUNNING.
+    status is perpetually stuck on RUNNING. Immediately kicks off a fresh
+    full cycle after clearing the stale state.
     """
     cleared = db.mark_interrupted_runs()
-    return {"cleared": cleared}
+    background_tasks.add_task(_run_cycle_in_thread, db.path, None)
+    return {"cleared": cleared, "restarted": True}
 
 
 @router.get("/stream")

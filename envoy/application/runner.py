@@ -132,6 +132,42 @@ class ApplicationRunner:
             )
             return "unknown_ats"
 
+        # 3.5 — Refresh competition signals for freelance platforms before expensive work.
+        # Freelancer/Truelancer projects can accumulate hundreds of bids between discovery
+        # and application time. Re-fetch the live bid count, persist it, and skip if the
+        # project is now saturated or dead.
+        source = job.get("source", "")
+        if source in {"freelancer", "truelancer"}:
+            fresh_raw = self._fetch_fresh_competition(job)
+            if fresh_raw is not None:
+                existing_raw: dict = json.loads(job.get("raw_json") or "{}") or {}
+                existing_raw.update(fresh_raw)
+                raw_str = json.dumps(existing_raw)
+                self._db._conn.execute(
+                    "UPDATE jobs SET raw_json = ? WHERE id = ?", (raw_str, job_id)
+                )
+                self._db._conn.commit()
+                job["raw_json"] = raw_str
+
+                bid_count = int(fresh_raw.get("bid_count") or 0)
+                age_h = float(existing_raw.get("project_age_hours") or 0)
+                saturated = (
+                    (source == "freelancer" and (bid_count >= 200 or (bid_count >= 50 and age_h >= 168)))
+                    or (source == "truelancer" and bid_count >= 20 and age_h >= 168)
+                )
+                if saturated:
+                    logger.info(
+                        "Pre-apply competition check: skipping job_id=%s source=%s "
+                        "bid_count=%d age_h=%.0f — too competitive",
+                        job_id, source, bid_count, age_h,
+                    )
+                    self._db.update_application_state(app_id, "rejected")
+                    self._db.update_application_status(
+                        app_id, "rejected",
+                        notes=f"Skipped at apply time: {bid_count} bids (age {age_h:.0f}h) — competition too high",
+                    )
+                    return "skipped"
+
         # 4. Fetch form → form_fetched
         logger.info("Fetching form for job_id=%s via %s", job_id, type(adapter).__name__)
         form_spec = adapter.get_form(job)
@@ -223,12 +259,20 @@ class ApplicationRunner:
                         _temp_pdf_path,
                         job_id,
                     )
-        except Exception:
-            logger.warning(
-                "Resume tailoring failed for job_id=%s, using original",
-                job_id,
-                exc_info=True,
-            )
+        except Exception as _tailor_exc:
+            from envoy.llm.client import ClaudeCreditsExhaustedError
+            if isinstance(_tailor_exc, ClaudeCreditsExhaustedError):
+                logger.warning(
+                    "Claude credits exhausted during CV tailoring for job_id=%s — queuing", job_id
+                )
+                self._db.set_setting("llm.claude_credits_exhausted", True)
+                self._db.enqueue_llm_task("cv_tailoring", job_id=job_id, application_id=app_id)
+            else:
+                logger.warning(
+                    "Resume tailoring failed for job_id=%s, using original",
+                    job_id,
+                    exc_info=True,
+                )
 
         # 8. Generate written content based on FormSpec.content_type.
         # Only generate if we have a tailored CV to ground the content; without it
@@ -279,10 +323,19 @@ class ApplicationRunner:
                         (cover_letter_text, app_id),
                     )
                     self._db._conn.commit()
-                except Exception:
-                    logger.warning(
-                        "%s generation failed for job_id=%s", log_label, job_id, exc_info=True
-                    )
+                except Exception as _gen_exc:
+                    from envoy.llm.client import ClaudeCreditsExhaustedError
+                    if isinstance(_gen_exc, ClaudeCreditsExhaustedError):
+                        logger.warning(
+                            "Claude credits exhausted during %s for job_id=%s — queuing",
+                            log_label, job_id,
+                        )
+                        self._db.set_setting("llm.claude_credits_exhausted", True)
+                        self._db.enqueue_llm_task("cover_letter", job_id=job_id, application_id=app_id)
+                    else:
+                        logger.warning(
+                            "%s generation failed for job_id=%s", log_label, job_id, exc_info=True
+                        )
             else:
                 logger.warning(
                     "Unknown content_type=%r for job_id=%s — skipping content generation",
@@ -494,10 +547,98 @@ class ApplicationRunner:
         if self._notifier is not None:
             self._notifier.notify("ats_blocked", apply_url, job.get("title") or "", job.get("company") or "")
         logger.warning(
-            "ATS blocked for job_id=%s app_id=%s board=%s",
-            job_id, app_id, ats_type,
+            "ATS blocked for job_id=%s app_id=%s board=%s reason=%s",
+            job_id, app_id, ats_type, str(exc),
             extra={"phase": "runner", "job_id": job_id},
         )
+
+    # ------------------------------------------------------------------
+    # Competition signal refresh (freelance platforms)
+    # ------------------------------------------------------------------
+
+    def _fetch_fresh_competition(self, job: dict) -> dict | None:
+        """Fetch live bid/proposal count for a freelance project.
+
+        Returns a dict with at least ``bid_count`` on success, or None if
+        the API call fails (caller proceeds with stale data in that case).
+        """
+        source = job.get("source", "")
+        external_id = job.get("external_id", "")
+        try:
+            if source == "freelancer":
+                return self._refresh_freelancer(external_id)
+            if source == "truelancer":
+                return self._refresh_truelancer(external_id)
+        except Exception:
+            logger.warning(
+                "Competition refresh failed for job_id=%s source=%s — using stale data",
+                job.get("id"), source, exc_info=True,
+            )
+        return None
+
+    @staticmethod
+    def _refresh_freelancer(external_id: str) -> dict | None:
+        """GET a single Freelancer project and return fresh bid_count."""
+        import httpx
+
+        project_id = external_id.removeprefix("freelancer_")
+        if not project_id.isdigit():
+            return None
+
+        url = "https://www.freelancer.com/api/projects/0.1/projects/"
+        params = {"ids[]": project_id, "bid_details": "true"}
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json",
+        }
+        resp = httpx.get(url, params=params, headers=headers, timeout=12.0, follow_redirects=True)
+        resp.raise_for_status()
+        data = resp.json()
+        result = data.get("result") or {}
+        # The ids[] endpoint returns projects as a dict keyed by ID, or a list
+        projects_raw = result.get("projects") or []
+        if isinstance(projects_raw, dict):
+            projects_raw = list(projects_raw.values())
+        if not projects_raw:
+            return None
+        project = projects_raw[0]
+        bid_stats = project.get("bid_stats") or {}
+        bid_count = int(bid_stats.get("bid_count") or 0)
+        logger.debug("Freelancer refresh: project_id=%s bid_count=%d", project_id, bid_count)
+        return {"bid_count": bid_count}
+
+    @staticmethod
+    def _refresh_truelancer(external_id: str) -> dict | None:
+        """GET a single Truelancer project and return fresh bid_count."""
+        import httpx
+
+        project_id = external_id.removeprefix("truelancer_")
+        if not project_id.isdigit():
+            return None
+
+        url = f"https://api.truelancer.com/api/v1/projects/{project_id}"
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json",
+        }
+        resp = httpx.get(url, headers=headers, timeout=12.0, follow_redirects=True)
+        resp.raise_for_status()
+        data = resp.json()
+        job_data = data.get("job") or data
+        bid_count = int(
+            job_data.get("total_proposals")
+            or job_data.get("bid_count")
+            or job_data.get("bids_count")
+            or 0
+        )
+        logger.debug("Truelancer refresh: project_id=%s bid_count=%d", project_id, bid_count)
+        return {"bid_count": bid_count}
 
     def _find_adapter(self, apply_url: str) -> "ATSAdapter | None":
         return next((a for a in self._adapters if a.detect(apply_url)), None)

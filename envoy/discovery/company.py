@@ -178,6 +178,13 @@ def _row_to_company(row: object) -> Company:
         except (ValueError, TypeError):
             data["raw_json"] = {}
 
+    # risk_signals is stored as a JSON string (list[dict] | null)
+    if isinstance(data.get("risk_signals"), str):
+        try:
+            data["risk_signals"] = json.loads(data["risk_signals"])
+        except (ValueError, TypeError):
+            data["risk_signals"] = None
+
     # normalised_name is a DB-only column not on the model
     data.pop("normalised_name", None)
 
@@ -187,7 +194,7 @@ def _row_to_company(row: object) -> Company:
             data[key] = bool(data[key])
 
     # Parse datetime strings
-    for key in ("last_refreshed",):
+    for key in ("last_refreshed", "github_org_checked_at", "gitlab_org_checked_at"):
         if data.get(key) and isinstance(data[key], str):
             try:
                 dt = datetime.fromisoformat(data[key])

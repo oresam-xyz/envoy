@@ -762,11 +762,14 @@ onMounted(fetchAll)
             </div>
 
             <!-- Answer cheat-sheet -->
+            <!-- Filter out proposal_text / cover_letter fields when cover_letter is shown separately below -->
             <div v-else-if="pendingAppDetail?.submitted_answers?.length">
               <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-2">Answer Cheat-Sheet</div>
               <div class="space-y-2">
                 <div
-                  v-for="ans in pendingAppDetail.submitted_answers.filter(a => !(a.name === 'proposal_text' && pendingAppDetail.cover_letter))"
+                  v-for="ans in pendingAppDetail.submitted_answers.filter(a =>
+                    !(pendingAppDetail.cover_letter && (a.name === 'proposal_text' || a.name === 'cover_letter'))
+                  )"
                   :key="ans.name"
                   class="rounded p-2.5"
                   style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);"
@@ -786,10 +789,12 @@ onMounted(fetchAll)
               No form questions — this role uses CV-only application.
             </div>
 
-            <!-- Cover letter -->
+            <!-- Cover letter / Proposal -->
             <div v-if="pendingAppDetail?.cover_letter">
               <div class="flex items-center justify-between mb-1.5">
-                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest">Cover Letter</div>
+                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest">
+                  {{ ['freelancer','upwork','twine','truelancer','peopleperhour'].includes(pendingAppDetail.adapter) ? 'Proposal' : 'Cover Letter' }}
+                </div>
                 <button
                   @click="copyToClipboard(pendingAppDetail.cover_letter)"
                   class="text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 rounded transition-all"

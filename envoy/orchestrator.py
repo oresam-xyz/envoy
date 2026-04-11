@@ -53,11 +53,11 @@ from envoy.captcha.solver import CaptchaSolver
 from envoy.config import AppConfig, load_config, load_config_from_db
 from envoy.credentials.store import CredentialsStore
 from envoy.email.notifier import DiscordNotifier
-from envoy.database.migration import apply_migration
+from envoy.database.migration import apply_migration, apply_llm_queue_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
 from envoy.enrichment.providers.contact_lookup import run_hn_contact_lookup
-from envoy.llm.client import build_llm_client
+from envoy.llm.client import build_llm_client, ClaudeCreditsExhaustedError
 from envoy.logging_setup import setup_logging
 from envoy.discovery.adapters.hn_drafter import run_hn_outreach_drafts
 from envoy.scoring.rescore import rescore_stale
@@ -194,7 +194,8 @@ class Orchestrator:
         self._credentials_store = credentials_store or CredentialsStore()
 
         # LLM — Claude Haiku if API key set, local Ollama otherwise, None if neither available
-        self._llm = build_llm_client(config, self._credentials_store)
+        # Pass db so build_llm_client can skip Claude when credits are flagged as exhausted.
+        self._llm = build_llm_client(config, self._credentials_store, db=db)
 
         # Browser + CAPTCHA infrastructure
         self._browser = BrowserManager(config)
@@ -713,6 +714,10 @@ class Orchestrator:
         needs_input = 0
         failed = 0
 
+        # ATS platforms that returned ATSMaintenanceError this cycle — skip remaining
+        # jobs from those boards rather than hammering a down platform job-by-job.
+        maintenance_platforms: set[str] = set()
+
         # Load bid budgets once per cycle. Only bid-limited platforms have a row.
         # This in-memory cache is decremented as applications are prepped so that
         # multiple jobs from the same platform in one cycle are each charged.
@@ -759,6 +764,16 @@ class Orchestrator:
             company = job["company"]
             source = job["source"] or ""
 
+            # Skip if this platform hit a maintenance error earlier this cycle.
+            if ats_type and ats_type in maintenance_platforms:
+                logger.info(
+                    "Platform %s is in maintenance — skipping job_id=%s for this cycle",
+                    ats_type,
+                    job_id,
+                    extra={"phase": "orchestrator", "action": "maintenance_skip", "platform": ats_type, "job_id": job_id},
+                )
+                continue
+
             # Skip if this platform's proposal budget is exhausted for the period.
             if ats_type in bid_budgets and bid_budgets[ats_type] <= 0:
                 logger.info(
@@ -792,6 +807,19 @@ class Orchestrator:
                         "cap": max_per_company,
                         "job_id": job_id,
                     },
+                )
+                continue
+
+            # Pre-check: skip jobs whose apply_url has no registered adapter to avoid
+            # creating phantom application records and noisy unknown_ats Discord pings.
+            apply_url = job["apply_url"] or ""
+            if apply_url and runner._find_adapter(apply_url) is None:
+                logger.debug(
+                    "No adapter for apply_url=%r (ats_type=%s) — skipping job_id=%s",
+                    apply_url,
+                    ats_type,
+                    job_id,
+                    extra={"phase": "orchestrator", "action": "no_adapter_skip", "job_id": job_id, "ats_type": ats_type},
                 )
                 continue
 
@@ -836,6 +864,10 @@ class Orchestrator:
                     needs_input += 1
                 elif result == "unknown_ats":
                     pass  # informational — not a system failure
+                elif result == "skipped":
+                    # ATSMaintenanceError — mark board so remaining jobs are skipped.
+                    if ats_type:
+                        maintenance_platforms.add(ats_type)
                 else:
                     failed += 1
             except Exception:
@@ -914,6 +946,7 @@ def main() -> None:
 
     db_path = Path(args.db).expanduser() if args.db else _DEFAULT_DB
     apply_migration(db_path)
+    apply_llm_queue_migration(db_path)
 
     with DatabaseTracker(db_path) as db:
         # Seed settings from yaml if present (INSERT OR IGNORE — preserves user changes)

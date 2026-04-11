@@ -46,7 +46,7 @@ export interface Overview {
   review_count: number
   // market intelligence panels
   funnel_over_time: { week: string; discovered: number; applied: number }[]
-  by_source: { source: string; count: number; avg_score: number | null }[]
+  by_source: { source: string; total: number; qualifying: number; pct: number }[]
   by_role_type: { role_type: string; count: number; avg_score: number | null }[]
   ats_distribution: { ats_type: string; count: number; pct: number }[]
   score_distribution: { band: string; count: number; pct: number }[]
@@ -373,7 +373,6 @@ export interface DiscoverySources {
   twine: boolean
   truelancer: boolean
   upwork: boolean
-  weworkremotely: boolean
   jobicy: boolean
   working_nomads: boolean
   arc_dev: boolean
