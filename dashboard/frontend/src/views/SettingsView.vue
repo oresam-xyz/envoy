@@ -2,7 +2,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import Toast from '../components/Toast.vue'
 import { useToast } from '../composables/useToast'
-import type { Settings, DiscoverySources, EmailAlertAdapters } from '../types'
+import type { Settings, DiscoverySources, DiscoverySourceOverrides, EmailAlertAdapters } from '../types'
 
 const { show: showToast } = useToast()
 
@@ -53,6 +53,11 @@ const form = reactive<Omit<Settings, 'scoring'> & { scoring: { source_auto_disab
   },
   discovery: {
     sources: { ..._defaultSources },
+    source_overrides: Object.fromEntries(
+      (Object.keys(_defaultSources) as (keyof DiscoverySources)[]).map(k => [
+        k, { auto_submit: null as boolean | null, min_score: null as number | null },
+      ])
+    ) as DiscoverySourceOverrides,
   },
   email: {
     alert_adapters: {
@@ -334,6 +339,9 @@ const allSourcesEnabled = computed(() =>
   sourceList.every(({ key }) => form.discovery!.sources[key])
 )
 
+// Sources whose dedicated ATS adapter supports auto-submit (populated from API).
+const autoSubmitSources = ref<Set<string>>(new Set())
+
 const emailAlertAdapterList: { key: keyof EmailAlertAdapters; label: string }[] = [
   { key: 'careerjunction_alert',      label: 'Career Junction Alerts' },
   { key: 'executiveplacements_alert', label: 'Executive Placements Alerts' },
@@ -365,6 +373,20 @@ async function loadSettings() {
   })
   if (data.discovery?.sources) {
     Object.assign(form.discovery!.sources, data.discovery.sources)
+  }
+  if (data.discovery?.auto_submit_sources) {
+    autoSubmitSources.value = new Set(data.discovery.auto_submit_sources)
+  }
+  if (data.discovery?.source_overrides) {
+    for (const k of Object.keys(_defaultSources) as (keyof DiscoverySources)[]) {
+      const ov = data.discovery.source_overrides[k]
+      if (ov) {
+        form.discovery!.source_overrides![k] = {
+          auto_submit: ov.auto_submit ?? null,
+          min_score: ov.min_score ?? null,
+        }
+      }
+    }
   }
   if (data.email) {
     if (data.email.alert_adapters) {
@@ -621,38 +643,74 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
               />
             </button>
           </div>
-          <div v-for="{ key, label } in sourceList" :key="key" class="flex items-center justify-between">
-            <div class="flex items-center gap-2 flex-wrap">
+          <div v-for="{ key, label } in sourceList" :key="key" class="flex items-center gap-3 py-2.5 border-b border-gray-800/40 last:border-0">
+            <!-- Source name + health badges -->
+            <div class="flex items-center gap-2 flex-wrap flex-1 min-w-0">
               <span class="text-sm text-gray-300 font-cyber tracking-wide">{{ label }}</span>
               <template v-if="sourceHealth[key]">
-                <!-- Zero qualifying jobs — genuinely dead weight -->
                 <span
                   v-if="sourceHealth[key].flagged"
                   class="text-xs font-mono px-1.5 py-0.5 rounded border bg-cyber-magenta/20 text-cyber-magenta border-cyber-magenta/40"
                 >⚠ 0 qualifying</span>
-                <!-- Has qualifying jobs but avg score is low -->
                 <span
                   v-else-if="sourceHealth[key].low_avg"
                   class="text-xs font-mono px-1.5 py-0.5 rounded border bg-cyber-amber/20 text-cyber-amber border-cyber-amber/40"
                 >avg {{ sourceHealth[key].avg_score?.toFixed(2) }}</span>
-                <!-- Healthy — show avg score quietly -->
                 <span
                   v-else
                   class="text-xs font-mono text-gray-600"
                 >avg {{ sourceHealth[key].avg_score?.toFixed(2) }}</span>
               </template>
             </div>
-            <button
-              type="button"
-              class="flex-shrink-0 relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none"
-              :class="form.discovery!.sources[key] ? 'bg-cyber-cyan' : 'bg-gray-700'"
-              @click="form.discovery!.sources[key] = !form.discovery!.sources[key]"
-            >
-              <span
-                class="inline-block h-4 w-4 transform rounded-full transition-transform"
-                :class="form.discovery!.sources[key] ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+            <!-- Per-source overrides + enable toggle — all on one line -->
+            <div class="flex items-center gap-2 flex-shrink-0">
+              <select
+                v-if="autoSubmitSources.has(key)"
+                class="src-override-select"
+                :class="{ 'src-override-select--set': form.discovery!.source_overrides![key]?.auto_submit !== null && form.discovery!.source_overrides![key]?.auto_submit !== undefined }"
+                title="Auto-apply override"
+                :value="form.discovery!.source_overrides![key]?.auto_submit == null ? '' : String(form.discovery!.source_overrides![key]?.auto_submit)"
+                @change="(e: Event) => {
+                  const v = (e.target as HTMLSelectElement).value
+                  form.discovery!.source_overrides![key] = {
+                    ...form.discovery!.source_overrides![key],
+                    min_score: form.discovery!.source_overrides![key]?.min_score ?? null,
+                    auto_submit: v === '' ? null : v === 'true',
+                  }
+                }"
+              >
+                <option value="">auto</option>
+                <option value="true">on</option>
+                <option value="false">off</option>
+              </select>
+              <input
+                type="number" min="0" max="1" step="0.05"
+                placeholder="score"
+                class="src-override-input"
+                :class="{ 'src-override-input--set': form.discovery!.source_overrides![key]?.min_score !== null && form.discovery!.source_overrides![key]?.min_score !== undefined }"
+                :title="`Min score (global: ${form.limits.min_match_score})`"
+                :value="form.discovery!.source_overrides![key]?.min_score ?? ''"
+                @input="(e: Event) => {
+                  const v = (e.target as HTMLInputElement).value
+                  form.discovery!.source_overrides![key] = {
+                    ...form.discovery!.source_overrides![key],
+                    auto_submit: form.discovery!.source_overrides![key]?.auto_submit ?? null,
+                    min_score: v === '' ? null : parseFloat(v),
+                  }
+                }"
               />
-            </button>
+              <button
+                type="button"
+                class="flex-shrink-0 relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none"
+                :class="form.discovery!.sources[key] ? 'bg-cyber-cyan' : 'bg-gray-700'"
+                @click="form.discovery!.sources[key] = !form.discovery!.sources[key]"
+              >
+                <span
+                  class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                  :class="form.discovery!.sources[key] ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+                />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1104,6 +1162,49 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
   box-shadow: 0 0 4px rgba(0, 229, 255, 0.3);
 }
 .btn-primary:hover { background-color: rgba(22, 78, 99, 0.5); }
+
+/* ------------------------------------------------------------------ */
+/* Per-source override controls (discovery tab)                        */
+/* ------------------------------------------------------------------ */
+.src-override-input,
+.src-override-select {
+  background: #07070f;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0.25rem;
+  color: #4b5563;
+  font-size: 0.7rem;
+  font-family: 'Share Tech Mono', ui-monospace, monospace;
+  transition: border-color 0.15s, color 0.15s;
+}
+.src-override-input {
+  width: 3.5rem;
+  padding: 0.2rem 0.35rem;
+}
+.src-override-input::placeholder { color: #1f2937; }
+.src-override-select {
+  padding: 0.2rem 0.25rem;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  text-align: center;
+  width: 2.8rem;
+}
+.src-override-input:focus,
+.src-override-select:focus {
+  outline: none;
+  border-color: rgba(0, 229, 255, 0.4);
+  color: #9ca3af;
+}
+/* Amber glow when an override is active */
+.src-override-input--set,
+.src-override-select--set {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #d4a74a;
+}
+.src-override-input--set:focus,
+.src-override-select--set:focus {
+  border-color: rgba(245, 158, 11, 0.7);
+}
 
 /* ------------------------------------------------------------------ */
 /* Credentials                                                         */

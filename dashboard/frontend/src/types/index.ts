@@ -355,6 +355,15 @@ export interface QueueItem {
   data: unknown      // raw source object — cast in detail panel using kind as discriminator
 }
 
+export interface DiscoverySourceOverride {
+  auto_submit: boolean | null  // null = inherit global setting
+  min_score: number | null     // null = inherit global setting
+}
+
+export type DiscoverySourceOverrides = {
+  [K in keyof DiscoverySources]?: DiscoverySourceOverride
+}
+
 export interface DiscoverySources {
   remotive: boolean
   hn_who_is_hiring: boolean
@@ -416,6 +425,9 @@ export interface Settings {
   }
   discovery?: {
     sources: DiscoverySources
+    source_overrides?: DiscoverySourceOverrides
+    /** Sources whose dedicated ATS adapter supports auto-submit. */
+    auto_submit_sources?: string[]
   }
   email?: EmailSettings
   github_monitor?: {

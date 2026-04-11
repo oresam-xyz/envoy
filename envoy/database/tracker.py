@@ -1413,15 +1413,40 @@ class DatabaseTracker:
         ).fetchone()
         max_per_company: int = json.loads(cap_row["value"]) if cap_row else 1
 
-        # Build list of disabled discovery sources from settings
+        # Build list of disabled discovery sources from settings.
+        # Exclude sub-keys (e.g. discovery.sources.careerjunction.min_score) so they are
+        # never mistakenly treated as source-enable toggles.
         disabled_rows = self._conn.execute(
-            "SELECT key, value FROM settings WHERE key LIKE 'discovery.sources.%'"
+            "SELECT key, value FROM settings "
+            "WHERE key LIKE 'discovery.sources.%' "
+            "AND key NOT LIKE 'discovery.sources.%.%'"
         ).fetchall()
         disabled_sources = [
             row["key"].removeprefix("discovery.sources.")
             for row in disabled_rows
             if json.loads(row["value"]) is False
         ]
+
+        # Build per-source min_score overrides for the score filter.
+        override_rows = self._conn.execute(
+            "SELECT key, value FROM settings "
+            "WHERE key LIKE 'discovery.sources.%.min_score'"
+        ).fetchall()
+        source_min_scores: dict[str, float] = {}
+        for row in override_rows:
+            parts = row["key"].split(".")
+            if len(parts) == 4:
+                v = json.loads(row["value"])
+                if v is not None:
+                    source_min_scores[parts[2]] = float(v)
+
+        if source_min_scores:
+            case_parts = " ".join("WHEN ? THEN ?" for _ in source_min_scores)
+            score_clause = f"j.score >= (CASE j.source {case_parts} ELSE ? END)"
+            score_params: list = [x for pair in source_min_scores.items() for x in pair] + [min_score]
+        else:
+            score_clause = "j.score >= ?"
+            score_params = [min_score]
 
         rp = ",".join("?" * len(self._RECRUITER_SOURCES))  # recruiter placeholders
         disabled_clause = ""
@@ -1435,7 +1460,7 @@ class DatabaseTracker:
             f"""
             SELECT j.*
             FROM jobs j
-            WHERE j.score >= ?
+            WHERE {score_clause}
               AND j.status != 'disqualified'
               AND j.canonical_job_id IS NULL
               {disabled_clause}
@@ -1471,7 +1496,7 @@ class DatabaseTracker:
             LIMIT ?
             """,
             (
-                min_score,
+                *score_params,
                 *disabled_params,
                 max_per_company, *self._RECRUITER_SOURCES, max_per_company,  # per-company cap clause
                 *self._RECRUITER_SOURCES, *self._RECRUITER_SOURCES,           # best-per-company clause

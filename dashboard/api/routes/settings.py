@@ -39,6 +39,10 @@ _SOURCE_KEYS = (
     "anthropic_jobs",
     "hitmarker",
 )  # mock_board excluded — dev-only
+# Sources whose dedicated ATS adapter has can_auto_submit = True.
+# Any source NOT in this set may still auto-apply incidentally (e.g. a lever.co job
+# discovered via remotive), but it is not guaranteed — so the UI hides the override.
+_AUTO_SUBMIT_SOURCES = frozenset({"lever", "hire_resolve", "executive_placements", "emerge"})
 _ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "twine_alert", "generic_alert")
 
 
@@ -82,6 +86,16 @@ def _read_settings(db: DatabaseTracker) -> dict:
         },
         "discovery": {
             "sources": {k: get(f"discovery.sources.{k}", False) for k in _SOURCE_KEYS},
+            "source_overrides": {
+                k: {
+                    "auto_submit": get(f"discovery.sources.{k}.auto_submit"),  # None = inherit global
+                    "min_score":   get(f"discovery.sources.{k}.min_score"),
+                }
+                for k in _SOURCE_KEYS
+            },
+            # Sources with a dedicated can_auto_submit ATS adapter — used by the UI
+            # to decide whether to render the per-source auto-apply override control.
+            "auto_submit_sources": sorted(_AUTO_SUBMIT_SOURCES),
         },
         "email": {
             "alert_adapters": {k: get(f"email.alert_adapters.{k}", True) for k in _ALERT_ADAPTER_KEYS},
@@ -152,6 +166,22 @@ def _validate_settings(body: dict) -> list[str]:
     for key in _SOURCE_KEYS:
         if key in sources and not isinstance(sources[key], bool):
             errors.append(f"discovery.sources.{key} must be a boolean")
+
+    overrides = body.get("discovery", {}).get("source_overrides", {})
+    for key in _SOURCE_KEYS:
+        if key not in overrides:
+            continue
+        ov = overrides[key]
+        if "auto_submit" in ov:
+            val = ov["auto_submit"]
+            if val is not None and not isinstance(val, bool):
+                errors.append(f"discovery.source_overrides.{key}.auto_submit must be null or boolean")
+        if "min_score" in ov:
+            val = ov["min_score"]
+            if val is not None and (
+                not isinstance(val, (int, float)) or not (0.0 <= val <= 1.0)
+            ):
+                errors.append(f"discovery.source_overrides.{key}.min_score must be null or a float in [0.0, 1.0]")
 
     email = body.get("email", {})
     alert_adapters = email.get("alert_adapters", {})
@@ -290,6 +320,16 @@ async def put_settings(
     for key in _SOURCE_KEYS:
         if key in sources:
             db.set_setting(f"discovery.sources.{key}", bool(sources[key]))
+
+    overrides = body.get("discovery", {}).get("source_overrides", {})
+    for key in _SOURCE_KEYS:
+        if key not in overrides:
+            continue
+        ov = overrides[key]
+        if "auto_submit" in ov:
+            db.set_setting(f"discovery.sources.{key}.auto_submit", ov["auto_submit"])
+        if "min_score" in ov:
+            db.set_setting(f"discovery.sources.{key}.min_score", ov["min_score"])
 
     email = body.get("email", {})
     alert_adapters = email.get("alert_adapters", {})
