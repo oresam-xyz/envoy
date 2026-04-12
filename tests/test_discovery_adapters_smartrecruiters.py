@@ -134,7 +134,7 @@ class TestSmartRecruitersDiscoveryAdapter:
             jobs = adapter.fetch()
 
         assert len(jobs) == 150
-        assert call_count == 2
+        assert call_count == 3  # probe + 2 pages
 
     def test_stops_pagination_on_empty_content(self):
         db = make_db([{"board_token": "acme", "name": "Acme"}])
@@ -147,7 +147,8 @@ class TestSmartRecruitersDiscoveryAdapter:
             call_count += 1
             mock = MagicMock()
             mock.raise_for_status = MagicMock()
-            if call_count == 1:
+            # call 1 = _probe_count (limit=1), call 2 = first page, call 3 = empty page
+            if call_count <= 2:
                 mock.json.return_value = {
                     "offset": 0, "limit": 100, "totalFound": 200,
                     "content": [make_posting(1)],
@@ -186,7 +187,7 @@ class TestSmartRecruitersDiscoveryAdapter:
                 jobs = adapter.fetch()
 
         assert len(jobs) == 1
-        assert call_count == 2
+        assert call_count == 3  # probe (fail) + probe (retry success) + page 1
 
     def test_returns_empty_on_all_retries_exhausted(self):
         import httpx as _httpx

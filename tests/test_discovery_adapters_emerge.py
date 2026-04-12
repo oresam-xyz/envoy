@@ -12,8 +12,6 @@ from envoy.discovery.adapters.emerge import (
     _extract_location,
     _extract_salary,
     _is_remote,
-    _parse_detail_page,
-    _parse_posted_date,
 )
 
 
@@ -149,92 +147,26 @@ class TestIsRemote:
 
 class TestExtractCompany:
     def test_client_colon(self):
-        result = _extract_company(MagicMock(), "Client: Acme Corp. They are looking for...")
+        result = _extract_company("Client: Acme Corp. They are looking for...")
         assert result == "Acme Corp"
 
     def test_our_client_comma(self):
-        result = _extract_company(MagicMock(), "Our client, Widgets Inc, is hiring a developer.")
+        result = _extract_company("Our client, Widgets Inc, is hiring a developer.")
         assert result == "Widgets Inc"
 
     def test_no_client_mention(self):
-        result = _extract_company(MagicMock(), "We are looking for a Java developer.")
+        result = _extract_company("We are looking for a Java developer.")
         assert result is None
 
     def test_sentence_fragment_rejected(self):
         # Too many words in "company name" — should return None or only short name
         result = _extract_company(
-            MagicMock(),
             "Our client, a leading financial services firm with operations across Africa, is hiring.",
         )
         # The regex captures up to 60 chars but split check limits to 5 words
         # "a leading financial services firm" is 5 words — borderline, may or may not match
         # Just assert it doesn't raise
         assert result is None or isinstance(result, str)
-
-
-# ── _parse_posted_date ─────────────────────────────────────────────────────────
-
-
-class TestParsePostedDate:
-    def test_time_tag(self):
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(
-            '<time datetime="2026-04-01T08:00:00+00:00">1 April 2026</time>',
-            "html.parser",
-        )
-        dt = _parse_posted_date(soup)
-        assert dt is not None
-        assert dt.year == 2026
-        assert dt.month == 4
-        assert dt.day == 1
-
-    def test_meta_published_time(self):
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup(
-            '<meta property="article:published_time" content="2026-03-15T10:00:00Z">',
-            "html.parser",
-        )
-        dt = _parse_posted_date(soup)
-        assert dt is not None
-        assert dt.month == 3
-        assert dt.day == 15
-
-    def test_no_date(self):
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup("<p>No date here</p>", "html.parser")
-        assert _parse_posted_date(soup) is None
-
-
-# ── _parse_detail_page ─────────────────────────────────────────────────────────
-
-
-class TestParseDetailPage:
-    def test_full_parse(self):
-        job = _parse_detail_page(SAMPLE_DETAIL_HTML, "https://e-merge.co.za/senior-java-developer/", "java-jobs")
-        assert job is not None
-        assert job.external_id == "emerge_99001"
-        assert "Java" in job.title
-        assert job.source == "emerge"
-        assert job.apply_url == "https://e-merge.co.za/senior-java-developer/"
-        assert job.location is not None  # Johannesburg extracted
-        assert job.salary_min == 720000
-        assert job.salary_max == 900000
-        assert job.currency == "ZAR"
-        assert job.company_name == "Acme Corp"
-        assert job.posted_at is not None
-
-    def test_no_post_id_returns_none(self):
-        result = _parse_detail_page(
-            SAMPLE_DETAIL_NO_POSTID_HTML,
-            "https://e-merge.co.za/devops-engineer/",
-            "devops-jobs",
-        )
-        assert result is None
-
-    def test_tags_contain_category(self):
-        job = _parse_detail_page(SAMPLE_DETAIL_HTML, "https://e-merge.co.za/senior-java-developer/", "java-jobs")
-        assert job is not None
-        assert "java-jobs" in job.tags
 
 
 # ── EmergeAdapter.fetch ────────────────────────────────────────────────────────
@@ -253,67 +185,63 @@ class TestEmergeAdapterFetch:
 
     def test_deduplicates_across_categories(self):
         """Same post_id appearing in two categories should only produce one Job."""
+        from envoy.discovery.schemas import Job
+        from datetime import timezone, datetime
         cfg = make_config(categories=["java-jobs", "cloud-jobs"], max_pages=1)
         adapter = EmergeAdapter(cfg)
 
-        with patch.object(adapter, "_scrape_category_pages", return_value=["https://e-merge.co.za/job-x/"]):
-            with patch.object(adapter, "_fetch_detail") as mock_detail:
-                from envoy.discovery.schemas import Job
-                from datetime import timezone, datetime
-                mock_job = Job(
-                    external_id="emerge_999",
-                    source="emerge",
-                    title="Test Job",
-                    company_name="",
-                    company_domain=None,
-                    location="Cape Town",
-                    remote=False,
-                    salary_min=None,
-                    salary_max=None,
-                    currency=None,
-                    description="",
-                    apply_url="https://e-merge.co.za/job-x/",
-                    url="https://e-merge.co.za/job-x/",
-                    tags=[],
-                    posted_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                    raw={},
-                )
-                mock_detail.return_value = mock_job
-                with patch("time.sleep"):
-                    jobs = adapter.fetch()
+        mock_job = Job(
+            external_id="emerge_999",
+            source="emerge",
+            title="Test Job",
+            company_name="",
+            company_domain=None,
+            location="Cape Town",
+            remote=False,
+            salary_min=None,
+            salary_max=None,
+            currency=None,
+            description="",
+            apply_url="https://e-merge.co.za/job-x/",
+            url="https://e-merge.co.za/job-x/",
+            tags=[],
+            posted_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
+            raw={},
+        )
+        # _fetch_category returns (jobs, total) — same job appears in both categories
+        with patch.object(adapter, "_fetch_category", return_value=([mock_job], 1)):
+            jobs = adapter.fetch()
 
         # Called twice (once per category) but only one unique job returned
         assert len(jobs) == 1
         assert jobs[0].external_id == "emerge_999"
 
     def test_fetch_returns_jobs(self):
+        from envoy.discovery.schemas import Job
+        from datetime import timezone, datetime
         cfg = make_config(categories=["java-jobs"], max_pages=1)
         adapter = EmergeAdapter(cfg)
 
-        with patch.object(adapter, "_scrape_category_pages", return_value=["https://e-merge.co.za/job-a/"]):
-            with patch.object(adapter, "_fetch_detail") as mock_detail:
-                from envoy.discovery.schemas import Job
-                from datetime import timezone, datetime
-                mock_detail.return_value = Job(
-                    external_id="emerge_100",
-                    source="emerge",
-                    title="Cloud Architect",
-                    company_name="",
-                    company_domain=None,
-                    location="Remote",
-                    remote=True,
-                    salary_min=800000,
-                    salary_max=None,
-                    currency="ZAR",
-                    description="Great role",
-                    apply_url="https://e-merge.co.za/job-a/",
-                    url="https://e-merge.co.za/job-a/",
-                    tags=["java-jobs"],
-                    posted_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-                    raw={},
-                )
-                with patch("time.sleep"):
-                    jobs = adapter.fetch()
+        mock_job = Job(
+            external_id="emerge_100",
+            source="emerge",
+            title="Cloud Architect",
+            company_name="",
+            company_domain=None,
+            location="Remote",
+            remote=True,
+            salary_min=800000,
+            salary_max=None,
+            currency="ZAR",
+            description="Great role",
+            apply_url="https://e-merge.co.za/job-a/",
+            url="https://e-merge.co.za/job-a/",
+            tags=["java-jobs"],
+            posted_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
+            raw={},
+        )
+        with patch.object(adapter, "_fetch_category", return_value=([mock_job], 1)):
+            jobs = adapter.fetch()
 
         assert len(jobs) == 1
         assert jobs[0].external_id == "emerge_100"

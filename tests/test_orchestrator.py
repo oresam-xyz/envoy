@@ -28,7 +28,7 @@ def _make_orchestrator(max_per_day: int = 5) -> tuple[Orchestrator, MagicMock]:
     config = AppConfig(limits=LimitsConfig(max_applications_per_day=max_per_day))
     db = MagicMock()
 
-    with patch("envoy.orchestrator.httpx.get", side_effect=Exception("offline")):
+    with patch("envoy.llm.client.httpx.get", side_effect=Exception("offline")):
         orch = Orchestrator(config, db)
 
     return orch, db
@@ -81,12 +81,15 @@ def test_retry_needs_input_advances_resolved_apps():
 def test_apply_to_candidates_continues_on_failure():
     orch, db = _make_orchestrator(max_per_day=10)
     db.get_submitted_today.return_value = 0
+    db.get_recent_company_application_counts.return_value = {}
+    db.get_platform_bid_budgets.return_value = {}
 
-    job1 = _make_row(id=1)
-    job2 = _make_row(id=2)
+    job1 = _make_row(id=1, ats_type="email", company="Acme", source="mock_board", apply_url="mailto:jobs@acme.com")
+    job2 = _make_row(id=2, ats_type="email", company="Beta", source="mock_board", apply_url="mailto:jobs@beta.com")
     db.get_applicable_jobs.return_value = [job1, job2]
 
     runner = MagicMock()
+    runner._find_adapter.return_value = MagicMock()
     runner.run.side_effect = [RuntimeError("boom"), "submitted"]
 
     applied, needs_input, failed = orch._apply_to_candidates(runner)
@@ -102,6 +105,7 @@ def test_apply_to_candidates_continues_on_failure():
 
 def test_run_once_calls_all_cycle_steps():
     orch, db = _make_orchestrator()
+    orch._tracker = MagicMock()  # avoid real DB calls for orchestrator_runs table
 
     with (
         patch("envoy.orchestrator.run_discovery", return_value={"discovered": 0, "new": 0, "duplicates": 0, "companies_created": 0, "companies_updated": 0, "errors": 0}) as mock_disc,
@@ -109,7 +113,6 @@ def test_run_once_calls_all_cycle_steps():
         patch("envoy.orchestrator.load_profile", return_value=MagicMock()) as mock_profile,
         patch.object(orch, "_retry_needs_input", return_value=(0, 0)) as mock_retry,
         patch.object(orch, "_apply_to_candidates", return_value=(0, 0, 0)) as mock_apply,
-        patch.object(orch, "_poll_email") as mock_email,
     ):
         orch.run_once()
 
@@ -117,4 +120,3 @@ def test_run_once_calls_all_cycle_steps():
     mock_score.assert_called_once()
     mock_retry.assert_called_once()
     mock_apply.assert_called_once()
-    mock_email.assert_called_once()

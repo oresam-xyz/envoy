@@ -80,11 +80,19 @@ class PNetAdapter(BaseDiscoveryAdapter):
         return False
 
     def _get_search_terms(self) -> list[str]:
+        # Priority 1: live profile roles from DB
         if self._db is not None:
             from envoy.candidate.profile import load_profile
             profile = load_profile(self._db)
             if profile and profile.roles:
                 return list(profile.roles)
+        # Priority 2: static config (pnet.search_terms → candidate.roles)
+        pnet_terms = self._config.discovery.pnet.search_terms
+        if pnet_terms:
+            return list(pnet_terms)
+        candidate_roles = self._config.candidate.roles
+        if candidate_roles:
+            return list(candidate_roles)
         logger.warning(
             "PNet: no search terms available (profile missing or empty roles) — skipping",
             extra={"phase": "discovery", "action": "fetch_skip"},

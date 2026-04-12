@@ -169,13 +169,15 @@ def test_process_lever_url_sets_ats_type(migrated_db):
     assert row["ats_type"] == "lever"
 
 
-def test_process_unknown_url_sets_ats_type_unknown(migrated_db):
+def test_process_unknown_url_sets_ats_type_to_domain(migrated_db):
+    """Unrecognised URLs are classified as the domain name (not 'unknown')
+    so the ATS distribution chart in the dashboard is meaningful."""
     config = make_config()
     handler = DiscoveryHandler(config, migrated_db)
     job = make_job(apply_url="https://careers.example.com/jobs/456")
     handler.process([job], source="test")
     row = migrated_db.get_job(1)
-    assert row["ats_type"] == "unknown"
+    assert row["ats_type"] == "careers.example.com"
 
 
 # ---------------------------------------------------------------------------
