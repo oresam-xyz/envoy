@@ -24,7 +24,7 @@ def make_config(**kwargs) -> AppConfig:
         smartrecruiters=sr,
     )
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"], locations=["South Africa"]),
+        candidate=CandidateConfig(role_types=["Engineer"], locations=["South Africa"]),
         discovery=disc,
     )
 

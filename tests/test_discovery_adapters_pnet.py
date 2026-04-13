@@ -31,8 +31,7 @@ def make_config(
     candidate_roles: list[str] | None = None,
 ) -> AppConfig:
     return AppConfig(
-        candidate=CandidateConfig(
-            roles=candidate_roles if candidate_roles is not None else ["Software Engineer"],
+        candidate=CandidateConfig(role_types=candidate_roles if candidate_roles is not None else ["Software Engineer"],
         ),
         discovery=DiscoveryConfig(
             pnet=PNetConfig(

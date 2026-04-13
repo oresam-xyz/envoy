@@ -19,7 +19,7 @@ from envoy.discovery.schemas import Company
 @pytest.fixture
 def config():
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(company_cache_ttl_days=7),
     )
 
@@ -167,6 +167,7 @@ def test_resolve_company_fresh_ttl_no_warning(migrated_db, config, caplog):
 
 def test_resolve_company_stale_ttl_logs_warning(migrated_db, config, caplog):
     import logging
+    from unittest.mock import patch
 
     old = datetime.now(timezone.utc) - timedelta(days=30)
     company_data = {
@@ -185,14 +186,16 @@ def test_resolve_company_stale_ttl_logs_warning(migrated_db, config, caplog):
     }
     migrated_db.upsert_company(company_data)
 
-    with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
-        resolve_company(migrated_db, "OldCo", "old.co", config)
+    with patch("envoy.discovery.company._run_enrichment"):
+        with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
+            resolve_company(migrated_db, "OldCo", "old.co", config)
 
     assert "stale" in caplog.text.lower()
 
 
 def test_resolve_company_none_last_refreshed_no_warning(migrated_db, config, caplog):
     import logging
+    from unittest.mock import patch
 
     company_data = {
         "name": "NeverEnriched",
@@ -210,8 +213,9 @@ def test_resolve_company_none_last_refreshed_no_warning(migrated_db, config, cap
     }
     migrated_db.upsert_company(company_data)
 
-    with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
-        result = resolve_company(migrated_db, "NeverEnriched", "never.io", config)
+    with patch("envoy.discovery.company._run_enrichment"):
+        with caplog.at_level(logging.WARNING, logger="envoy.discovery.company"):
+            result = resolve_company(migrated_db, "NeverEnriched", "never.io", config)
 
     assert "stale" not in caplog.text.lower()
     assert result.last_refreshed is None

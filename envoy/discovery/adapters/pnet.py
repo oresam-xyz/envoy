@@ -90,7 +90,7 @@ class PNetAdapter(BaseDiscoveryAdapter):
         pnet_terms = self._config.discovery.pnet.search_terms
         if pnet_terms:
             return list(pnet_terms)
-        candidate_roles = self._config.candidate.roles
+        candidate_roles = self._config.candidate.role_types
         if candidate_roles:
             return list(candidate_roles)
         logger.warning(

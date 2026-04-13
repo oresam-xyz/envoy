@@ -45,7 +45,7 @@ def enrichment_config_all_disabled() -> EnrichmentConfig:
 def app_config(enrichment_config: EnrichmentConfig) -> AppConfig:
     """AppConfig with enrichment enabled."""
     return AppConfig(
-        candidate=CandidateConfig(roles=["Software Engineer"]),
+        candidate=CandidateConfig(role_types=["Software Engineer"]),
         enrichment=enrichment_config,
     )
 
@@ -54,7 +54,7 @@ def app_config(enrichment_config: EnrichmentConfig) -> AppConfig:
 def app_config_no_enrichment(enrichment_config_all_disabled: EnrichmentConfig) -> AppConfig:
     """AppConfig with all enrichment disabled."""
     return AppConfig(
-        candidate=CandidateConfig(roles=["Software Engineer"]),
+        candidate=CandidateConfig(role_types=["Software Engineer"]),
         enrichment=enrichment_config_all_disabled,
     )
 

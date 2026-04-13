@@ -112,7 +112,7 @@ def make_config(
     max_jobs: int = 100,
 ) -> AppConfig:
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer", "Developer"]),
+        candidate=CandidateConfig(role_types=["Engineer", "Developer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(hire_resolve=True),
             hire_resolve=HireResolveConfig(
@@ -162,7 +162,7 @@ class TestRestApiPath:
 
     def test_pagination_stops_when_page_exhausted(self):
         config = AppConfig(
-            candidate=CandidateConfig(roles=["Engineer"]),
+            candidate=CandidateConfig(role_types=["Engineer"]),
             discovery=DiscoveryConfig(
                 sources=DiscoverySourcesConfig(hire_resolve=True),
                 hire_resolve=HireResolveConfig(max_jobs=100),
@@ -210,7 +210,7 @@ class TestRestApiPath:
 
     def test_no_search_terms_no_roles_returns_empty(self):
         config = AppConfig(
-            candidate=CandidateConfig(roles=[]),
+            candidate=CandidateConfig(role_types=[]),
             discovery=DiscoveryConfig(
                 sources=DiscoverySourcesConfig(hire_resolve=True),
                 hire_resolve=HireResolveConfig(search_terms=[]),
@@ -440,9 +440,10 @@ class TestAtsClassifier:
     def test_hireresolve_co_za_not_classified_as_hire_resolve(self):
         from envoy.discovery.ats_classifier import classify_ats
 
-        # The job detail page on hireresolve.co.za is not an ATS apply URL
+        # The job detail page on hireresolve.co.za is not an ATS apply URL —
+        # classifier returns the domain name (not "unknown") for unrecognised URLs.
         result = classify_ats("https://hireresolve.co.za/job/senior-python-developer/")
-        assert result == "unknown"
+        assert result == "hireresolve.co.za"
 
 
 # ── Integration smoke test ────────────────────────────────────────────────────

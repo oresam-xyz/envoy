@@ -88,11 +88,19 @@ class HireResolveAdapter(BaseDiscoveryAdapter):
         return False
 
     def _get_search_terms(self) -> list[str]:
+        # Priority 1: live profile roles from DB
         if self._db is not None:
             from envoy.candidate.profile import load_profile
             profile = load_profile(self._db)
             if profile and profile.roles:
                 return list(profile.roles)
+        # Priority 2: static config (hire_resolve.search_terms → candidate.roles)
+        hr_cfg = self._config.discovery.hire_resolve
+        if getattr(hr_cfg, "search_terms", None):
+            return list(hr_cfg.search_terms)
+        candidate_roles = self._config.candidate.role_types
+        if candidate_roles:
+            return list(candidate_roles)
         logger.warning(
             "HireResolve: no search terms available (profile missing or empty roles) — skipping",
             extra={"phase": "discovery", "action": "fetch_skip"},

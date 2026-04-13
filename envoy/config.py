@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Annotated
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CandidateConfig(BaseModel):
@@ -27,6 +27,14 @@ class CandidateConfig(BaseModel):
         default_factory=list,
         description="Accepted role types: permanent, contract, contract_to_hire. Empty = no filter.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _alias_roles(cls, data: dict) -> dict:
+        """Accept legacy 'roles' key from config.yaml as an alias for 'role_types'."""
+        if isinstance(data, dict) and "roles" in data and "role_types" not in data:
+            data = {**data, "role_types": data.pop("roles")}
+        return data
     salary_floor: int | None = None       # annual, in salary_currency
     salary_currency: str | None = None    # ISO 4217, e.g. "ZAR"
 

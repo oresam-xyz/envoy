@@ -26,7 +26,7 @@ def _make_config(
     glassdoor: bool = False,
 ) -> AppConfig:
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         enrichment=EnrichmentConfig(
             providers=EnrichmentProvidersConfig(
                 layoffs_fyi=layoffs_fyi,

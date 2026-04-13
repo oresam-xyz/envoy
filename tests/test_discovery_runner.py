@@ -22,7 +22,7 @@ from envoy.discovery.schemas import Job
 @pytest.fixture
 def all_disabled_config():
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=False,
@@ -37,7 +37,7 @@ def all_disabled_config():
 @pytest.fixture
 def all_enabled_config():
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=True,
@@ -52,7 +52,7 @@ def all_enabled_config():
 @pytest.fixture
 def only_remotive_config():
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=True,

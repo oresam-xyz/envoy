@@ -35,7 +35,7 @@ def test_valid_config_loads(config_file):
           forward_to: "me@example.com"
     """)
     cfg = load_config(path)
-    assert cfg.candidate.roles == ["Software Engineer"]
+    assert cfg.candidate.role_types == ["Software Engineer"]
     assert cfg.limits.max_applications_per_day == 10
     assert cfg.limits.min_match_score == 0.5
     assert cfg.polling.discovery_interval_seconds == 1800
@@ -61,26 +61,26 @@ def test_missing_candidate_section_uses_defaults(config_file):
           max_applications_per_day: 5
     """)
     cfg = load_config(path)
-    assert cfg.candidate.roles == []
+    assert cfg.candidate.role_types == []
     assert cfg.candidate.remote_ok is True
 
 
 def test_empty_roles_is_valid():
     # roles moved to CandidateProfile; CandidateConfig allows empty list
-    cfg = CandidateConfig(roles=[], locations=[])
-    assert cfg.roles == []
+    cfg = CandidateConfig(role_types=[], locations=[])
+    assert cfg.role_types == []
 
 
 def test_empty_locations_is_valid():
     # locations is optional — empty list is fine
-    cfg = CandidateConfig(roles=["SWE"], locations=[])
+    cfg = CandidateConfig(role_types=["SWE"], locations=[])
     assert cfg.locations == []
 
 
 def test_min_match_score_out_of_range_raises():
     with pytest.raises(ValidationError):
         AppConfig(
-            candidate=CandidateConfig(roles=["SWE"]),
+            candidate=CandidateConfig(role_types=["SWE"]),
             limits={"max_applications_per_day": 10, "min_match_score": 1.5},
         )
 

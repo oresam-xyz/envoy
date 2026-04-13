@@ -20,7 +20,7 @@ from envoy.discovery.schemas import Job
 
 def all_disabled_config() -> AppConfig:
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=False,
@@ -34,7 +34,7 @@ def all_disabled_config() -> AppConfig:
 
 def only_remotive_config() -> AppConfig:
     return AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=True,
@@ -146,7 +146,7 @@ def test_run_adapter_exception_is_recorded(migrated_db):
 def test_run_adapter_exception_does_not_stop_others(migrated_db):
     """When one adapter fails, remaining adapters must still run."""
     config = AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=True,
@@ -183,7 +183,7 @@ def test_run_adapter_exception_does_not_stop_others(migrated_db):
 
 def test_run_aggregates_handler_results(migrated_db):
     config = AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=True,
@@ -229,7 +229,7 @@ def test_run_aggregates_handler_results(migrated_db):
 def test_parallel_fetch_isolates_per_adapter_errors(migrated_db):
     """Two failing adapters + one succeeding: errors isolated, handler called once."""
     config = AppConfig(
-        candidate=CandidateConfig(roles=["Engineer"]),
+        candidate=CandidateConfig(role_types=["Engineer"]),
         discovery=DiscoveryConfig(
             sources=DiscoverySourcesConfig(
                 remotive=True,
