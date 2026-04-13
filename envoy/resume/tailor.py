@@ -521,4 +521,70 @@ def tailor(
             )
 
     result["projects"] = projects
+
+    # Skill selection: prioritise JD matches (using the JD's own casing), then
+    # fill remaining slots with profile skills most relevant to the role.
+    if result.get("skills"):
+        result["skills"] = _select_skills(
+            result["skills"],
+            f"{job_title} {job.get('description', '')}",
+        )
+
     return result
+
+
+def _select_skills(skills: list[str], jd_text: str, cap: int = 20) -> list[str]:
+    """Return a curated, JD-prioritised skill list for the rendered CV.
+
+    Rules:
+    - Skills that appear verbatim in the JD (case-insensitive) are included
+      first, in order of their first appearance in the JD, using the JD's
+      exact casing so the ATS sees an exact token match.
+    - Remaining slots (up to *cap*) are filled with the profile skills that
+      share the most word overlap with the JD, preserving profile casing.
+    - Multi-word descriptive phrases (3+ words) are excluded from filler —
+      they belong in experience bullets, not a skills list.
+    - Hard cap of *cap* (default 20) total skills.
+    """
+    if not skills:
+        return []
+
+    def _jd_match(skill: str) -> re.Match | None:
+        """Return the first JD match for *skill*, respecting word boundaries."""
+        escaped = re.escape(skill)
+        pattern = r'(?<![a-zA-Z0-9])' + escaped + r'(?![a-zA-Z0-9])'
+        return re.search(pattern, jd_text, re.IGNORECASE)
+
+    seen_lower: set[str] = set()
+    jd_matched: list[tuple[int, str]] = []  # (position, jd-cased term)
+    unmatched: list[str] = []
+
+    for skill in skills:
+        key = skill.lower()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        m = _jd_match(skill)
+        if m:
+            jd_matched.append((m.start(), m.group(0)))
+        else:
+            unmatched.append(skill)
+
+    # Sort matched skills by first appearance in JD
+    jd_matched.sort(key=lambda x: x[0])
+    selected = [term for _, term in jd_matched]
+
+    # Fill remaining slots: score unmatched by word overlap with the JD.
+    # Exclude multi-word descriptive phrases (3+ words) — not real skill tokens.
+    remaining = cap - len(selected)
+    if remaining > 0 and unmatched:
+        jd_words = set(re.findall(r'\b\w{4,}\b', jd_text.lower()))
+
+        def _overlap(skill: str) -> int:
+            return len(set(re.findall(r'\b\w{4,}\b', skill.lower())) & jd_words)
+
+        filler = [s for s in unmatched if len(s.split()) == 1]
+        filler.sort(key=_overlap, reverse=True)
+        selected.extend(filler[:remaining])
+
+    return selected[:cap]

@@ -81,6 +81,13 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
             profile = load_profile(self._db)
             if profile and profile.roles:
                 return list(profile.roles)
+        # Fallback: static config search_terms → candidate.role_types
+        cj_terms = self._config.discovery.careerjunction.search_terms
+        if cj_terms:
+            return list(cj_terms)
+        candidate_roles = self._config.candidate.role_types
+        if candidate_roles:
+            return list(candidate_roles)
         logger.warning(
             "CareerJunction: no search terms available (profile missing or empty roles) — skipping",
             extra={"phase": "discovery", "action": "fetch_skip"},

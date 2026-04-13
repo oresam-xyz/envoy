@@ -26,8 +26,9 @@ get_form():
        (e.g. "step1.legalName--firstName", "screening.formField-question1")
 
 submit():
-    TODO Phase 3e-submit — raises NotImplementedError.
-    All submissions are manual under the awaiting_approval model.
+    Fills all steps via Playwright and submits. Steps 1+2 are always re-played
+    from scratch on each submit() call because Workday gates later steps until
+    the previous ones have been saved via the UI.
 
 Key technical notes:
     - React SPA: no `name` attributes; use `data-automation-id` selectors
@@ -49,11 +50,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from envoy.ats.base import ATSAdapter, ATSBlockedError, ATSSessionExpiredError
-from envoy.ats.schemas import FormQuestion, FormSpec
+from envoy.ats.schemas import ApplicationResult, FilledForm, FormQuestion, FormSpec
 
 if TYPE_CHECKING:
     from envoy.browser.manager import BrowserManager
@@ -117,6 +119,8 @@ class WorkdayATSAdapter(ATSAdapter):
         credentials: CredentialsStore instance for workday_email / workday_password.
     """
 
+    can_auto_submit = True
+
     def __init__(self, browser: "BrowserManager") -> None:
         self._browser = browser
 
@@ -148,9 +152,84 @@ class WorkdayATSAdapter(ATSAdapter):
             )
             return _static_form(job.get("id", 0), _parse_tenant(job.get("apply_url", "")))
 
+    def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
+        if self._browser is None:
+            return ApplicationResult(success=False, notes="BrowserManager required")
+        return asyncio.get_event_loop().run_until_complete(
+            self._submit_async(job, filled_form)
+        )
+
     # ------------------------------------------------------------------
     # Async implementation
     # ------------------------------------------------------------------
+
+    async def _submit_async(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
+        apply_url = _ensure_apply_url(job.get("apply_url", ""))
+        resume_path = filled_form.resume_path
+        answers = filled_form.answers
+        job_id = job.get("id", 0)
+
+        if not Path(resume_path).is_file():
+            return ApplicationResult(success=False, notes=f"Resume not found: {resume_path}")
+
+        page = await self._browser.get_page()
+        await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
+        await _wait_for_cf(page)
+        await _assert_not_blocked(page)
+        await self._browser.humanize(page, scroll=False)
+
+        logger.info(
+            "WorkdayATSAdapter.submit: starting job_id=%s url=%s",
+            job_id, apply_url,
+            extra={"phase": "ats", "action": "submit_start", "job_id": job_id},
+        )
+
+        try:
+            # Step 1 — My Information
+            await _fill_step1(page, answers)
+            await _advance_step(page)
+            logger.debug("Workday submit: step1 complete", extra={"phase": "ats"})
+
+            # Step 2 — My Experience (resume upload + optional cover letter)
+            await _fill_step2(page, resume_path, filled_form.cover_letter)
+            await _advance_step(page)
+            logger.debug("Workday submit: step2 complete", extra={"phase": "ats"})
+
+            # Step 3 — Application Questions (may be absent for some tenants)
+            await _fill_step3(page, answers)
+            await _advance_step(page)
+            logger.debug("Workday submit: step3 complete", extra={"phase": "ats"})
+
+            # Step 4 — Self Identify (EEO) — always attempt, benign if absent
+            await _handle_eeo(page)
+            await _advance_step(page)
+            logger.debug("Workday submit: step4 complete", extra={"phase": "ats"})
+
+            # Step 5 — Review + Submit
+            confirmed = await _submit_and_confirm(page)
+            if confirmed:
+                logger.info(
+                    "WorkdayATSAdapter.submit: success job_id=%s",
+                    job_id,
+                    extra={"phase": "ats", "action": "submit_success", "job_id": job_id},
+                )
+                return ApplicationResult(success=True, adapter="workday")
+
+            return ApplicationResult(
+                success=False,
+                notes="Submit clicked but confirmation page not detected",
+            )
+
+        except (ATSBlockedError, ATSSessionExpiredError):
+            raise
+        except Exception as exc:
+            logger.warning(
+                "WorkdayATSAdapter.submit failed job_id=%s: %s",
+                job_id, exc,
+                extra={"phase": "ats", "action": "submit_error", "job_id": job_id},
+                exc_info=True,
+            )
+            return ApplicationResult(success=False, notes=str(exc))
 
     async def _get_form_async(self, job: dict) -> FormSpec:
         apply_url = job.get("apply_url", "")
@@ -384,6 +463,240 @@ async def _detect_field_type(container: Any) -> str:
     except Exception:
         pass
     return "input_text"
+
+
+# ---------------------------------------------------------------------------
+# submit() helpers
+# ---------------------------------------------------------------------------
+
+# EEO "prefer not to answer" option text variants (case-insensitive substring match)
+_EEO_DECLINE_PHRASES: tuple[str, ...] = (
+    "prefer not to answer",
+    "prefer not to disclose",
+    "decline to state",
+    "i don't wish",
+    "i do not wish",
+    "choose not to",
+    "not specified",
+)
+
+# Confirmation URL signals (any substring match, lower-cased)
+_CONFIRM_URL_SIGNALS: tuple[str, ...] = (
+    "thankyou",
+    "thank-you",
+    "confirmation",
+    "submitted",
+    "success",
+)
+
+# Confirmation title signals
+_CONFIRM_TITLE_SIGNALS: tuple[str, ...] = (
+    "thank you",
+    "application submitted",
+    "successfully submitted",
+    "application received",
+)
+
+
+def _field_id(name: str) -> str:
+    """Strip step prefix and normalise to Workday data-automation-id suffix.
+
+    "step1.legalName--firstName"       → "legalName--firstName"
+    "screening.formField-question1"    → "question1"
+    "step3.formField-myQ"              → "myQ"
+    """
+    suffix = name.split(".", 1)[-1]           # strip "step1." / "screening." prefix
+    return suffix.replace("formField-", "")   # strip redundant "formField-" if present
+
+
+async def _fill_text_field(page: Any, field_id: str, value: str) -> None:
+    """Fill a plain text input or textarea inside a Workday formField container."""
+    try:
+        container = page.locator(f'[data-automation-id="formField-{field_id}"]')
+        inp = container.locator("input, textarea").first
+        await inp.click(timeout=_SELECTOR_TIMEOUT)
+        await inp.fill(value)   # page.fill() triggers React synthetic events
+    except Exception as exc:
+        logger.debug("Workday _fill_text_field(%s) skipped: %s", field_id, exc)
+
+
+async def _fill_dropdown(page: Any, field_id: str, value: str) -> None:
+    """Fill a Workday single-select dropdown using the click → promptOption pattern."""
+    try:
+        container = page.locator(f'[data-automation-id="formField-{field_id}"]')
+        await container.locator("input").first.click(timeout=_SELECTOR_TIMEOUT)
+        await page.wait_for_selector(
+            '[data-automation-id="promptOption"]', timeout=_SELECTOR_TIMEOUT
+        )
+        options = await page.query_selector_all('[data-automation-id="promptOption"]')
+        for opt in options:
+            text = (await opt.inner_text()).strip()
+            if value.lower() in text.lower():
+                await opt.click()
+                return
+        # No matching option — close the dropdown and leave field as-is
+        await page.keyboard.press("Escape")
+        logger.debug(
+            "Workday _fill_dropdown(%s): no option matched %r", field_id, value
+        )
+    except Exception as exc:
+        logger.debug("Workday _fill_dropdown(%s) skipped: %s", field_id, exc)
+
+
+async def _advance_step(page: Any) -> None:
+    """Click 'Save and Continue' and wait for the next step to load.
+
+    The exact data-automation-id on the footer next-button was confirmed as
+    'pageFooter--nextButton' in Workday's standard shell; falls back to the
+    first button in the pageFooter container if the primary selector is absent.
+    """
+    footer = page.locator('[data-automation-id="pageFooter"]')
+    btn = footer.locator('[data-automation-id="pageFooter--nextButton"]')
+    try:
+        await btn.wait_for(state="visible", timeout=_SELECTOR_TIMEOUT)
+    except Exception:
+        # Fallback: first button in footer
+        btn = footer.locator("button").first
+
+    await btn.click()
+    await page.wait_for_load_state("domcontentloaded", timeout=_NAV_TIMEOUT)
+    await _wait_for_cf(page)
+    await _assert_not_blocked(page)
+
+
+async def _fill_step1(page: Any, answers: list) -> None:
+    """Fill Step 1 — My Information fields from the resolved answers."""
+    # Build lookup: field_id → value
+    answer_map: dict[str, str] = {}
+    for a in answers:
+        if a.name.startswith("step1."):
+            fid = _field_id(a.name)
+            answer_map[fid] = str(a.value) if not isinstance(a.value, list) else (a.value[0] if a.value else "")
+
+    # Defaults for fields that the resolver may leave empty
+    answer_map.setdefault("candidateIsPreviousWorker", "No")
+    answer_map.setdefault("source", "Other")
+
+    for name, _label, field_type, _required in _STEP1_QUESTIONS:
+        fid = _field_id(name)
+        value = answer_map.get(fid)
+        if not value:
+            continue
+        if field_type == "input_text":
+            await _fill_text_field(page, fid, value)
+        elif field_type in ("multi_value_single_select", "multi_value_multi_select"):
+            await _fill_dropdown(page, fid, value)
+
+
+async def _fill_step2(page: Any, resume_path: str, cover_letter: str | None) -> None:
+    """Fill Step 2 — My Experience: resume upload + optional cover letter."""
+    # Resume upload — try automation-id first, then generic file input
+    try:
+        upload_input = page.locator('[data-automation-id="file-upload-input"]')
+        if not await upload_input.is_visible(timeout=3_000):
+            upload_input = page.locator('input[type="file"]').first
+        await upload_input.set_input_files(resume_path)
+        # Brief pause — Workday OCRs the CV and may pre-fill work history fields
+        await page.wait_for_timeout(2_500)
+    except Exception as exc:
+        logger.warning("Workday _fill_step2: resume upload failed: %s", exc)
+
+    # Cover letter — many tenants omit this field; skip if not present
+    if cover_letter:
+        try:
+            cl_field = page.locator(
+                '[data-automation-id*="coverLetter"] textarea, '
+                '[data-automation-id*="cover-letter"] textarea, '
+                '[data-automation-id*="coverLetter"] input[type="file"]'
+            ).first
+            if await cl_field.is_visible(timeout=2_000):
+                tag = await cl_field.evaluate("el => el.tagName.toLowerCase()")
+                if tag == "textarea":
+                    await cl_field.fill(cover_letter)
+                else:
+                    # File upload path — write to a temp file and upload
+                    import tempfile
+                    with tempfile.NamedTemporaryFile(
+                        suffix=".txt", delete=False, mode="w", encoding="utf-8"
+                    ) as tmp:
+                        tmp.write(cover_letter)
+                        tmp_path = tmp.name
+                    await cl_field.set_input_files(tmp_path)
+        except Exception as exc:
+            logger.debug("Workday _fill_step2: cover letter skipped: %s", exc)
+
+
+async def _fill_step3(page: Any, answers: list) -> None:
+    """Fill Step 3 — Application Questions (screening.* answers)."""
+    for a in answers:
+        if not a.name.startswith("screening."):
+            continue
+        fid = _field_id(a.name)
+        value = str(a.value) if not isinstance(a.value, list) else (a.value[0] if a.value else "")
+        if not value:
+            continue
+
+        # Detect field type from DOM
+        try:
+            container = page.locator(f'[data-automation-id="formField-{fid}"]')
+            if not await container.is_visible(timeout=2_000):
+                continue
+            field_type = await _detect_field_type(container)
+        except Exception:
+            field_type = "input_text"
+
+        if field_type in ("multi_value_single_select", "multi_value_multi_select"):
+            await _fill_dropdown(page, fid, value)
+        else:
+            await _fill_text_field(page, fid, value)
+
+
+async def _handle_eeo(page: Any) -> None:
+    """Step 4 — Self Identify: click 'prefer not to answer' for every EEO radio group."""
+    try:
+        radio_groups = await page.query_selector_all('[role="radiogroup"]')
+        for group in radio_groups:
+            labels = await group.query_selector_all("label")
+            for label in labels:
+                text = (await label.inner_text()).lower()
+                if any(phrase in text for phrase in _EEO_DECLINE_PHRASES):
+                    await label.click()
+                    break
+    except Exception as exc:
+        logger.debug("Workday _handle_eeo skipped: %s", exc)
+
+
+async def _submit_and_confirm(page: Any) -> bool:
+    """Click the final submit button on the Review page and wait for confirmation."""
+    try:
+        # The Review page footer has the same next-button pattern;
+        # on some tenants it may be labelled "Submit" with a distinct automation-id
+        footer = page.locator('[data-automation-id="pageFooter"]')
+        btn = footer.locator(
+            '[data-automation-id="pageFooter--nextButton"], '
+            '[data-automation-id="submitButton"]'
+        ).first
+        await btn.click()
+    except Exception as exc:
+        logger.warning("Workday _submit_and_confirm: submit click failed: %s", exc)
+        return False
+
+    # Wait for confirmation URL
+    try:
+        await page.wait_for_url(
+            lambda url: any(s in url.lower() for s in _CONFIRM_URL_SIGNALS),
+            timeout=25_000,
+        )
+        return True
+    except Exception:
+        pass
+
+    # Fallback: check page title
+    try:
+        title = (await page.title()).lower()
+        return any(s in title for s in _CONFIRM_TITLE_SIGNALS)
+    except Exception:
+        return False
 
 
 def _static_form(job_id: int, tenant: str | None) -> FormSpec:

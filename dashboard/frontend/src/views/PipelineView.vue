@@ -50,8 +50,22 @@ const source = ref('')
 const atsType = ref('')
 const roleType = ref('')
 const emailStatusFilter = ref('')
+const stateFilter = ref('')
 const minScore = ref<number | null>(null)
 const page = ref(1)
+
+const _TAB_STATES: Record<string, { label: string; value: string }[]> = {
+  applied: [
+    { label: 'Submitted',    value: 'submitted' },
+    { label: 'Rejected',     value: 'rejected' },
+    { label: 'ATS Blocked',  value: 'ats_blocked' },
+  ],
+  active: [
+    { label: 'Interview Scheduled', value: 'interview_scheduled' },
+    { label: 'Assessment Sent',     value: 'assessment_sent' },
+    { label: 'Offer Received',      value: 'offer_received' },
+  ],
+}
 
 // Job list
 const jobs = ref<JobSummary[]>([])
@@ -162,6 +176,7 @@ async function loadJobs() {
   if (atsType.value)            params.set('ats_type', atsType.value)
   if (roleType.value)           params.set('role_type', roleType.value)
   if (emailStatusFilter.value)  params.set('email_status', emailStatusFilter.value)
+  if (stateFilter.value)        params.set('status', stateFilter.value)
   if (minScore.value !== null)  params.set('min_score', String(minScore.value))
   if (activeTab.value !== 'all' && activeTab.value !== 'qualifying') {
     params.set('stage', activeTab.value)
@@ -278,14 +293,13 @@ watch(search, () => {
 
 watch(activeTab, (newTab) => {
   page.value = 1
-  if (newTab === 'qualifying' && minScore.value !== qualifyingThreshold.value) {
-    minScore.value = qualifyingThreshold.value  // resets slider; minScore watcher calls loadJobs
-  } else {
-    loadJobs()
-  }
+  // Set per-tab defaults for stateFilter and minScore, then reload once
+  stateFilter.value = newTab === 'applied' ? 'submitted' : ''
+  minScore.value    = newTab === 'qualifying' ? qualifyingThreshold.value : null
+  loadJobs()
 })
 
-watch([source, atsType, roleType, emailStatusFilter, minScore], () => {
+watch([source, atsType, roleType, emailStatusFilter, stateFilter, minScore], () => {
   page.value = 1
   loadJobs()
 })
@@ -301,7 +315,7 @@ onMounted(async () => {
     const s = await res.json()
     if (s.limits?.min_match_score != null) {
       qualifyingThreshold.value = s.limits.min_match_score
-      minScore.value = s.limits.min_match_score
+      // minScore is set below, after the active tab is resolved from query params
     }
     if (s.discovery?.sources) {
       const entries: { value: string; label: string }[] = []
@@ -320,6 +334,10 @@ onMounted(async () => {
   if (tabParam && ['all', 'qualifying', 'discovered', 'applied', 'active'].includes(tabParam)) {
     activeTab.value = tabParam as Tab
   }
+
+  // Apply per-tab filter defaults
+  if (activeTab.value === 'qualifying') minScore.value = qualifyingThreshold.value
+  if (activeTab.value === 'applied')    stateFilter.value = 'submitted'
 
   await loadJobs()
 
@@ -393,6 +411,19 @@ onMounted(async () => {
           <option value="permanent">Permanent</option>
           <option value="contract">Contract</option>
           <option value="contract_to_hire">Contract-to-hire</option>
+        </select>
+      </div>
+
+      <div v-if="activeTab === 'applied' || activeTab === 'active'" class="space-y-1">
+        <label class="text-xs text-gray-500 font-cyber tracking-wide">State</label>
+        <select
+          v-model="stateFilter"
+          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
+        >
+          <option value="">All</option>
+          <option v-for="opt in _TAB_STATES[activeTab]" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
         </select>
       </div>
 

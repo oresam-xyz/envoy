@@ -29,6 +29,32 @@ _BANNED = [
     "spearheaded", "team player", "fast learner",
 ]
 
+# Phrase-aware surgical replacements — order matters (longer patterns first so
+# "excited about" is matched before bare "excited").
+_SURGICAL: list[tuple[str, str]] = [
+    (r'\b(excited|eager|enthusiastic)\s+(?:about|to)\b', 'looking forward to'),
+    (r'\b(excited|eager|enthusiastic)\s+by\b',           'drawn to'),
+    (r'\bexcited\b',          'ready'),
+    (r'\bexcitement\b',       'anticipation'),
+    (r'\bexciting\b',         'compelling'),
+    (r'\beagerly\b',          'readily'),
+    (r'\beagerness\b',        'readiness'),
+    (r'\benthusiastically\b', 'keenly'),
+    (r'\benthusiasm\b',       'interest'),
+    (r'\bthrilled\b',         'pleased'),
+    (r'\bpassionate\b',       'committed'),
+    (r'\bpassion\b',          'commitment'),
+    (r'\bdelighted\b',        'glad'),
+    (r'\bhonoured\b',         'glad'),
+    (r'\bhonored\b',          'glad'),
+    (r'\bdynamic\b',          'strong'),
+    (r'\bsynergy\b',          'alignment'),
+    (r'\bleveraging\b',       'applying'),
+    (r'\bleveraged\b',        'applied'),
+    (r'\bleverage\b',         'apply'),
+    (r'\bspearheaded\b',      'led'),
+]
+
 
 def generate_cover_letter(
     job: dict,
@@ -301,28 +327,7 @@ def generate_cover_letter(
             )
         else:
             logger.warning("Cover letter still has violations after retry — applying surgical replacements")
-            # Fall back to surgical replacements rather than returning bad output
-            replacements = {
-                r'\bexcited\b': 'ready',
-                r'\bexcitement\b': 'anticipation',
-                r'\bexciting\b': 'compelling',
-                r'\beach\b': 'each',
-                r'\beager\b': 'keen',
-                r'\beagerly\b': 'readily',
-                r'\beagerness\b': 'readiness',
-                r'\benthusiastic\b': 'keen',
-                r'\benthusiasm\b': 'interest',
-                r'\bthrilled\b': 'pleased',
-                r'\bpassionate\b': 'committed',
-                r'\bdelighted\b': 'glad',
-                r'\bhonoured\b': 'glad',
-                r'\bhonored\b': 'glad',
-                r'\bdynamic\b': 'strong',
-                r'\bsynergy\b': 'alignment',
-                r'\bleverag(e|ing|ed)\b': r'appl\1' if False else 'applying',
-                r'\bspearheaded\b': 'led',
-            }
-            for pattern, replacement in replacements.items():
+            for pattern, replacement in _SURGICAL:
                 text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
 
     # Deterministically enforce sign-off (cover letter uses first name only)
@@ -359,7 +364,7 @@ def generate_cover_letter(
         _final_violations = _check_banned(text)
         _final_opener = _check_opener(text)
         _final_signoff = not _check_signoff(text, first_name)
-        _passed = not _final_violations and not _final_opener and not _final_signoff
+        _passed = not jd_violation and not _final_violations and not _final_opener and not _final_signoff
         quality_log["cover_letter"] = {
             "passed": _passed,
             "attempts": attempt + 1,
@@ -422,6 +427,8 @@ def generate_freelance_proposal(
     projects: list[dict],
     tailored_cv: dict | None,
     llm: "GroqClient",
+    grader_llm: "GroqClient | None" = None,
+    quality_log: "dict | None" = None,
 ) -> str:
     """Generate a freelance proposal for a project listing (PPH, Freelancer, Twine, Truelancer).
 
@@ -444,6 +451,8 @@ def generate_freelance_proposal(
     Raises:
         RuntimeError: On LLM call failure or empty result.
     """
+    _grader = grader_llm or llm
+
     job_title = job.get("title", "")
     poster_name = job.get("company") or job.get("company_name") or ""
     greeting = f"Dear {poster_name}," if poster_name else "Hi,"
@@ -494,7 +503,11 @@ def generate_freelance_proposal(
         "tackle this specific project — architecture choices, tools, or delivery method — "
         "not just that you have relevant experience. Generic claims without a concrete approach "
         "are not acceptable.\n\n"
-        "CONSTRAINT 7 — NATURAL PROSE: Vary sentence length and structure. Do not write "
+        "CONSTRAINT 7 — FIRST PERSON ONLY: Write as 'I' throughout. Never use 'we' to mean "
+        "yourself and the client together. Never write as if already hired or contracted — "
+        "no 'we'll build', 'you'll receive', 'we will deliver'. You are pitching. "
+        "Frame deliverables as 'I will deliver' or 'I propose to' — not as a done deal.\n\n"
+        "CONSTRAINT 8 — NATURAL PROSE: Vary sentence length and structure. Do not write "
         "back-to-back sentences that are all the same length and follow the same pattern. "
         "Mix shorter, direct sentences with longer explanatory ones for natural rhythm.\n\n"
         "---\n\n"
@@ -571,15 +584,42 @@ def generate_freelance_proposal(
             )
         else:
             logger.warning("PPH proposal still has violations after retry — applying surgical replacements")
-            for pattern, replacement in {
-                r'\beager\b': 'keen', r'\beagerly\b': 'readily',
-                r'\bexcited\b': 'ready', r'\bexciting\b': 'compelling',
-                r'\bthrilled\b': 'pleased', r'\bpassionate\b': 'committed',
-                r'\bleverag(e|ing|ed)\b': 'applying',
-            }.items():
+            for pattern, replacement in _SURGICAL:
                 text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
 
     # Enforce sign-off
     text = re.sub(r'Regards,\s*\n\s*.+', f'Regards,\n{first_name}', text, flags=re.IGNORECASE)
+
+    # LLM quality check: client voice, brief copying, grammar
+    jd_violation: str | None = None
+    _grade_prompt = (
+        "You are a freelance proposal quality checker. Check for violations. Stop at first found.\n\n"
+        f"PROJECT BRIEF EXCERPT:\n{job_desc_excerpt}\n\n"
+        f"PROPOSAL:\n{text}\n\n"
+        "VIOLATION 1 — CLIENT VOICE: The proposal writes 'we' meaning the contractor and client "
+        "together, or uses contracted tone ('we'll build', 'you'll receive') as if already hired. "
+        "The writer should pitch as 'I' only.\n\n"
+        "VIOLATION 2 — BRIEF COPYING: The opening restates or closely paraphrases the project "
+        "brief as if those words describe the contractor.\n\n"
+        "VIOLATION 3 — GRAMMAR: Any sentence is grammatically broken.\n\n"
+        "Return {\"pass\": false, \"violation\": \"<description>\"} or "
+        "{\"pass\": true, \"violation\": \"\"}. JSON only."
+    )
+    try:
+        result = _grader.complete_structured(_grade_prompt, {"pass": True, "violation": "string"})
+        if not result.get("pass", True):
+            jd_violation = (result.get("violation") or "Proposal quality issue").strip()
+            logger.warning("Proposal grader flagged: %s", jd_violation)
+    except Exception:
+        logger.debug("Proposal grader failed — skipping", exc_info=True)
+
+    # Record quality grade for the caller
+    if quality_log is not None:
+        _final_violations = [w for w in _BANNED if re.search(r'\b' + re.escape(w) + r'\b', text.lower())]
+        quality_log["cover_letter"] = {
+            "passed": not jd_violation and not _final_violations,
+            "attempts": attempt + 1,
+            "violation": jd_violation or (", ".join(_final_violations) if _final_violations else None),
+        }
 
     return text

@@ -180,6 +180,15 @@ class AnswerResolver:
         self._portfolio: list[dict] = [dict(r) for r in self._db.get_portfolio_items()]
 
     # ------------------------------------------------------------------
+    # Fingerprint
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _question_fingerprint(label: str) -> str:
+        import hashlib
+        return hashlib.sha256(label.lower().strip().encode()).hexdigest()
+
+    # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
@@ -233,19 +242,32 @@ class AnswerResolver:
     # ------------------------------------------------------------------
 
     def _resolve_one(self, question: FormQuestion, job: dict) -> Resolution:
-        """Run the 3-level priority chain for a single question."""
+        """Run the priority chain for a single question.
+
+        Priority:
+          1. Direct profile mapping (deterministic)
+          2. Learned answers — exact fingerprint match from DB
+          3. LLM generation (textarea fields only)
+          4. Blocked / skipped
+        """
         # Level 1: direct profile mapping
         r = self._level1_profile(question, job)
         if r is not None:
             return r
 
-        # Level 2: LLM textarea generation
+        # Level 2: learned answers (exact fingerprint match)
+        fp = self._question_fingerprint(question.label)
+        row = self._db.get_learned_answer(fp)
+        if row:
+            return Resolution(answer=row["answer_value"], confidence=0.9, source="learned_exact")
+
+        # Level 3: LLM textarea generation
         if self._llm is not None and question.field_type == "textarea":
             r = self._level2_llm(question, job)
             if r is not None:
                 return r
 
-        # Level 3: blocked or skipped
+        # Level 4: blocked or skipped
         if question.required:
             return Resolution(answer=None, confidence=0.0, source="blocked")
         return Resolution(answer=None, confidence=0.0, source="skipped")

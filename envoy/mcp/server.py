@@ -1,0 +1,443 @@
+"""
+Job-agent MCP server.
+
+Exposes the job-agent pipeline to a Claude agent via the Model Context Protocol.
+
+Tools
+-----
+Grading (Option B — Claude grades):
+  get_job_for_grading   — raw job + candidate context + deterministic signals
+  save_grade            — persist Claude's grading result
+  list_unscored_jobs    — jobs that have never been scored
+
+Pipeline triggers (Groq / existing pipeline):
+  run_discovery         — kick off job discovery
+  run_scoring           — Groq-based rescoring pipeline
+  run_cycle             — full orchestrator cycle (or a subset of steps)
+
+Query:
+  list_jobs             — list jobs with optional filters
+  get_job               — single job detail
+  list_applications     — list applications
+  approve_application   — advance awaiting_approval → submitted
+
+Settings:
+  get_settings          — read all settings
+  set_setting           — update one setting
+
+Usage
+-----
+  python -m envoy.mcp.server          # stdio transport (default)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from mcp.server.fastmcp import FastMCP
+
+from envoy.mcp._helpers import (
+    get_config_and_db,
+    get_orchestrator,
+    row_to_dict,
+    rows_to_list,
+)
+
+logger = logging.getLogger("envoy.mcp.server")
+
+mcp = FastMCP("job-agent")
+
+# Joined columns required by row_to_job() / row_to_company() in scoring/utils.py.
+# Must match the SELECT in _jobs.py:get_stale_jobs exactly.
+_SCORING_JOIN_SQL = """
+    SELECT j.*,
+           c.glassdoor_rating, c.glassdoor_review_count, c.layoff_flag,
+           c.layoff_date, c.layoff_size, c.headcount_trend, c.funding_stage,
+           c.last_funding_date, c.eng_salary_p50, c.blacklisted, c.blacklist_reason,
+           c.previously_applied, c.previous_application_outcome, c.data_sources,
+           c.risk_signals,
+           c.id   AS company_obj_id,
+           c.name AS company_obj_name,
+           c.domain AS company_obj_domain
+    FROM jobs j LEFT JOIN companies c ON j.company_id = c.id
+    WHERE j.id = ?
+"""
+
+# ScoringWeightsConfig fields to include in the grading context
+_WEIGHT_FIELDS = (
+    "interview_weight",
+    "stability", "culture", "compensation", "funding", "web_signals",
+    "salary", "recency", "remote", "role_fit",
+    "rate_vs_market", "contract_length_score", "extension_likelihood",
+    "ir35_penalty", "client_type",
+)
+
+
+# ---------------------------------------------------------------------------
+# Grading tools — Option B (Claude grades)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_job_for_grading(job_id: int) -> dict:
+    """Return everything needed to grade a single job.
+
+    Includes the full job row (with company columns), a subset of the candidate
+    profile relevant to scoring, the scoring weight config, and the result of
+    the deterministic disqualifier checks.
+
+    After reading this, call save_grade() with your scores.
+    """
+    return await asyncio.to_thread(_get_job_for_grading_sync, job_id)
+
+
+def _get_job_for_grading_sync(job_id: int) -> dict:
+    from envoy.candidate.profile import load_profile
+    from envoy.candidate.salary import compute_and_store_floor_conversions, refresh_due
+    from envoy.scoring.disqualifiers import check_disqualifiers
+    from envoy.scoring.llm_fit import candidate_fit_hash
+    from envoy.scoring.utils import row_to_company, row_to_job
+
+    config, db = get_config_and_db()
+
+    row = db._conn.execute(_SCORING_JOIN_SQL, (job_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"Job {job_id} not found")
+
+    job = row_to_job(row)
+    company = row_to_company(row)
+
+    profile = load_profile(db)
+    if profile is None:
+        raise RuntimeError("No candidate profile configured — set one via the dashboard first")
+
+    # Ensure salary floor conversions are fresh (same check as rescore_stale)
+    if refresh_due(db):
+        compute_and_store_floor_conversions(profile, db)
+
+    floor_cache = {k: v[0] for k, v in db.get_salary_floor_conversions().items()}
+    is_disq, reason = check_disqualifiers(job, company, profile, floor_cache)
+    c_hash = candidate_fit_hash(profile, weights=config.scoring.weights)
+    weights = config.scoring.weights
+
+    return {
+        "job": row_to_dict(row),
+        "candidate": {
+            "roles": profile.roles,
+            "skills": profile.skills,
+            "years_of_experience": profile.years_of_experience,
+            "role_description": profile.role_description,
+            "locations": profile.locations,
+            "remote_ok": profile.remote_ok,
+            "salary_floor": profile.salary_floor,
+            "salary_currency": profile.salary_currency,
+            "preferred_day_rate": profile.preferred_day_rate,
+            "day_rate_currency": profile.day_rate_currency,
+            "ir35_preference": profile.ir35_preference,
+        },
+        "scoring_weights": {
+            field: getattr(weights, field, None) for field in _WEIGHT_FIELDS
+        },
+        "deterministic": {
+            "is_disqualified": is_disq,
+            "reason": reason,
+        },
+        "candidate_hash": c_hash,
+    }
+
+
+@mcp.tool()
+async def save_grade(
+    job_id: int,
+    fit_score: float,
+    interview_score: float,
+    fit_reasoning: str,
+    interview_reasoning: str,
+    role_type: str,
+    day_rate: int | None = None,
+    contract_length: str | None = None,
+    inside_ir35: bool | None = None,
+    skills: list[str] | None = None,
+    disqualified: bool = False,
+    disqualify_reason: str | None = None,
+) -> dict:
+    """Persist a grading result for a job.
+
+    Builds the same score_breakdown format as the Groq scoring pipeline so the
+    dashboard renders it identically.
+
+    For disqualified jobs set disqualified=True and provide a disqualify_reason.
+    role_type must be one of: permanent, contract, contract_to_hire, unknown.
+    fit_score and interview_score are clamped to [0.0, 1.0].
+    """
+    return await asyncio.to_thread(
+        _save_grade_sync,
+        job_id, fit_score, interview_score, fit_reasoning, interview_reasoning,
+        role_type, day_rate, contract_length, inside_ir35, skills,
+        disqualified, disqualify_reason,
+    )
+
+
+def _save_grade_sync(
+    job_id: int,
+    fit_score: float,
+    interview_score: float,
+    fit_reasoning: str,
+    interview_reasoning: str,
+    role_type: str,
+    day_rate: int | None,
+    contract_length: str | None,
+    inside_ir35: bool | None,
+    skills: list[str] | None,
+    disqualified: bool,
+    disqualify_reason: str | None,
+) -> dict:
+    from envoy.candidate.profile import load_profile
+    from envoy.scoring.llm_fit import candidate_fit_hash
+
+    config, db = get_config_and_db()
+    profile = load_profile(db)
+    if profile is None:
+        raise RuntimeError("No candidate profile configured")
+
+    c_hash = candidate_fit_hash(profile, weights=config.scoring.weights)
+    iw = float(getattr(config.scoring.weights, "interview_weight", 0.7))
+
+    if disqualified:
+        # update_job_score sets is_disqualified=1 only when disqualify_reason is not None.
+        # Synthesise a reason if none given to keep the DB consistent.
+        reason = disqualify_reason or "agent_grade: no reason provided"
+        breakdown = {
+            "final_score": 0.0,
+            "status": "disqualified",
+            "disqualify_reason": reason,
+            "llm_reasoning": None,
+            "signals": [],
+        }
+        db.update_job_score(
+            job_id, 0.0, breakdown, "disqualified", reason,
+            scored_at=True, score_candidate_hash=c_hash,
+        )
+        return {"saved": True, "job_id": job_id, "final_score": 0.0, "status": "disqualified"}
+
+    fit_score = max(0.0, min(1.0, float(fit_score)))
+    interview_score = max(0.0, min(1.0, float(interview_score)))
+    final_score = round(fit_score * (1.0 - iw) + interview_score * iw, 4)
+
+    breakdown = {
+        "final_score":       final_score,
+        "fit_score":         fit_score,
+        "interview_score":   interview_score,
+        "interview_weight":  round(iw, 2),
+        "status":            "active",
+        "disqualify_reason": None,
+        "llm_reasoning":     interview_reasoning,
+        "fit_reasoning":     fit_reasoning,
+        "signals": [
+            {
+                "name":        "fit_score",
+                "value":       round(fit_score, 2),
+                "weight":      round(1.0 - iw, 2),
+                "contributed": True,
+                "note":        fit_reasoning,
+            },
+            {
+                "name":        "interview_score",
+                "value":       round(interview_score, 2),
+                "weight":      round(iw, 2),
+                "contributed": True,
+                "note":        interview_reasoning,
+            },
+        ],
+    }
+
+    db.update_job_score(
+        job_id, final_score, breakdown, "active", None,
+        scored_at=True, score_candidate_hash=c_hash,
+    )
+    db.update_job_role_type(job_id, role_type, day_rate, contract_length, inside_ir35)
+
+    return {"saved": True, "job_id": job_id, "final_score": final_score, "status": "active"}
+
+
+@mcp.tool()
+async def list_unscored_jobs(limit: int = 50) -> list[dict]:
+    """Return jobs that have never been scored (scored_at IS NULL).
+
+    Use this to find a batch to grade interactively with get_job_for_grading
+    + save_grade.
+    """
+    def _query():
+        _, db = get_config_and_db()
+        rows = db._conn.execute(
+            "SELECT id, title, company, source, location, remote, salary_min, salary_max, "
+            "salary_currency, discovered_at "
+            "FROM jobs WHERE scored_at IS NULL AND status != 'disqualified' "
+            "ORDER BY discovered_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return rows_to_list(rows)
+
+    return await asyncio.to_thread(_query)
+
+
+# ---------------------------------------------------------------------------
+# Pipeline trigger tools
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def run_discovery(limit: int | None = None) -> dict:
+    """Kick off job discovery across all enabled sources.
+
+    Returns {discovered, new, duplicates, companies_created, companies_updated, errors}.
+    """
+    from envoy.discovery.run import run_discovery as _run_discovery
+
+    config, db = get_config_and_db()
+    # Pass None for browser — MCP server has no browser lifecycle
+    return await asyncio.to_thread(_run_discovery, config, db, None, limit)
+
+
+@mcp.tool()
+async def run_scoring(force: bool = False) -> dict:
+    """Run the Groq-based rescoring pipeline.
+
+    Returns {rescored, disqualified, prefiltered, suppressed, failed}.
+    Set force=True to re-score all jobs regardless of TTL or candidate hash.
+    """
+    from envoy.scoring.rescore import rescore_stale
+
+    config, db = get_config_and_db()
+    return await asyncio.to_thread(rescore_stale, config, db, force)
+
+
+@mcp.tool()
+async def run_cycle(steps: list[str] | None = None) -> dict:
+    """Run a full orchestrator cycle, or a subset of steps.
+
+    Valid steps: discovery, scoring, apply, pph_notify,
+                 hn_contact_lookup, hn_outreach_drafts.
+    Omit steps to run everything.
+
+    The orchestrator is initialised lazily on first call — this is expensive
+    as it sets up browser automation and all ATS adapters.
+    """
+    orch = get_orchestrator()
+    step_set = set(steps) if steps else None
+    return await asyncio.to_thread(orch.run_once, step_set)
+
+
+# ---------------------------------------------------------------------------
+# Query tools
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def list_jobs(
+    status: str | None = None,
+    min_score: float | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    """List jobs with optional filters.
+
+    status: active | disqualified | discovered
+    min_score: filter to jobs scoring at or above this threshold (0.0–1.0)
+    """
+    def _query():
+        _, db = get_config_and_db()
+        clauses: list[str] = []
+        params: list = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if min_score is not None:
+            clauses.append("score >= ?")
+            params.append(min_score)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(limit)
+        rows = db._conn.execute(
+            f"SELECT id, title, company, source, location, remote, score, status, "
+            f"disqualify_reason, role_type, salary_min, salary_max, salary_currency, "
+            f"discovered_at, scored_at "
+            f"FROM jobs {where} "
+            f"ORDER BY score DESC NULLS LAST, discovered_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return rows_to_list(rows)
+
+    return await asyncio.to_thread(_query)
+
+
+@mcp.tool()
+async def get_job(job_id: int) -> dict:
+    """Return the full job row for a given job_id, including score_breakdown."""
+    def _fetch():
+        _, db = get_config_and_db()
+        row = db.get_job(job_id)
+        if row is None:
+            raise ValueError(f"Job {job_id} not found")
+        return row_to_dict(row)
+
+    return await asyncio.to_thread(_fetch)
+
+
+@mcp.tool()
+async def list_applications(status: str | None = None, limit: int = 50) -> list[dict]:
+    """List applications joined with job title and company name.
+
+    status: pending | form_fetched | needs_input | ready_to_submit |
+            awaiting_approval | submitted | rejected | failed
+    """
+    def _query():
+        _, db = get_config_and_db()
+        clause = "WHERE a.status = ?" if status else ""
+        params: list = ([status] if status else []) + [limit]
+        rows = db._conn.execute(
+            f"SELECT a.id, a.job_id, a.status, a.state, a.applied_at, a.last_updated, "
+            f"a.adapter_used, a.notes, j.title, j.company, j.source "
+            f"FROM applications a JOIN jobs j ON a.job_id = j.id "
+            f"{clause} ORDER BY a.last_updated DESC LIMIT ?",
+            params,
+        ).fetchall()
+        return rows_to_list(rows)
+
+    return await asyncio.to_thread(_query)
+
+
+@mcp.tool()
+async def approve_application(app_id: int) -> dict:
+    """Advance an awaiting_approval application to submitted.
+
+    Returns {approved, application_id} on success or {error} on invalid transition.
+    """
+    def _approve():
+        _, db = get_config_and_db()
+        try:
+            db.update_application_state(app_id, "submitted")
+            return {"approved": True, "application_id": app_id}
+        except ValueError as exc:
+            return {"approved": False, "application_id": app_id, "error": str(exc)}
+
+    return await asyncio.to_thread(_approve)
+
+
+# ---------------------------------------------------------------------------
+# Settings tools
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_settings() -> dict:
+    """Return all pipeline settings (scoring weights, limits, source toggles)."""
+    _, db = get_config_and_db()
+    return await asyncio.to_thread(db.get_settings)
+
+
+@mcp.tool()
+async def set_setting(key: str, value: str | int | float | bool | None) -> dict:
+    """Update a single pipeline setting by key.
+
+    Example keys: scoring.weights.interview_weight, limits.min_match_score,
+                  discovery.sources.remoteok
+    """
+    _, db = get_config_and_db()
+    await asyncio.to_thread(db.set_setting, key, value)
+    return {"key": key, "value": value}

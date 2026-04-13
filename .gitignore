@@ -11,3 +11,13 @@ htmlcov/
 *.egg
 ~/
 *.db
+# Claude Code local settings
+.claude/
+# pytest output artefacts
+.pytest_errors.txt
+.pytest_failures.txt
+.pytest_summary.txt
+# MagicMock temp files created by leaky tests
+\<MagicMock*
+# Graphify generated output (regenerate with /graphify . --update)
+graphify-out/

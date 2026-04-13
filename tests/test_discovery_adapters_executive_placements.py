@@ -31,9 +31,9 @@ from envoy.discovery.adapters.executive_placements import (
 LISTING_HTML_ONE_ENTRY = """
 <html><body>
   <div class="entry">
-    <h2>Senior Python Developer</h2>
-    <p>Cape Town</p>
-    <p>3 days ago</p>
+    <strong>Senior Python Developer</strong>
+    Cape Town
+    <span style="color:#888">3 days ago</span>
     <p>Build backend systems for fintech.</p>
     <a href="/Jobs/S/Senior-Python-Developer-1277574-Job-Search.asp">Details</a>
     <span data-jobid="1277574"></span>
@@ -44,17 +44,17 @@ LISTING_HTML_ONE_ENTRY = """
 LISTING_HTML_TWO_ENTRIES = """
 <html><body>
   <div class="entry">
-    <h2>Python Developer</h2>
-    <p>Johannesburg</p>
-    <p>today</p>
+    <strong>Python Developer</strong>
+    Johannesburg
+    <span style="color:#888">today</span>
     <p>Python role at a fintech.</p>
     <a href="/Jobs/P/Python-Developer-111-Job-Search.asp">Details</a>
     <span data-jobid="111"></span>
   </div>
   <div class="entry">
-    <h2>Java Engineer</h2>
-    <p>Remote</p>
-    <p>yesterday</p>
+    <strong>Java Engineer</strong>
+    Remote
+    <span style="color:#888">yesterday</span>
     <p>Build Java services.</p>
     <a href="/Jobs/J/Java-Engineer-222-Job-Search.asp">Details</a>
     <span data-jobid="222"></span>
@@ -65,9 +65,8 @@ LISTING_HTML_TWO_ENTRIES = """
 LISTING_HTML_MISSING_JOBID = """
 <html><body>
   <div class="entry">
-    <h2>No ID Role</h2>
-    <p>Cape Town</p>
-    <p>today</p>
+    <strong>No ID Role</strong>
+    Cape Town
     <p>Some description.</p>
   </div>
 </body></html>
@@ -411,9 +410,9 @@ def _make_page_html(job_ids: list[str]) -> str:
     for jid in job_ids:
         entries += f"""
   <div class="entry">
-    <h2>Role {jid}</h2>
-    <p>Cape Town</p>
-    <p>today</p>
+    <strong>Role {jid}</strong>
+    Cape Town
+    <span style="color:#888">today</span>
     <p>Description for role {jid}.</p>
     <a href="/Jobs/R/Role-{jid}-Job-Search.asp">Details</a>
     <span data-jobid="{jid}"></span>

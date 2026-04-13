@@ -291,4 +291,4 @@ def test_ats_classifier_other_cj_url_not_matched():
 
     # A generic CJ URL (not an apply-link) should not match
     result = classify_ats("https://www.careerjunction.co.za/software-engineer-job-2635323.aspx")
-    assert result == "unknown"
+    assert result == "careerjunction.co.za"

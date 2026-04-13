@@ -35,6 +35,9 @@ email = [
     "google-auth>=2.20",
     "google-auth-httplib2>=0.2",
 ]
+mcp = [
+    "mcp[cli]>=1.0",
+]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",

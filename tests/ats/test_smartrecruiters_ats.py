@@ -22,6 +22,8 @@ from envoy.ats.schemas import FormSpec, FilledAnswer, FilledForm, FormQuestion, 
 def make_browser(context_json: str | None = None) -> MagicMock:
     """Return a mock BrowserManager whose get_page() returns a mock Page."""
     page = AsyncMock()
+    page.url = "https://jobs.smartrecruiters.com/acme/123"  # plain string — not a coroutine
+    page.title = AsyncMock(return_value="Apply — Acme")
     page.goto = AsyncMock()
     page.wait_for_function = AsyncMock()
     page.evaluate = AsyncMock(return_value=context_json or json.dumps({
@@ -246,6 +248,8 @@ class TestGetForm:
     def test_get_form_falls_back_on_context_timeout(self):
         """If __OC_CONTEXT__ never appears, return standard questions only."""
         page = AsyncMock()
+        page.url = "https://jobs.smartrecruiters.com/acme/123"
+        page.title = AsyncMock(return_value="Apply — Acme")
         page.goto = AsyncMock()
         page.wait_for_function = AsyncMock(side_effect=Exception("timeout"))
         browser = MagicMock()
@@ -277,11 +281,28 @@ class TestGetForm:
 
 
 class TestSubmit:
-    def test_submit_raises_not_implemented(self):
-        adapter = SmartRecruitersATSAdapter(MagicMock())
+    def test_can_auto_submit_enabled(self):
+        assert SmartRecruitersATSAdapter.can_auto_submit is True
+
+    def test_submit_blocks_when_spa_does_not_hydrate(self):
+        """submit() raises ATSBlockedError if the SPA never renders spl-input."""
+        from unittest.mock import AsyncMock, patch
+        from envoy.ats.base import ATSBlockedError
+
+        page = AsyncMock()
+        page.url = "https://jobs.smartrecruiters.com/Acme/555"
+        page.title = AsyncMock(return_value="Apply — Acme")
+        page.goto = AsyncMock()
+        page.wait_for_selector = AsyncMock(side_effect=Exception("timeout"))
+
+        browser = MagicMock()
+        browser.get_page = AsyncMock(return_value=page)
+
+        adapter = SmartRecruitersATSAdapter(browser)
         spec = FormSpec(job_id=1, ats_type="smartrecruiters", board_token="acme/123", questions=[])
         filled = FilledForm(form_spec=spec, answers=[], resume_path="", cover_letter=None)
-        with pytest.raises(NotImplementedError, match="Playwright"):
+
+        with pytest.raises(ATSBlockedError, match="did not hydrate"):
             adapter.submit(make_job(), filled)
 
 

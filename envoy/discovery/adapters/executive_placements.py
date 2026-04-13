@@ -86,6 +86,13 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
             profile = load_profile(self._db)
             if profile and profile.roles:
                 return list(profile.roles)
+        # Fallback: static config search_terms → candidate.role_types
+        ep_terms = self._config.discovery.executive_placements.search_terms
+        if ep_terms:
+            return list(ep_terms)
+        candidate_roles = self._config.candidate.role_types
+        if candidate_roles:
+            return list(candidate_roles)
         logger.warning(
             "ExecutivePlacements: no search terms available (profile missing or empty roles) — skipping",
             extra={"phase": "discovery", "action": "fetch_skip"},
@@ -248,7 +255,13 @@ class ExecutivePlacementsAdapter(BaseDiscoveryAdapter):
                 date_span = div.find("span", style=lambda s: s and "color" in s)
                 date_raw = date_span.get_text(strip=True) if date_span else None
 
+                # Extract snippet from first non-empty <p> tag as fallback
                 snippet = ""
+                for p in div.find_all("p"):
+                    text = p.get_text(strip=True)
+                    if text:
+                        snippet = text
+                        break
 
                 entries.append(
                     {

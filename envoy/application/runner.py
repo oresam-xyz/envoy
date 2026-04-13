@@ -263,8 +263,13 @@ class ApplicationRunner:
                     # Augment structured with profile skills so the hallucination
                     # checker can verify skill claims against the full skills list,
                     # not just the experience bullets extracted from the PDF.
+                    extras: dict = {}
                     if self._candidate.skills and "skills" not in structured:
-                        structured = {**structured, "skills": self._candidate.skills}
+                        extras["skills"] = self._candidate.skills
+                    if self._candidate.linkedin_url and "linkedin_url" not in structured:
+                        extras["linkedin_url"] = self._candidate.linkedin_url
+                    if extras:
+                        structured = {**structured, **extras}
                     _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm, grader_llm=self._grader_llm, quality_log=_quality_log)
                     # Tag the CV email with a hashed alias so replies link back to this application
                     if self._candidate.email:
@@ -328,7 +333,9 @@ class ApplicationRunner:
                 ),
                 "proposal": (
                     lambda: generate_freelance_proposal(
-                        job, self._candidate, _selected_projects, _tailored_cv, self._llm
+                        job, self._candidate, _selected_projects, _tailored_cv, self._llm,
+                        grader_llm=self._grader_llm,
+                        quality_log=_quality_log,
                     ),
                     "Freelance proposal",
                 ),
@@ -772,6 +779,8 @@ class ApplicationRunner:
                 try:
                     from envoy.resume.renderer import render_pdf
                     tailored_cv = _json.loads(tailored_cv_raw)
+                    if self._candidate.linkedin_url and "linkedin_url" not in tailored_cv:
+                        tailored_cv["linkedin_url"] = self._candidate.linkedin_url
                     pdf_bytes = render_pdf(tailored_cv, photo_path=self._candidate.photo_path)
                     tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
                     tmp.write(pdf_bytes)

@@ -103,3 +103,43 @@ class _CandidateMixin:
                 (pos, item_id),
             )
         self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Learned answers
+    # ------------------------------------------------------------------
+
+    def save_learned_answer(
+        self,
+        fingerprint: str,
+        label: str,
+        field_type: str,
+        value: str,
+        application_id: int | None,
+        source: str,
+    ) -> None:
+        """Upsert a learned answer keyed by question fingerprint."""
+        self._conn.execute(
+            """
+            INSERT INTO learned_answers
+                (question_fingerprint, question_label, field_type,
+                 answer_value, application_id, source)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(question_fingerprint) DO UPDATE SET
+                question_label  = excluded.question_label,
+                field_type      = excluded.field_type,
+                answer_value    = excluded.answer_value,
+                application_id  = excluded.application_id,
+                source          = excluded.source,
+                created_at      = datetime('now')
+            """,
+            (fingerprint, label, field_type, value, application_id, source),
+        )
+        self._conn.commit()
+
+    def get_learned_answer(self, fingerprint: str) -> dict | None:
+        """Return the learned answer row for a fingerprint, or None."""
+        row = self._conn.execute(
+            "SELECT * FROM learned_answers WHERE question_fingerprint = ?",
+            (fingerprint,),
+        ).fetchone()
+        return dict(row) if row else None

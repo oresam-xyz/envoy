@@ -57,12 +57,36 @@ def render_pdf(structured: dict[str, Any], photo_path: str | None = None) -> byt
         except Exception:
             logger.warning("Failed to load photo from %s", photo_path, exc_info=True)
 
+    render_data = dict(structured)
+
+    # Deduplicate skills case-insensitively, preserving the cased version of
+    # the first occurrence (e.g. "Python" wins over a later "python").
+    if render_data.get("skills"):
+        seen: set[str] = set()
+        deduped: list[str] = []
+        for s in render_data["skills"]:
+            key = s.lower()
+            if key not in seen:
+                seen.add(key)
+                deduped.append(s)
+        render_data["skills"] = deduped
+
+    # Sort education newest-first by year.
+    if render_data.get("education"):
+        def _edu_year(entry: dict) -> int:
+            raw = str(entry.get("year") or "")
+            # Extract the last 4-digit year found (handles "2019–2021" → 2021)
+            import re as _re
+            years = _re.findall(r"\d{4}", raw)
+            return int(years[-1]) if years else 0
+        render_data["education"] = sorted(render_data["education"], key=_edu_year, reverse=True)
+
     env = Environment(
         loader=FileSystemLoader(str(_TEMPLATE_DIR)),
         autoescape=select_autoescape(["html"]),
     )
     template = env.get_template(_TEMPLATE_NAME)
-    html_str = template.render(r=structured, photo=photo_data_uri)
+    html_str = template.render(r=render_data, photo=photo_data_uri)
 
     try:
         import weasyprint as _wp

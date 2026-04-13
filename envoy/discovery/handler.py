@@ -283,6 +283,12 @@ class DiscoveryHandler:
             # 2. Combined LLM call — role type + contract fields + fit score
             result = analyse_job_llm(job, company, candidate, llm, weights=self._config.scoring.weights)
 
+            # Transient errors (rate limits, network failures) return a fallback
+            # score of 0.5. Leave scored_at NULL so the job is picked up by
+            # rescore_stale() on the next run.
+            if result.get("_transient_error"):
+                return
+
             # 3. Persist role type + contract fields + extracted skill tags
             self._db.update_job_role_type(
                 job_id,

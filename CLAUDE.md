@@ -195,7 +195,7 @@ Enriched once, cached in SQLite (TTL 7 days). Multiple jobs share one Company re
 `WebSearchEnrichmentProvider` (DDG News + LLM) is the only enabled enrichment provider. Legacy Glassdoor/Layoffs/Levels providers are dormant in config.
 
 ### Auto-submit adapters
-`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`, `SmartRecruitersATSAdapter`. All others stop at `awaiting_approval`.
+`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`, `SmartRecruitersATSAdapter`, `TwineATSAdapter`. All others stop at `awaiting_approval`.
 
 ### `external_id` must match across alert + discovery adapters
 Both the alert adapter and discovery adapter for the same board must produce identical `external_id` values (e.g. `careerjunction_{id}`, `ep_{id}`). Mismatched prefix = two DB rows for the same job.

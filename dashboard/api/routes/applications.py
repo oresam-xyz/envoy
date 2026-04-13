@@ -474,6 +474,8 @@ async def get_application_cv(app_id: int, db: DatabaseTracker = Depends(get_db))
         filename = f"cv_app_{app_id}.pdf"
 
     from envoy.resume.renderer import render_pdf
+    if profile and profile.linkedin_url and "linkedin_url" not in tailored_cv:
+        tailored_cv["linkedin_url"] = profile.linkedin_url
     pdf_bytes = render_pdf(tailored_cv, photo_path=photo_path)
 
     return Response(

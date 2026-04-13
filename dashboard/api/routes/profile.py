@@ -446,6 +446,14 @@ async def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)
     photo_path = profile.photo_path
     email = profile.email
 
+    # Merge profile fields not present in the extracted structured resume
+    extras: dict = {}
+    if profile.skills and "skills" not in structured:
+        extras["skills"] = profile.skills
+    if profile.linkedin_url and "linkedin_url" not in structured:
+        extras["linkedin_url"] = profile.linkedin_url
+    structured_for_render = {**structured, **extras} if extras else structured
+
     def _run_llm():
         from envoy.llm.client import build_llm_client
         from envoy.resume.tailor import select_projects, tailor
@@ -453,7 +461,7 @@ async def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)
 
         with build_llm_client() as llm:
             selected_projects = select_projects(items, job, llm)
-            tailored_cv = tailor(structured, job, None, selected_projects, llm)
+            tailored_cv = tailor(structured_for_render, job, None, selected_projects, llm)
 
         if email:
             user, _, domain = email.partition("@")
