@@ -43,6 +43,7 @@ class ExecutivePlacementsATSAdapter(ATSAdapter):
     """ATS adapter for ExecutivePlacements / JobPlacements (one-click apply)."""
 
     can_auto_submit = True
+    source_name = "executive_placements"
 
     def __init__(self, credentials_store: "CredentialsStore | None" = None) -> None:
         self._creds = credentials_store

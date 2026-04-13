@@ -37,6 +37,8 @@ def generate_cover_letter(
     projects: list[dict],
     tailored_cv: dict | None,
     llm: "LLMClient",
+    grader_llm: "LLMClient | None" = None,
+    quality_log: "dict | None" = None,
 ) -> str:
     """Generate a tailored cover letter for a specific job application.
 
@@ -58,6 +60,9 @@ def generate_cover_letter(
     job_title = job.get("title", "")
     company_name = job.get("company") or job.get("company_name") or ""
     job_desc_excerpt = (job.get("description") or "")[:800]
+
+    # Use local grader when available; fall back to main llm
+    _grader = grader_llm or llm
 
     # Candidate basics from profile
     first_name = profile.preferred_name or profile.first_name or "Candidate"
@@ -111,6 +116,16 @@ def generate_cover_letter(
         "'Dear Hiring Manager,') must NOT be 'I'. Do not begin with any variant of "
         "'I am [emotion/action] to apply', 'I would like', 'I am writing', etc. "
         "Start with a sentence about the role, the company, or a concrete observation.\n\n"
+        "CONSTRAINT 1b — NO JD COPYING: The opening sentence must NOT restate or "
+        "paraphrase the job description's own language, duties, or requirements. "
+        "Do not open with the job's listed responsibilities as if they describe you. "
+        "Wrong: 'Design and implement platform solutions...' (lifted from JD requirements). "
+        "Right: an observation about the company, the problem space, or a specific connection "
+        "between your experience and what this role demands.\n\n"
+        "CONSTRAINT 1c — GRAMMATICALLY COMPLETE PHRASES: Every sentence must be "
+        "grammatically correct. Specifically: after avoiding banned words, do not produce "
+        "broken constructions like 'I am ready about joining' — use 'I look forward to joining' "
+        "or 'I would welcome the opportunity to join' instead.\n\n"
         "CONSTRAINT 2 — BANNED WORDS: The following words must not appear anywhere "
         "in the letter — not even once: passionate, excited, thrilled, eager, delighted, "
         "honoured, dynamic, synergy, leverage, spearheaded, team player, fast learner. "
@@ -156,6 +171,9 @@ def generate_cover_letter(
         "- Do NOT associate a portfolio project with any employer.\n"
         "- Do NOT use placeholder brackets like [Company Name].\n"
         "- Write in first person, professional but natural tone.\n"
+        "- Vary sentence length and structure throughout the letter. Do not write strings of "
+        "back-to-back sentences with the same length and pattern. Mix shorter punchy sentences "
+        "with longer ones to create natural rhythm.\n"
     )
 
     system = (
@@ -177,6 +195,44 @@ def generate_cover_letter(
         """True if sign-off is correct."""
         return f"Regards,\n{name}" in t or f"Regards,\n {name}" in t
 
+    def _grade_letter_quality(full_text: str, opening: str, jd_excerpt: str) -> str | None:
+        """Use LLM to check opening paragraph for JD-copying/grammar, and the full
+        letter for monotonous prose.
+
+        Returns a violation description string, or None if the letter is clean.
+        Only called on attempt 0 to avoid spending an extra LLM call on the retry.
+        """
+        grade_prompt = (
+            "You are a cover letter quality checker. Check the content below for violations. "
+            "Stop at the first violation found.\n\n"
+            f"JOB DESCRIPTION EXCERPT:\n{jd_excerpt}\n\n"
+            f"OPENING PARAGRAPH:\n{opening}\n\n"
+            f"FULL LETTER BODY:\n{full_text}\n\n"
+            "VIOLATION 1 — JD COPYING: The opening paragraph restates, paraphrases, or closely "
+            "mirrors wording from the job description as if those words describe the candidate. "
+            "This includes starting with the job's listed duties or requirements.\n\n"
+            "VIOLATION 2 — GRAMMAR: Any sentence is grammatically broken — e.g. 'I am ready about "
+            "joining' (should be 'I look forward to joining'), dangling phrases, or incomplete "
+            "constructions caused by word substitution.\n\n"
+            "VIOLATION 3 — MONOTONOUS PROSE: The full letter is written in mechanically uniform "
+            "sentences — nearly identical length throughout and the same subject-verb-object pattern "
+            "— making it read as robotic rather than natural professional writing. Flag only if the "
+            "uniformity is pervasive (at least 2 of the 3 body paragraphs affected). Check this "
+            "last, after violations 1 and 2.\n\n"
+            "If any violation is present, return "
+            "{\"pass\": false, \"violation\": \"<specific description>\"}.\n"
+            "If none are present, return {\"pass\": true, \"violation\": \"\"}.\n"
+            "Return JSON only."
+        )
+        schema = {"pass": True, "violation": "string"}
+        try:
+            result = _grader.complete_structured(grade_prompt, schema)
+            if not result.get("pass", True):
+                return (result.get("violation") or "Cover letter quality issue").strip()
+        except Exception:
+            logger.debug("Cover letter grader failed — skipping", exc_info=True)
+        return None
+
     for attempt in range(2):
         try:
             text = llm.complete(prompt, system=system)
@@ -191,7 +247,15 @@ def generate_cover_letter(
         bad_opener = _check_opener(text)
         bad_signoff = not _check_signoff(text, first_name)
 
-        if not violations and not bad_opener and not bad_signoff:
+        # On first attempt only, also check for JD-lifting / grammar / prose quality.
+        jd_violation: str | None = None
+        if attempt == 0 and not violations and not bad_opener and not bad_signoff:
+            body = text.split("Dear Hiring Manager,")[-1].strip()
+            paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
+            opening = paragraphs[0] if paragraphs else body[:300]
+            jd_violation = _grade_letter_quality(body, opening, job_desc_excerpt)
+
+        if not violations and not bad_opener and not bad_signoff and not jd_violation:
             break
 
         if attempt == 0:
@@ -210,6 +274,13 @@ def generate_cover_letter(
                     f"SIGN-OFF WRONG — it must be exactly: Regards,\\n{first_name}  "
                     f"(first name '{first_name}' only, no surname, no title)"
                 )
+            if jd_violation:
+                feedback_parts.append(
+                    f"OPENING QUALITY VIOLATION — {jd_violation}. "
+                    "Rewrite the opening paragraph so it does not copy the JD's language "
+                    "and is grammatically correct. Start with an observation from your own "
+                    "perspective, not a restatement of the job's requirements."
+                )
             retry_prompt = (
                 f"The cover letter below has the following violations that MUST be fixed:\n"
                 f"{chr(10).join('- ' + p for p in feedback_parts)}\n\n"
@@ -221,7 +292,12 @@ def generate_cover_letter(
             logger.warning(
                 "Cover letter violations on attempt %d: %s",
                 attempt + 1,
-                ", ".join(violations + (["bad_opener"] if bad_opener else []) + (["bad_signoff"] if bad_signoff else [])),
+                ", ".join(
+                    violations
+                    + (["bad_opener"] if bad_opener else [])
+                    + (["bad_signoff"] if bad_signoff else [])
+                    + (["jd_lifting"] if jd_violation else [])
+                ),
             )
         else:
             logger.warning("Cover letter still has violations after retry — applying surgical replacements")
@@ -277,6 +353,23 @@ def generate_cover_letter(
                         words[i + j] = ""
         text = "".join(words)
         text = re.sub(r' {2,}', ' ', text)
+
+    # Record quality grade for the caller
+    if quality_log is not None:
+        _final_violations = _check_banned(text)
+        _final_opener = _check_opener(text)
+        _final_signoff = not _check_signoff(text, first_name)
+        _passed = not _final_violations and not _final_opener and not _final_signoff
+        quality_log["cover_letter"] = {
+            "passed": _passed,
+            "attempts": attempt + 1,
+            "violation": (
+                jd_violation
+                or (", ".join(_final_violations) if _final_violations else None)
+                or ("bad_opener" if _final_opener else None)
+                or ("bad_signoff" if _final_signoff else None)
+            ),
+        }
 
     return text
 
@@ -401,6 +494,9 @@ def generate_freelance_proposal(
         "tackle this specific project — architecture choices, tools, or delivery method — "
         "not just that you have relevant experience. Generic claims without a concrete approach "
         "are not acceptable.\n\n"
+        "CONSTRAINT 7 — NATURAL PROSE: Vary sentence length and structure. Do not write "
+        "back-to-back sentences that are all the same length and follow the same pattern. "
+        "Mix shorter, direct sentences with longer explanatory ones for natural rhythm.\n\n"
         "---\n\n"
         f"Write a freelance proposal for this {platform_label} project.\n\n"
         f"PROJECT TITLE: {job_title}\n"

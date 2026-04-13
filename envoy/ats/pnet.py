@@ -82,6 +82,7 @@ class PNetATSAdapter(ATSAdapter):
     """
 
     can_auto_submit = True
+    source_name = "pnet"
 
     def __init__(self, browser: "BrowserManager | None" = None) -> None:
         self._browser = browser

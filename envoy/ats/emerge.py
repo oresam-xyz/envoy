@@ -52,6 +52,7 @@ class EmergeATSAdapter(ATSAdapter):
     """ATS adapter for e-Merge IT Recruitment (WordPress + CF7 REST API)."""
 
     can_auto_submit = True
+    source_name = "emerge"
 
     def __init__(
         self,

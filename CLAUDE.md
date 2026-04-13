@@ -5,9 +5,9 @@
 Job application agent. Discovers listings, enriches company data, scores
 opportunities, and prepares and submits applications (LLM grades JDs against the
 candidate profile, tailors the CV, and generates cover letters + answers).
-Auto-submit is supported for Email, HireResolve, ExecutivePlacements, and Lever
-adapters when `limits.auto_submit_enabled` is on — all other adapters stay at
-`awaiting_approval` for manual review. Monitors a dedicated inbox and notifies
+Auto-submit is supported for Email, HireResolve, ExecutivePlacements, Lever,
+Greenhouse, and PNet adapters when `limits.auto_submit_enabled` is on — all
+other adapters stay at `awaiting_approval` for manual review. Monitors a dedicated inbox and notifies
 the candidate of emails needing a response. Framework-agnostic — no Claude/MCP
 dependency in core infrastructure.
 
@@ -194,8 +194,8 @@ Enriched once, cached in SQLite (TTL 7 days). Multiple jobs share one Company re
 ### Web search is the sole active enrichment provider
 `WebSearchEnrichmentProvider` (DDG News + LLM) is the only enabled enrichment provider. Legacy Glassdoor/Layoffs/Levels providers are dormant in config.
 
-### No auto-submit except four adapters
-`can_auto_submit = True` only on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`. All others stop at `awaiting_approval`.
+### Auto-submit adapters
+`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`. All others stop at `awaiting_approval`.
 
 ### `external_id` must match across alert + discovery adapters
 Both the alert adapter and discovery adapter for the same board must produce identical `external_id` values (e.g. `careerjunction_{id}`, `ep_{id}`). Mismatched prefix = two DB rows for the same job.
@@ -467,4 +467,11 @@ from envoy.credentials.store import CredentialsStore
 CredentialsStore().set("airtable_layoffs_api_key", "<key>")
 ```
 
+## graphify
 
+This project has a graphify knowledge graph at graphify-out/.
+
+Rules:
+- Before answering architecture or codebase questions, read graphify-out/GRAPH_REPORT.md for god nodes and community structure
+- If graphify-out/wiki/index.md exists, navigate it instead of reading raw files
+- After modifying code files in this session, run `python3 -c "from graphify.watch import _rebuild_code; from pathlib import Path; _rebuild_code(Path('.'))"` to keep the graph current

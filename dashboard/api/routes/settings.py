@@ -39,10 +39,39 @@ _SOURCE_KEYS = (
     "anthropic_jobs",
     "hitmarker",
 )  # mock_board excluded — dev-only
-# Sources whose dedicated ATS adapter has can_auto_submit = True.
+# Sources whose dedicated ATS adapter has can_auto_submit = True — derived
+# automatically from the adapters themselves via the source_name class attribute.
 # Any source NOT in this set may still auto-apply incidentally (e.g. a lever.co job
 # discovered via remotive), but it is not guaranteed — so the UI hides the override.
-_AUTO_SUBMIT_SOURCES = frozenset({"lever", "hire_resolve", "executive_placements", "emerge"})
+def _build_auto_submit_sources() -> frozenset[str]:
+    from envoy.ats import (
+        careerjunction, emerge, executive_placements,
+        freelancer, greenhouse, hire_resolve, lever,
+        peopleperhour, pnet,
+    )
+    import importlib, pkgutil, envoy.ats as _ats_pkg
+    from envoy.ats.base import ATSAdapter
+
+    sources: set[str] = set()
+    for _mod in [careerjunction, emerge, executive_placements,
+                 freelancer, greenhouse, hire_resolve, lever,
+                 peopleperhour, pnet]:
+        for _name in dir(_mod):
+            obj = getattr(_mod, _name)
+            try:
+                if (
+                    isinstance(obj, type)
+                    and issubclass(obj, ATSAdapter)
+                    and obj is not ATSAdapter
+                    and getattr(obj, "can_auto_submit", False)
+                    and getattr(obj, "source_name", None)
+                ):
+                    sources.add(obj.source_name)
+            except Exception:
+                pass
+    return frozenset(sources)
+
+_AUTO_SUBMIT_SOURCES = _build_auto_submit_sources()
 _ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "twine_alert", "generic_alert")
 
 
@@ -234,6 +263,15 @@ def _background_rescore(db_path: Path) -> None:
         rescore_stale(config, db, force=True)
 
 
+def _background_submit_awaiting(db_path: Path) -> None:
+    """Submit all awaiting_approval apps. Runs in a background thread when auto_submit_enabled is toggled on."""
+    from envoy.orchestrator import Orchestrator
+    with DatabaseTracker(db_path) as db:
+        config = load_config_from_db(db)
+        orch = Orchestrator(config, db)
+        orch.sweep_awaiting_approval()
+
+
 # ------------------------------------------------------------------
 # GET /api/settings/source-health
 # ------------------------------------------------------------------
@@ -309,8 +347,11 @@ async def put_settings(
         db.set_setting("limits.submission_delay_max_seconds", int(limits["submission_delay_max_seconds"]))
     if "auto_submit_enabled" in limits:
         val = bool(limits["auto_submit_enabled"])
+        prev = db.get_settings().get("limits.auto_submit_enabled", False)
         db.set_setting("limits.auto_submit_enabled", val)
         request.app.state.config.limits.auto_submit_enabled = val
+        if val and not prev:
+            background_tasks.add_task(_background_submit_awaiting, _DEFAULT_DB)
 
     application = body.get("application", {})
     if "referral_source" in application:

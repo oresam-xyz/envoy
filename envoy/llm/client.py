@@ -1,28 +1,16 @@
 """
-LLM client wrappers — Ollama (local) and Claude (Anthropic API).
+LLM client wrappers — Ollama (local) and Groq (API).
 
 Priority when building a client:
-  1. Claude Haiku — if ``anthropic_api_key`` is set in CredentialsStore
-  2. Local Ollama  — if reachable at config.llm.base_url
-  3. None          — LLM features disabled
+  1. Groq (llama-3.3-70b-versatile) — if ``groq_api_key`` is set in CredentialsStore
+  2. Local Ollama                    — if reachable at config.llm.base_url
+  3. None                            — LLM features disabled
 
-Both clients expose the same interface:
+All clients expose the same interface:
   complete(prompt, system, temperature) -> str
   complete_structured(prompt, schema, temperature) -> dict
 
 No global state — always inject via constructor or build_llm_client().
-
-Credits exhaustion handling
-----------------------------
-When the Anthropic API returns HTTP 402 (Payment Required) or a billing-related
-400, ``ClaudeClient._call()`` raises ``ClaudeCreditsExhaustedError`` instead of
-the generic RuntimeError.  Callers that can enqueue work for later (scoring,
-application runner) should catch this and call ``db.enqueue_llm_task()`` so the
-review queue shows what needs to be retried after credits are topped up.
-
-``build_llm_client()`` accepts an optional ``db`` argument.  When supplied, it
-reads the ``llm.claude_credits_exhausted`` setting and skips Claude entirely
-(falling back to Ollama) until the flag is cleared via the dashboard.
 """
 
 from __future__ import annotations
@@ -36,26 +24,185 @@ import httpx
 
 logger = logging.getLogger("envoy.llm.client")
 
-
-class ClaudeCreditsExhaustedError(RuntimeError):
-    """Raised when the Anthropic API key has no remaining credits (HTTP 402).
-
-    Callers should:
-    1. Log the failure with the job/application context.
-    2. Call ``db.enqueue_llm_task(task_type, job_id, application_id)`` so the
-       dashboard review queue shows what needs reprocessing.
-    3. Set the ``llm.claude_credits_exhausted`` setting to ``True`` so
-       subsequent calls skip Claude and fall back to Ollama.
-    """
-
 _RETRY_DELAYS = (1.0, 2.0, 4.0)
 _OLLAMA_TIMEOUT = 60.0
-_CLAUDE_TIMEOUT = 120.0
 
-# Model used when the Anthropic API key is present.
-_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
-_CLAUDE_API_BASE = "https://api.anthropic.com/v1"
-_CLAUDE_API_VERSION = "2023-06-01"
+# ---------------------------------------------------------------------------
+# Groq backend (API)
+# ---------------------------------------------------------------------------
+
+_GROQ_TIMEOUT = 120.0
+_GROQ_API_BASE = "https://api.groq.com/openai/v1"
+_GROQ_MODEL = "llama-3.3-70b-versatile"
+# Groq rate limits reset per minute — back off much longer than Ollama
+_GROQ_RETRY_DELAYS = (60.0, 120.0, 240.0)
+# Proactive rate limiting: enforce a minimum gap between calls.
+# Actual free-tier limits (from x-ratelimit-limit-* headers): 1000 RPM, 12k TPM.
+# Full JD scoring prompts are ~2000–2500 tokens → 12000 TPM / 2250 ≈ 5.3 calls/min.
+# 12s → ~5 calls/min = ~11,250 TPM, leaving a small safety buffer.
+# The retry-after header handler adapts dynamically on any remaining 429s.
+_GROQ_MIN_CALL_INTERVAL = 12.0
+
+
+class GroqClient:
+    """Groq API backend — OpenAI-compatible, drop-in replacement for LLMClient.
+
+    Uses httpx directly against the Groq chat completions endpoint.
+    Structured output uses ``response_format: {"type": "json_object"}`` so the
+    model is constrained to valid JSON output.
+    """
+
+    is_local: bool = False
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = _GROQ_MODEL,
+    ) -> None:
+        self._model = model
+        self._headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        self._http = httpx.Client(timeout=_GROQ_TIMEOUT)
+        self._session_input_tokens = 0
+        self._session_output_tokens = 0
+        self._session_calls = 0
+        self._last_call_time: float = 0.0
+
+    def _call(
+        self,
+        messages: list[dict],
+        system: str | None = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.7,
+        response_format: dict | None = None,
+    ) -> str:
+        msgs: list[dict] = []
+        if system:
+            msgs.append({"role": "system", "content": system})
+        msgs.extend(messages)
+
+        payload: dict = {
+            "model": self._model,
+            "messages": msgs,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if response_format:
+            payload["response_format"] = response_format
+
+        # Proactive rate limiting — sleep if the last call was too recent
+        elapsed = time.monotonic() - self._last_call_time
+        if elapsed < _GROQ_MIN_CALL_INTERVAL:
+            time.sleep(_GROQ_MIN_CALL_INTERVAL - elapsed)
+
+        last_exc: Exception | None = None
+        for attempt, delay in enumerate((*_GROQ_RETRY_DELAYS, None), start=1):
+            try:
+                self._last_call_time = time.monotonic()
+                resp = self._http.post(
+                    f"{_GROQ_API_BASE}/chat/completions",
+                    headers=self._headers,
+                    json=payload,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                usage = body.get("usage", {})
+                self._session_input_tokens  += usage.get("prompt_tokens", 0)
+                self._session_output_tokens += usage.get("completion_tokens", 0)
+                self._session_calls         += 1
+                return body["choices"][0]["message"]["content"]
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                if status == 429 and delay is not None:
+                    # Prefer the server's own retry-after value; fall back to
+                    # our hardcoded delay if the header is absent or unparseable.
+                    # Groq sends a plain-seconds "retry-after" on 429.
+                    retry_after = delay
+                    ra_header = exc.response.headers.get("retry-after")
+                    if ra_header:
+                        try:
+                            retry_after = max(float(ra_header), 1.0)
+                        except ValueError:
+                            pass
+                    logger.debug(
+                        "Groq 429 on attempt %d, retrying in %.0fs (retry-after=%s)",
+                        attempt, retry_after, ra_header,
+                    )
+                    last_exc = exc
+                    time.sleep(retry_after)
+                    continue
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if delay is None:
+                    break
+                logger.debug(
+                    "Groq attempt %d failed (%s), retrying in %.0fs",
+                    attempt, exc, delay,
+                )
+                time.sleep(delay)
+
+        raise RuntimeError(
+            f"Groq request failed after {len(_GROQ_RETRY_DELAYS) + 1} attempts"
+        ) from last_exc
+
+    @property
+    def session_usage(self) -> dict:
+        """Accumulated token usage for this client instance."""
+        return {
+            "model":         self._model,
+            "input_tokens":  self._session_input_tokens,
+            "output_tokens": self._session_output_tokens,
+            "calls":         self._session_calls,
+        }
+
+    def complete(self, prompt: str, system: str | None = None, temperature: float | None = None) -> str:
+        return self._call(
+            messages=[{"role": "user", "content": prompt}],
+            system=system,
+            temperature=temperature if temperature is not None else 0.7,
+        )
+
+    def complete_structured(self, prompt: str, schema: dict, temperature: float = 0.0) -> dict:
+        """Return a dict matching schema using Groq's JSON mode.
+
+        The system prompt contains "JSON" (required by Groq for json_object mode).
+        """
+        system = (
+            "You are a structured-output assistant. "
+            "Respond ONLY with valid JSON matching this schema:\n"
+            + json.dumps(schema, indent=2)
+            + "\nDo not include any text outside the JSON object."
+        )
+        raw = self._call(
+            messages=[{"role": "user", "content": prompt}],
+            system=system,
+            temperature=temperature,
+            response_format={"type": "json_object"},
+        )
+
+        # Strip markdown code fences if the model wrapped the JSON anyway
+        raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+        raw = re.sub(r"\s*```$", "", raw)
+
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            match = re.search(r"\{.*\}", raw, re.DOTALL)
+            if match:
+                return json.loads(match.group())
+            raise ValueError(f"Groq returned non-JSON: {raw[:200]!r}")
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> "GroqClient":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
 
 # ---------------------------------------------------------------------------
@@ -172,216 +319,70 @@ class LLMClient:
 
 
 # ---------------------------------------------------------------------------
-# Claude backend (Anthropic API)
-# ---------------------------------------------------------------------------
-
-class ClaudeClient:
-    """Claude (Anthropic API) backend — drop-in replacement for LLMClient.
-
-    Uses the Messages API directly via httpx — no anthropic package required.
-    Structured output uses assistant prefill (``{"`` ) so Claude is forced to
-    begin its response inside a JSON object, then we prepend the brace and parse.
-    """
-
-    is_local: bool = False
-
-    def __init__(
-        self,
-        api_key: str,
-        model: str = _CLAUDE_MODEL,
-    ) -> None:
-        self._model = model
-        self._headers = {
-            "x-api-key": api_key,
-            "anthropic-version": _CLAUDE_API_VERSION,
-            "content-type": "application/json",
-        }
-        self._http = httpx.Client(timeout=_CLAUDE_TIMEOUT)
-        # Session-level token accumulators — reset per client instance
-        self._session_input_tokens = 0
-        self._session_output_tokens = 0
-        self._session_calls = 0
-
-    def _call(
-        self,
-        messages: list[dict],
-        system: str | None = None,
-        max_tokens: int = 2048,
-        temperature: float = 0.7,
-    ) -> str:
-        payload: dict = {
-            "model": self._model,
-            "max_tokens": max_tokens,
-            "messages": messages,
-        }
-        if system:
-            payload["system"] = system
-        if temperature != 0.7:
-            payload["temperature"] = temperature
-
-        last_exc: Exception | None = None
-        for attempt, delay in enumerate((*_RETRY_DELAYS, None), start=1):
-            try:
-                resp = self._http.post(
-                    f"{_CLAUDE_API_BASE}/messages",
-                    headers=self._headers,
-                    json=payload,
-                )
-                resp.raise_for_status()
-                body = resp.json()
-                usage = body.get("usage", {})
-                self._session_input_tokens  += usage.get("input_tokens", 0)
-                self._session_output_tokens += usage.get("output_tokens", 0)
-                self._session_calls         += 1
-                return body["content"][0]["text"]
-            except httpx.HTTPStatusError as exc:
-                status = exc.response.status_code
-                # 402 = credits exhausted — not retryable, surface immediately
-                if status == 402:
-                    raise ClaudeCreditsExhaustedError(
-                        "Anthropic API credits exhausted (HTTP 402). "
-                        "Top up your account and clear the flag in the dashboard."
-                    ) from exc
-                # Billing errors can also come as 400 with a specific error type
-                if status == 400:
-                    try:
-                        body = exc.response.json()
-                        err_type = body.get("error", {}).get("type", "")
-                        err_msg  = body.get("error", {}).get("message", "")
-                    except Exception:
-                        err_type, err_msg = "", ""
-                    if "billing" in err_type or "credit" in err_msg.lower():
-                        raise ClaudeCreditsExhaustedError(
-                            f"Anthropic API billing error: {err_msg}"
-                        ) from exc
-                # 529 = overloaded; 429 = rate-limited — both are retryable
-                if status in (429, 529) and delay is not None:
-                    logger.debug(
-                        "Claude %d on attempt %d, retrying in %.0fs",
-                        status, attempt, delay,
-                    )
-                    last_exc = exc
-                    time.sleep(delay)
-                    continue
-                raise
-            except Exception as exc:
-                last_exc = exc
-                if delay is None:
-                    break
-                logger.debug(
-                    "Claude attempt %d failed (%s), retrying in %.0fs",
-                    attempt, exc, delay,
-                )
-                time.sleep(delay)
-
-        raise RuntimeError(
-            f"Claude request failed after {len(_RETRY_DELAYS) + 1} attempts"
-        ) from last_exc
-
-    @property
-    def session_usage(self) -> dict:
-        """Accumulated token usage for this client instance."""
-        return {
-            "model":         self._model,
-            "input_tokens":  self._session_input_tokens,
-            "output_tokens": self._session_output_tokens,
-            "calls":         self._session_calls,
-        }
-
-    def complete(self, prompt: str, system: str | None = None, temperature: float | None = None) -> str:
-        return self._call(
-            messages=[{"role": "user", "content": prompt}],
-            system=system,
-            temperature=temperature if temperature is not None else 0.7,
-        )
-
-    def complete_structured(self, prompt: str, schema: dict, temperature: float = 0.0) -> dict:
-        """Return a dict matching schema.
-
-        Uses assistant prefill ``{`` to force JSON output from the first token.
-        The API continues from where the prefill ends, so we prepend ``{`` before
-        parsing.
-        """
-        system = (
-            "You are a structured-output assistant. "
-            "Respond ONLY with valid JSON matching this schema:\n"
-            + json.dumps(schema, indent=2)
-            + "\nDo not include any text outside the JSON object."
-        )
-        messages = [
-            {"role": "user", "content": prompt},
-            {"role": "assistant", "content": "{"},  # prefill — forces JSON start
-        ]
-        continuation = self._call(messages, system=system, temperature=temperature)
-        raw = "{" + continuation
-
-        # Strip markdown code fences if the model wrapped the JSON anyway
-        raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
-        raw = re.sub(r"\s*```$", "", raw)
-
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError:
-            # Last resort: extract the outermost JSON object
-            match = re.search(r"\{.*\}", raw, re.DOTALL)
-            if match:
-                return json.loads(match.group())
-            raise ValueError(f"Claude returned non-JSON: {raw[:200]!r}")
-
-    def close(self) -> None:
-        self._http.close()
-
-    def __enter__(self) -> "ClaudeClient":
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-
-# ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
 
-def build_llm_client(config, credentials_store=None, db=None) -> "LLMClient | ClaudeClient | None":
-    """Build the best available LLM client.
+def build_local_llm_client(config, credentials_store=None) -> "GroqClient | LLMClient | None":
+    """Build the best available grader LLM client.
 
     Priority:
-      1. Claude Haiku (Anthropic API) — if ``anthropic_api_key`` is in CredentialsStore
-         AND ``llm.claude_credits_exhausted`` is not set in the DB.
-      2. Local Ollama               — if reachable at config.llm.base_url
-      3. None                       — LLM features disabled
-
-    ``credentials_store`` is optional; a fresh CredentialsStore() is used when omitted.
-    ``db`` is optional; when supplied, the ``llm.claude_credits_exhausted`` setting is
-    checked before attempting Claude so exhausted runs skip straight to Ollama.
+      1. Groq (llama-3.3-70b-versatile) — if ``groq_api_key`` is set. The 70B
+         model grades significantly more accurately than a local 7B, and grading
+         call volume is low enough that free-tier rate limits are not a concern.
+      2. Local Ollama — fallback when no Groq key is configured.
+      3. None — callers fall back to the main LLM client.
     """
     from envoy.credentials.store import CredentialsStore
 
     creds = credentials_store or CredentialsStore()
-    api_key = creds.get("anthropic_api_key")
-    if api_key:
-        # Skip Claude if credits were previously flagged as exhausted
-        credits_exhausted = False
-        if db is not None:
-            try:
-                credits_exhausted = bool(db.get_setting("llm.claude_credits_exhausted", False))
-            except Exception:
-                pass
+    groq_key = creds.get("groq_api_key")
+    if groq_key:
+        logger.info(
+            "Grader LLM: using Groq (%s)",
+            _GROQ_MODEL,
+            extra={"phase": "llm", "action": "grader_init", "backend": "groq", "model": _GROQ_MODEL},
+        )
+        return GroqClient(groq_key)
 
-        if credits_exhausted:
-            logger.warning(
-                "LLM: Claude credits marked exhausted — skipping Claude, falling back to Ollama. "
-                "Clear the flag in the dashboard once credits are replenished.",
-                extra={"phase": "llm", "action": "client_init", "backend": "claude_skipped"},
-            )
-        else:
-            logger.info(
-                "LLM: using Claude Haiku via Anthropic API",
-                extra={"phase": "llm", "action": "client_init", "backend": "claude", "model": _CLAUDE_MODEL},
-            )
-            return ClaudeClient(api_key)
+    try:
+        httpx.get(config.llm.base_url + "/api/tags", timeout=3.0)
+        logger.info(
+            "Grader LLM: using local Ollama (%s)",
+            config.llm.model,
+            extra={"phase": "llm", "action": "grader_init", "backend": "ollama", "model": config.llm.model},
+        )
+        return LLMClient(config.llm.base_url, config.llm.model)
+    except Exception:
+        logger.warning(
+            "Grader LLM: Ollama unreachable — graders will use main LLM client",
+            extra={"phase": "llm", "action": "grader_init", "backend": "none"},
+        )
+        return None
 
-    # Fall back to local Ollama
+
+def build_llm_client(config, credentials_store=None, db=None) -> "GroqClient | LLMClient | None":
+    """Build the best available LLM client.
+
+    Priority:
+      1. Groq (llama-3.3-70b-versatile) — if ``groq_api_key`` is in CredentialsStore
+      2. Local Ollama                    — if reachable at config.llm.base_url
+      3. None                            — LLM features disabled
+
+    ``credentials_store`` is optional; a fresh CredentialsStore() is used when omitted.
+    ``db`` is retained for call-site compatibility but is no longer used.
+    """
+    from envoy.credentials.store import CredentialsStore
+
+    creds = credentials_store or CredentialsStore()
+    groq_key = creds.get("groq_api_key")
+    if groq_key:
+        logger.info(
+            "LLM: using Groq (%s)",
+            _GROQ_MODEL,
+            extra={"phase": "llm", "action": "client_init", "backend": "groq", "model": _GROQ_MODEL},
+        )
+        return GroqClient(groq_key)
+
     try:
         httpx.get(config.llm.base_url + "/api/tags", timeout=3.0)
         logger.info(
@@ -392,7 +393,7 @@ def build_llm_client(config, credentials_store=None, db=None) -> "LLMClient | Cl
         return LLMClient(config.llm.base_url, config.llm.model)
     except Exception:
         logger.warning(
-            "LLM: Ollama unreachable and no Anthropic API key — LLM features disabled",
+            "LLM: Ollama unreachable and no Groq API key — LLM features disabled",
             extra={"phase": "llm", "action": "client_init", "backend": "none"},
         )
         return None

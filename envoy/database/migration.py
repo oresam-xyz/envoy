@@ -161,6 +161,14 @@ def apply_migration(db_path: Path) -> None:
         if "salary_currency" not in existing_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN salary_currency TEXT")
 
+        # Salary converted to candidate's preferred currency
+        if "salary_min_converted" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN salary_min_converted INTEGER")
+        if "salary_max_converted" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN salary_max_converted INTEGER")
+        if "salary_converted_currency" not in existing_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN salary_converted_currency TEXT")
+
         # Phase 10g: cross-source duplicate detection
         if "posted_at" not in existing_cols:
             conn.execute("ALTER TABLE jobs ADD COLUMN posted_at TEXT")
@@ -1070,6 +1078,29 @@ def apply_llm_queue_migration(db_path: Path) -> None:
             CREATE INDEX IF NOT EXISTS idx_llm_task_queue_status
                 ON llm_task_queue (status);
         """)
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_quality_grades_migration(db_path)
+
+
+def apply_quality_grades_migration(db_path: Path) -> None:
+    """Add quality_grades_json column to applications.
+
+    Stores LLM grader results (summary + cover letter pass/fail + violations)
+    produced during resume tailoring and cover letter generation.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {r[1] for r in conn.execute("PRAGMA table_info(applications)")}
+        if "quality_grades_json" not in existing:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN quality_grades_json TEXT"
+            )
         conn.commit()
     finally:
         conn.close()

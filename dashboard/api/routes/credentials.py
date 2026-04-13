@@ -25,7 +25,7 @@ _KNOWN_CREDENTIALS: list[dict[str, str]] = [
     {"key": "offerzen_password",             "label": "Password",         "category": "Job Boards"},
     {"key": "github_token",                  "label": "Personal Access Token", "category": "GitHub"},
     {"key": "gitlab_token",                  "label": "Personal Access Token", "category": "GitLab"},
-    {"key": "anthropic_api_key",             "label": "API Key",               "category": "LLM (Anthropic)"},
+    {"key": "groq_api_key",                  "label": "API Key",               "category": "LLM (Groq)"},
 ]
 
 _KNOWN_KEYS: set[str] = {c["key"] for c in _KNOWN_CREDENTIALS}

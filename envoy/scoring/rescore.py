@@ -30,7 +30,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     import httpx as _httpx
 
     from envoy.candidate.profile import load_profile
-    from envoy.candidate.salary import compute_and_store_floor_conversions, refresh_due
+    from envoy.candidate.salary import compute_and_store_floor_conversions, refresh_due, update_job_salary_conversions
     from envoy.llm.client import build_llm_client, GroqClient, LLMClient
     from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash, pre_filter_job_llm
     from envoy.scoring.disqualifiers import check_disqualifiers
@@ -43,6 +43,10 @@ def rescore_stale(config, db, force: bool = False) -> dict:
 
     if refresh_due(db):
         compute_and_store_floor_conversions(profile, db)
+    else:
+        # Floor conversions are fresh but job converted salaries may be stale
+        # (e.g. new jobs discovered since last refresh, or force=True rescore)
+        update_job_salary_conversions(profile, db)
 
     c_hash = candidate_fit_hash(profile, weights=config.scoring.weights)
     ttl = config.scoring.score_ttl_days
@@ -137,15 +141,20 @@ def rescore_stale(config, db, force: bool = False) -> dict:
             else:
                 # Stage 1: local pre-filter (only when Groq is the scorer)
                 if use_prefilter and not pre_filter_job_llm(job, profile, prefilter_llm):
+                    _iw = float(getattr(config.scoring.weights, "interview_weight", 0.7))
                     breakdown = {
-                        "final_score":     0.1,
-                        "fit_score":       0.1,
-                        "interview_score": 0.1,
-                        "status":          "active",
+                        "final_score":      0.1,
+                        "fit_score":        0.1,
+                        "interview_score":  0.1,
+                        "interview_weight": round(_iw, 2),
+                        "status":           "active",
                         "disqualify_reason": None,
-                        "llm_reasoning":   "pre-filter: rejected by local model",
-                        "fit_reasoning":   "pre-filter: rejected by local model",
-                        "signals":         [],
+                        "llm_reasoning":    "pre-filter: rejected by local model",
+                        "fit_reasoning":    "pre-filter: rejected by local model",
+                        "signals": [
+                            {"name": "fit_score",       "value": 0.1, "weight": round(1.0-_iw,2), "contributed": True, "note": "pre-filter"},
+                            {"name": "interview_score", "value": 0.1, "weight": round(_iw,2),     "contributed": True, "note": "pre-filter"},
+                        ],
                     }
                     db.update_job_score(
                         row["id"], 0.1, breakdown, "active", None,
@@ -171,15 +180,34 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                     contract_length=result.get("contract_length"),
                     inside_ir35=result.get("inside_ir35"),
                 )
+                iw = float(getattr(config.scoring.weights, "interview_weight", 0.7))
+                fit_score = result.get("fit_score") or 0.0
+                interview_score = result.get("interview_score") or 0.0
                 breakdown = {
-                    "final_score":       result["score"],
-                    "fit_score":         result.get("fit_score"),
-                    "interview_score":   result.get("interview_score"),
-                    "status":            "active",
+                    "final_score":      result["score"],
+                    "fit_score":        fit_score,
+                    "interview_score":  interview_score,
+                    "interview_weight": round(iw, 2),
+                    "status":           "active",
                     "disqualify_reason": None,
-                    "llm_reasoning":     result.get("interview_reasoning", result["reasoning"]),
-                    "fit_reasoning":     result.get("fit_reasoning", ""),
-                    "signals":           [],
+                    "llm_reasoning":    result.get("interview_reasoning", result.get("reasoning", "")),
+                    "fit_reasoning":    result.get("fit_reasoning", ""),
+                    "signals": [
+                        {
+                            "name":        "fit_score",
+                            "value":       round(fit_score, 2),
+                            "weight":      round(1.0 - iw, 2),
+                            "contributed": True,
+                            "note":        result.get("fit_reasoning", ""),
+                        },
+                        {
+                            "name":        "interview_score",
+                            "value":       round(interview_score, 2),
+                            "weight":      round(iw, 2),
+                            "contributed": True,
+                            "note":        result.get("interview_reasoning", result.get("reasoning", "")),
+                        },
+                    ],
                 }
                 db.update_job_score(
                     row["id"], result["score"], breakdown, "active", None,

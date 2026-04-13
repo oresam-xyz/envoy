@@ -137,9 +137,8 @@ function fmtDate(iso: string | null): string {
 }
 
 function fmtSalary(min: number | null, max: number | null, currency: string | null): string {
-  if (!min && !max) return '—'
-  const c = currency ?? 'USD'
-  const fmt = (n: number) => `${c} ${(n / 1000).toFixed(0)}k`
+  if (!min && !max) return 'No salary'
+  const fmt = (n: number) => currency ? `${currency} ${(n / 1000).toFixed(0)}k` : `${(n / 1000).toFixed(0)}k`
   if (min && max) return `${fmt(min)} – ${fmt(max)}`
   if (min) return `${fmt(min)}+`
   return `up to ${fmt(max!)}`
@@ -200,6 +199,12 @@ async function openByJobId(jobId: number) {
     }
   } finally {
     panelLoading.value = false
+  }
+}
+
+function onScoreUpdated(breakdown: import('../types').ScoreBreakdown) {
+  if (selectedJob.value) {
+    selectedJob.value = { ...selectedJob.value, score: breakdown.final_score ?? selectedJob.value.score, score_breakdown: breakdown }
   }
 }
 
@@ -581,7 +586,11 @@ onMounted(async () => {
             <span v-if="selectedJob.location" class="text-gray-500">{{ selectedJob.location }}</span>
           </div>
           <div class="flex items-center gap-3 mt-1">
-            <span class="text-gray-400 font-mono text-xs">{{ fmtSalary(selectedJob.salary_min, selectedJob.salary_max, selectedJob.currency) }}</span>
+            <span class="text-gray-400 font-mono text-xs">{{ fmtSalary(
+              selectedJob.salary_min_converted ?? selectedJob.salary_min,
+              selectedJob.salary_max_converted ?? selectedJob.salary_max,
+              selectedJob.salary_converted_currency ?? selectedJob.currency
+            ) }}</span>
             <span
               v-if="selectedJob.role_type && selectedJob.role_type !== 'unknown'"
               class="inline-block rounded px-2 py-0.5 text-xs font-mono"
@@ -685,7 +694,13 @@ onMounted(async () => {
           <!-- Score breakdown -->
           <div v-if="selectedJob.score_breakdown">
             <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-2">Score Breakdown</h4>
-            <ScoreBreakdown :breakdown="selectedJob.score_breakdown" />
+            <ScoreBreakdown
+              :breakdown="selectedJob.score_breakdown"
+              :quality-grades="selectedApp?.quality_grades ?? null"
+              :job-id="selectedJob.id"
+              :source="selectedJob.source"
+              @score-updated="onScoreUpdated"
+            />
           </div>
 
           <!-- Company -->

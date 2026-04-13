@@ -69,6 +69,7 @@ class LeverATSAdapter(ATSAdapter):
     """
 
     can_auto_submit = True
+    source_name = "lever"
 
     def detect(self, apply_url: str) -> bool:
         return "jobs.lever.co" in apply_url

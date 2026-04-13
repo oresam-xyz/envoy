@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel
 
 from envoy.database.tracker import DatabaseTracker
 from ..deps import get_db
@@ -48,6 +49,9 @@ def _row_to_job_summary(row) -> dict[str, Any]:
         "salary_min": row["salary_min"],
         "salary_max": row["salary_max"],
         "currency": row["salary_currency"] if "salary_currency" in keys else None,
+        "salary_min_converted": row["salary_min_converted"] if "salary_min_converted" in keys else None,
+        "salary_max_converted": row["salary_max_converted"] if "salary_max_converted" in keys else None,
+        "salary_converted_currency": row["salary_converted_currency"] if "salary_converted_currency" in keys else None,
         "score": row["score"],
         "ats_type": row["ats_type"],
         "apply_url": row["apply_url"],
@@ -213,7 +217,10 @@ async def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
         "remote": remote,
         "salary_min": row["salary_min"],
         "salary_max": row["salary_max"],
-        "currency": None,
+        "currency": row["salary_currency"],
+        "salary_min_converted": row["salary_min_converted"],
+        "salary_max_converted": row["salary_max_converted"],
+        "salary_converted_currency": row["salary_converted_currency"],
         "score": row["score"],
         "ats_type": row["ats_type"],
         "apply_url": row["apply_url"],
@@ -227,6 +234,69 @@ async def get_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
         "company": company,
         "application": application,
     }
+
+
+class ScoreOverride(BaseModel):
+    fit_score: float
+    interview_score: float
+
+
+@router.put("/{job_id}/score")
+def override_job_score(
+    job_id: int,
+    body: ScoreOverride,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Override fit_score and interview_score for a job and recalculate final_score.
+
+    Uses the existing interview_weight from the stored breakdown (default 0.7).
+    Persists the new scores and returns the updated breakdown.
+    """
+    row = db.get_job(job_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    fit = max(0.0, min(1.0, body.fit_score))
+    interview = max(0.0, min(1.0, body.interview_score))
+
+    existing: dict = {}
+    if row["score_breakdown"]:
+        try:
+            existing = json.loads(row["score_breakdown"])
+        except Exception:
+            pass
+
+    iw = float(existing.get("interview_weight", 0.7))
+    new_final = round(fit * (1.0 - iw) + interview * iw, 2)
+
+    existing.update({
+        "fit_score":        fit,
+        "interview_score":  interview,
+        "final_score":      new_final,
+        "interview_weight": round(iw, 2),
+        "signals": [
+            {
+                "name":        "fit_score",
+                "value":       round(fit, 2),
+                "weight":      round(1.0 - iw, 2),
+                "contributed": True,
+                "note":        existing.get("fit_reasoning", ""),
+            },
+            {
+                "name":        "interview_score",
+                "value":       round(interview, 2),
+                "weight":      round(iw, 2),
+                "contributed": True,
+                "note":        existing.get("llm_reasoning", ""),
+            },
+        ],
+    })
+    db.update_job_score(
+        job_id, new_final, existing,
+        existing.get("status", "active"),
+        existing.get("disqualify_reason"),
+    )
+    return {"score": new_final, "score_breakdown": existing}
 
 
 @router.post("/{job_id}/prepare")
@@ -255,6 +325,39 @@ async def prepare_application(job_id: int, request: Request, db: DatabaseTracker
             status_code=409,
             detail=f"Job already has an application in state '{existing['state']}'",
         )
+
+    # Guard: per-company cap — check the same limit enforced by the orchestrator
+    job_meta = conn.execute(
+        "SELECT company, source FROM jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    if job_meta:
+        _recruiter_sources = DatabaseTracker._RECRUITER_SOURCES
+        company = job_meta["company"]
+        source = job_meta["source"] or ""
+        if company and source not in _recruiter_sources:
+            cap_row = conn.execute(
+                "SELECT value FROM settings WHERE key = 'limits.max_per_company'"
+            ).fetchone()
+            import json as _json
+            max_per_company: int = _json.loads(cap_row["value"]) if cap_row else 1
+            if max_per_company > 0:
+                count_row = conn.execute(
+                    """
+                    SELECT COUNT(*) AS n
+                    FROM applications a
+                    JOIN jobs j ON a.job_id = j.id
+                    WHERE j.company = ?
+                      AND a.state IN ('submitted', 'awaiting_approval')
+                      AND a.last_updated >= datetime('now', '-30 days')
+                    """,
+                    (company,),
+                ).fetchone()
+                existing_count = count_row["n"] if count_row else 0
+                if existing_count >= max_per_company:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Per-company cap reached: already have {existing_count} application(s) for '{company}' in the last 30 days (limit={max_per_company})",
+                    )
 
     job_row = conn.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
     if job_row is None:

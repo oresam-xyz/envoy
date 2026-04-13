@@ -31,6 +31,9 @@ export interface Overview {
     salary_min: number | null
     salary_max: number | null
     currency: string | null
+    salary_min_converted: number | null
+    salary_max_converted: number | null
+    salary_converted_currency: string | null
     remote: boolean
     source: string
     role_type: string | null
@@ -74,6 +77,9 @@ export interface JobSummary {
   salary_min: number | null
   salary_max: number | null
   currency: string | null
+  salary_min_converted: number | null
+  salary_max_converted: number | null
+  salary_converted_currency: string | null
   score: number | null
   ats_type: string | null
   apply_url: string | null
@@ -98,10 +104,25 @@ export interface ScoreBreakdown {
   company_score: number | null
   job_score: number | null
   final_score: number | null
+  fit_score: number | null
+  interview_score: number | null
+  interview_weight: number | null
+  fit_reasoning: string | null
   status: string
   disqualify_reason: string | null
   signals: SignalResult[]
   llm_reasoning: string | null
+}
+
+export interface QualityGrade {
+  passed: boolean
+  attempts: number
+  violation: string | null
+}
+
+export interface QualityGrades {
+  summary?: QualityGrade
+  cover_letter?: QualityGrade
 }
 
 export interface RiskSignal {
@@ -190,6 +211,7 @@ export interface ApplicationDetail extends ApplicationSummary {
   cover_letter: string | null
   submitted_answers: SubmittedAnswer[] | null
   tailored_cv: Record<string, unknown> | null
+  quality_grades: QualityGrades | null
 }
 
 export interface EmailLog {

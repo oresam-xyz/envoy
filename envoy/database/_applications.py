@@ -1,0 +1,346 @@
+from __future__ import annotations
+import json
+import sqlite3
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING
+
+from envoy.database._utils import _now
+
+
+ApplicationStatus = str  # "discovered" | "applied" | "rejected" | "responded" | "interviewing" | "offer"
+VALID_STATUSES = {"discovered", "applied", "rejected", "responded", "interviewing", "offer"}
+
+# Phase 4 application flow states (separate from VALID_STATUSES above).
+# Transitions are forward-only: pending → form_fetched → (needs_input | ready_to_submit) → submitted
+# Phase 5b adds post-submission states driven by email classification.
+ApplicationState = str
+VALID_APPLICATION_STATES = {
+    "pending", "form_fetched", "needs_input", "ready_to_submit", "submitted",
+    # Phase 4g — manual approve mode
+    "awaiting_approval",
+    # Post-submission (Phase 5b — email-driven)
+    "rejected", "interview_scheduled", "assessment_sent", "offer_received",
+    # No adapter matched apply_url — surfaced in dashboard for manual follow-up
+    "unknown_ats",
+}
+_STATE_TRANSITIONS: dict[str, set[str]] = {
+    "pending":              {"form_fetched", "unknown_ats", "rejected"},
+    "form_fetched":         {"needs_input", "ready_to_submit"},
+    "needs_input":          {"ready_to_submit", "form_fetched"},
+    "ready_to_submit":      {"submitted", "awaiting_approval"},
+    "awaiting_approval":    {"submitted", "rejected"},
+    "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
+    "assessment_sent":      {"rejected", "interview_scheduled"},
+    "interview_scheduled":  {"rejected", "offer_received"},
+    "unknown_ats":          {"rejected"},
+}
+
+
+class _ApplicationsMixin:
+    if TYPE_CHECKING:
+        _conn: sqlite3.Connection
+
+    def create_application(
+        self,
+        job_id: int,
+        *,
+        status: ApplicationStatus = "discovered",
+        resume_version: str | None = None,
+        cover_letter: str | None = None,
+        adapter_used: str | None = None,
+        notes: str | None = None,
+    ) -> int:
+        """Create a new application record. Returns the application id."""
+        if status not in VALID_STATUSES:
+            raise ValueError(f"Invalid status: {status!r}. Must be one of {VALID_STATUSES}")
+        now = _now()
+        cur = self._conn.execute(
+            """
+            INSERT INTO applications
+                (job_id, status, last_updated, resume_version, cover_letter, adapter_used, notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (job_id, status, now, resume_version, cover_letter, adapter_used, notes),
+        )
+        app_id = cur.lastrowid
+        self._conn.execute(
+            "INSERT INTO status_history (application_id, status, changed_at, notes) VALUES (?, ?, ?, ?)",
+            (app_id, status, now, notes),
+        )
+        self._conn.commit()
+        return app_id
+
+    def update_application_status(
+        self,
+        application_id: int,
+        status: ApplicationStatus,
+        *,
+        notes: str | None = None,
+    ) -> None:
+        """Update application status and append a status_history row."""
+        if status not in VALID_STATUSES:
+            raise ValueError(f"Invalid status: {status!r}. Must be one of {VALID_STATUSES}")
+        now = _now()
+        self._conn.execute(
+            "UPDATE applications SET status = ?, last_updated = ? WHERE id = ?",
+            (status, now, application_id),
+        )
+        self._conn.execute(
+            "INSERT INTO status_history (application_id, status, changed_at, notes) VALUES (?, ?, ?, ?)",
+            (application_id, status, now, notes),
+        )
+        self._conn.commit()
+
+    def get_application(self, application_id: int) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE id = ?", (application_id,)
+        ).fetchone()
+
+    def save_quality_grades(self, app_id: int, grades: dict) -> None:
+        """Persist application quality grades (summary + cover letter grader results)."""
+        self._conn.execute(
+            "UPDATE applications SET quality_grades_json = ? WHERE id = ?",
+            (json.dumps(grades), app_id),
+        )
+        self._conn.commit()
+
+    def set_application_blocked(
+        self, app_id: int, from_state: str, reason: str
+    ) -> None:
+        """Transition an application to ats_blocked, recording where it came from."""
+        self._conn.execute(
+            """UPDATE applications
+               SET state = 'ats_blocked',
+                   blocked_from_state = ?,
+                   blocked_at = ?,
+                   block_reason = ?
+               WHERE id = ?""",
+            (from_state, datetime.now(timezone.utc).isoformat(), reason[:500], app_id),
+        )
+        self._conn.commit()
+
+    def reset_application_from_blocked(self, app_id: int) -> str | None:
+        """Reset an ats_blocked application to its pre-block state.
+
+        Returns the target state string, or None if blocked_from_state is unset.
+        """
+        row = self._conn.execute(
+            "SELECT blocked_from_state FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        if not row or not row["blocked_from_state"]:
+            return None
+        target = row["blocked_from_state"]
+        self._conn.execute(
+            "UPDATE applications"
+            " SET state = ?, blocked_from_state = NULL, blocked_at = NULL, block_reason = NULL"
+            " WHERE id = ?",
+            (target, app_id),
+        )
+        self._conn.commit()
+        return target
+
+    def get_pending_applications(self) -> list[sqlite3.Row]:
+        """Return applications not yet in a terminal state (rejected/offer)."""
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE status NOT IN ('rejected', 'offer') ORDER BY last_updated ASC"
+        ).fetchall()
+
+    def get_status_history(self, application_id: int) -> list[sqlite3.Row]:
+        return self._conn.execute(
+            "SELECT * FROM status_history WHERE application_id = ? ORDER BY changed_at ASC",
+            (application_id,),
+        ).fetchall()
+
+    def get_application_by_thread_id(self, thread_id: str) -> sqlite3.Row | None:
+        """Return an application linked to this Gmail thread_id, or None."""
+        return self._conn.execute(
+            "SELECT * FROM applications WHERE gmail_thread_id = ?", (thread_id,)
+        ).fetchone()
+
+    def get_all_applications(self) -> list[sqlite3.Row]:
+        """Return all application rows (id + full row). Used by the email monitor
+        to reverse hashed +alias tags without a dedicated lookup column."""
+        return self._conn.execute("SELECT * FROM applications").fetchall()
+
+    def update_application_email_status(
+        self,
+        app_id: int,
+        gmail_thread_id: str | None,
+        email_status: str,
+        last_email_at: str,
+    ) -> None:
+        """Update email-related fields on an application row."""
+        self._conn.execute(
+            """
+            UPDATE applications
+            SET gmail_thread_id = COALESCE(?, gmail_thread_id),
+                email_status    = ?,
+                last_email_at   = ?
+            WHERE id = ?
+            """,
+            (gmail_thread_id, email_status, last_email_at, app_id),
+        )
+        self._conn.commit()
+
+    def get_needs_input_applications(self) -> list[sqlite3.Row]:
+        """Return application rows in state 'needs_input', joined with job data."""
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, j.apply_url
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'needs_input'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+    def get_awaiting_approval_applications(self) -> list[sqlite3.Row]:
+        """Return all awaiting_approval applications joined with job details."""
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, a.cover_letter, a.submitted_form_json, a.tailored_cv_json,
+                   j.apply_url, j.source, j.ats_type, j.title, j.company
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'awaiting_approval'
+            ORDER BY a.id
+            """
+        ).fetchall()
+
+    def get_stalled_pending_applications(self) -> list[sqlite3.Row]:
+        """Return applications stuck at 'pending' state.
+
+        These arise when ATSMaintenanceError fires during get_form() — the runner
+        returns 'skipped' without advancing state, but get_applicable_jobs() then
+        filters the job out (it already has an application row).  The retry loop
+        must pick these up directly rather than waiting for a new application row.
+        """
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, j.apply_url
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'pending'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+    def update_application_state(
+        self,
+        application_id: int,
+        new_state: ApplicationState,
+        *,
+        external_id: str | None = None,
+        adapter: str | None = None,
+    ) -> None:
+        """Advance application to new_state. Raises ValueError on invalid transition.
+
+        Optionally persists external_id and adapter name (used when state = submitted).
+        """
+        if new_state not in VALID_APPLICATION_STATES:
+            raise ValueError(f"Unknown application state: {new_state!r}")
+        row = self._conn.execute(
+            "SELECT state FROM applications WHERE id = ?", (application_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Application {application_id} not found")
+        current = row["state"] if row["state"] else "pending"
+        if new_state not in _STATE_TRANSITIONS.get(current, set()):
+            raise ValueError(
+                f"Invalid state transition: {current!r} → {new_state!r}"
+            )
+        now = _now()
+        self._conn.execute(
+            "UPDATE applications SET state = ?, last_updated = ?"
+            " WHERE id = ?",
+            (new_state, now, application_id),
+        )
+        if external_id is not None:
+            self._conn.execute(
+                "UPDATE applications SET external_id = ? WHERE id = ?",
+                (external_id, application_id),
+            )
+        if adapter is not None:
+            self._conn.execute(
+                "UPDATE applications SET adapter = ? WHERE id = ?",
+                (adapter, application_id),
+            )
+        self._conn.commit()
+
+    def save_blocked_questions(
+        self,
+        application_id: int,
+        job_id: int,
+        questions: list[dict],
+    ) -> None:
+        """Persist a list of blocked question dicts to blocked_questions.
+
+        Each dict must have: question_label, field_type, required.
+        Optional keys: options_json, suggested_answer.
+        """
+        for q in questions:
+            self._conn.execute(
+                """
+                INSERT INTO blocked_questions
+                    (application_id, job_id, question_label, field_type,
+                     required, options_json, suggested_answer)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    application_id,
+                    job_id,
+                    q["question_label"],
+                    q["field_type"],
+                    int(q.get("required", True)),
+                    q.get("options_json"),
+                    q.get("suggested_answer"),
+                ),
+            )
+        self._conn.commit()
+
+    def get_blocked_questions(self, application_id: int) -> list[sqlite3.Row]:
+        """Return all blocked questions for an application."""
+        return self._conn.execute(
+            "SELECT * FROM blocked_questions WHERE application_id = ?"
+            " ORDER BY id ASC",
+            (application_id,),
+        ).fetchall()
+
+    def get_unresolved_blocked_questions(self, app_id: int) -> list[sqlite3.Row]:
+        """Return all pending blocked questions for app_id."""
+        return self._conn.execute(
+            """
+            SELECT bq.*
+            FROM blocked_questions bq
+            WHERE bq.application_id = ?
+              AND bq.status = 'pending'
+            """,
+            (app_id,),
+        ).fetchall()
+
+    def save_application_audit(
+        self,
+        application_id: int,
+        filled_form: "FilledForm",  # type: ignore[name-defined]
+        tailored_cv: dict | None,
+    ) -> None:
+        """Persist submitted form answers (with resolution metadata) and tailored CV JSON."""
+        from envoy.ats.schemas import FilledForm  # noqa: F401 — circular import guard
+
+        answers_data = [
+            {
+                "name": a.name,
+                "value": a.value,
+                "source": a.source,
+                "confidence": a.confidence,
+            }
+            for a in filled_form.answers
+        ]
+        form_json = json.dumps({"answers": answers_data})
+        cv_json = json.dumps(tailored_cv) if tailored_cv is not None else None
+
+        self._conn.execute(
+            "UPDATE applications SET submitted_form_json = ?, tailored_cv_json = ? WHERE id = ?",
+            (form_json, cv_json, application_id),
+        )
+        self._conn.commit()

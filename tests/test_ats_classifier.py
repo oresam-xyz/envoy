@@ -39,9 +39,9 @@ from envoy.discovery.ats_classifier import classify_ats, extract_board_token
         ("https://www.executiveplacements.com/cvs.asp?jobID=1277574", "executive_placements"),
         ("https://executiveplacements.com/login2.asp", "executive_placements"),
         ("https://www.jobplacements.com/Display_Job_Details_Full.asp?jobid=1277574", "executive_placements"),
-        # Unknown
-        ("https://example.com/careers/123", "unknown"),
-        ("https://careers.example.com/jobs/456", "unknown"),
+        # Unrecognised URLs → domain name (not "unknown"); blank URL → "unknown"
+        ("https://example.com/careers/123", "example.com"),
+        ("https://careers.example.com/jobs/456", "careers.example.com"),
         ("", "unknown"),
     ],
 )

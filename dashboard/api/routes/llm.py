@@ -1,42 +1,18 @@
-"""LLM status + queue endpoints.
+"""LLM queue endpoints.
 
-GET  /api/llm/status          — credits flag + queue count
-POST /api/llm/credits/clear   — clear the credits-exhausted flag (+ optionally the queue)
-GET  /api/llm/queue           — pending LLM tasks (paginated, max 200)
-DELETE /api/llm/queue         — discard all pending queue items
-DELETE /api/llm/queue/{id}    — discard a single queue item
+GET    /api/llm/queue        — pending LLM tasks (paginated, max 200)
+DELETE /api/llm/queue        — discard all pending queue items
+DELETE /api/llm/queue/{id}   — discard a single queue item
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from envoy.database.tracker import DatabaseTracker
 from ..deps import get_db
 
 router = APIRouter()
-
-
-@router.get("/status")
-def get_llm_status(db: DatabaseTracker = Depends(get_db)):
-    """Return Claude API credit status and pending queue count."""
-    credits_exhausted = bool(db.get_setting("llm.claude_credits_exhausted", False))
-    queue_count = db.get_llm_queue_count()
-    return {
-        "credits_exhausted": credits_exhausted,
-        "queue_count": queue_count,
-    }
-
-
-@router.post("/credits/clear")
-def clear_credits_flag(db: DatabaseTracker = Depends(get_db)):
-    """Clear the Claude credits-exhausted flag so the next run tries Claude again.
-
-    Optionally pass ``{"clear_queue": true}`` in the body to also discard pending
-    queue items (useful when the work is no longer relevant, e.g. after a long gap).
-    """
-    db.set_setting("llm.claude_credits_exhausted", False)
-    return {"ok": True, "message": "Claude credits flag cleared — next orchestrator run will retry Claude."}
 
 
 @router.get("/queue")

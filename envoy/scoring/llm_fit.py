@@ -53,6 +53,9 @@ _NON_SWE_DESC_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Freelancer/gig platforms — use "win probability" rubric instead of interview shortlist.
+_FREELANCER_SOURCES = frozenset({"freelancer", "twine", "truelancer", "upwork", "peopleperhour"})
+
 # Approximate USD exchange rates for micro-budget detection (Freelancer.com).
 # Used only for hard-cap logic — not displayed to users.
 _APPROX_USD_RATE: dict[str, float] = {
@@ -217,6 +220,49 @@ def _apply_hard_score_caps(
 # Skip LLM if the description is shorter than this — nothing useful to read
 _MIN_DESCRIPTION_LENGTH = 100
 
+# Characters of description sent to the pre-filter model — just enough for a
+# binary relevance decision; keeping this tiny is what makes the local 7B fast.
+_PRE_FILTER_DESC_CHARS = 300
+
+
+def pre_filter_job_llm(job, candidate, llm) -> bool:
+    """Fast local pre-filter: is this job at all relevant to the candidate?
+
+    Uses a minimal prompt so the local 7B model can answer reliably.
+    Fails open on any error — a false-positive costs one Groq call; a
+    false-negative silently drops a qualifying job.
+
+    Returns True  → pass to full scorer
+    Returns False → skip (scored at 0.1 with pre-filter note)
+    """
+    desc = (job.description or "").strip()
+    if len(desc) < _MIN_DESCRIPTION_LENGTH:
+        return True
+    try:
+        prompt = (
+            f"Job title: {job.title}\n"
+            f"Description (excerpt): {desc[:_PRE_FILTER_DESC_CHARS]}\n\n"
+            f"Candidate skills: {', '.join(candidate.skills or [])}\n\n"
+            "Is this job at least potentially relevant to this candidate? "
+            "Answer true if there is any reasonable chance of relevance. "
+            "Answer false only if it is clearly irrelevant (completely wrong field, "
+            "wrong technology stack with no overlap, or clearly not a software role)."
+        )
+        schema = {
+            "type": "object",
+            "properties": {"relevant": {"type": "boolean"}},
+            "required": ["relevant"],
+        }
+        result = llm.complete_structured(prompt=prompt, schema=schema)
+        return bool(result.get("relevant", True))
+    except Exception as exc:
+        logger.debug(
+            "pre_filter_job_llm: error for %r — failing open: %s",
+            getattr(job, "external_id", "?"), exc,
+        )
+        return True
+
+
 # Characters sent to the LLM. Signal density drops sharply after the first
 # section of any job description; keeping this bounded keeps prompts fast.
 _DESCRIPTION_CHAR_LIMIT = 4000
@@ -319,6 +365,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "fit_reasoning":       "",
         "interview_reasoning": "",
         "skills":              [],
+        "_transient_error":    False,  # True → caller should not persist scored_at
     }
 
     if not (candidate.skills or candidate.roles or getattr(candidate, "role_description", None)):
@@ -454,12 +501,63 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         currency = job.currency or ""
         salary_str = f"{lo}–{hi} {currency}".strip()
 
+    is_freelancer = getattr(job, "source", None) in _FREELANCER_SOURCES
+
     candidate_locations = getattr(candidate, "locations", None) or []
     remote_ok = getattr(candidate, "remote_ok", True)
     location_line = (
         f"  - Locations: {', '.join(candidate_locations)} | Remote ok: {remote_ok}"
         if candidate_locations else
         f"  - Remote ok: {remote_ok}"
+    )
+
+    task2_block = (
+        "═══ TASK 2 — WIN PROBABILITY ═══\n"
+        "Score 0.0–1.0: if this candidate submits a bid/proposal, what is the probability the client awards them the project?\n"
+        "Assess INDEPENDENTLY from fit. A strong fit candidate can still lose a bid.\n\n"
+        "Hard blockers (output 0.05 immediately):\n"
+        "  • Budget is unrealistically low for the stated scope\n"
+        "  • Scope is incoherent or so vague a serious proposal cannot be crafted\n"
+        "  • Work is not software development (design-only, manual labour, etc.)\n\n"
+        "Rubric:\n"
+        "  0.90  Clear scope, realistic budget, skills match is unambiguous\n"
+        "  0.75  Good scope and budget, solid match, moderate competition expected\n"
+        "  0.60  Reasonable project but some uncertainty (vague requirements or partial skills match)\n"
+        "  0.40  Budget tension or unclear scope, or skills only partly match the brief\n"
+        "  0.20  Significant mismatch between brief and candidate specialisation\n"
+        "  0.05  Hard blocker (see above)\n\n"
+        "Reduce for:\n"
+        "  • Vague or shifting requirements — client may award cheapest, not best fit\n"
+        "  • Budget far below market for the stated scope\n"
+        "  • Partial skills match — candidate can do some but not all required tasks\n"
+        "Increase for:\n"
+        "  • Rare/niche skill explicitly required that candidate has\n"
+        "  • Scope is precise and directly matches candidate's demonstrated expertise\n"
+        "Round to nearest 0.05.\n\n"
+        "NOTE: Competition saturation (bid/proposal count) is handled separately — do not factor it in.\n"
+    ) if is_freelancer else (
+        "═══ TASK 2 — INTERVIEW SCORE ═══\n"
+        "Score 0.0–1.0: if this candidate applied, what is the probability of a shortlist call?\n"
+        "Assess INDEPENDENTLY from fit. A strong fit candidate can still have low interview probability.\n\n"
+        "Hard blockers (output 0.05 immediately):\n"
+        "  • Role is on-site only AND the job city is not in the candidate's listed locations\n"
+        "  • Role is not what the title claims (description reveals QA, storage ops, non-dev work)\n\n"
+        "Rubric:\n"
+        "  0.95  Exceptional match — rare/specific skills explicitly called out, right level, no blockers\n"
+        "  0.85  Strong candidate — skills match well, right level, no meaningful blockers\n"
+        "  0.70  Good shot — solid match, one uncertainty but nothing fatal\n"
+        "  0.50  Competitive — decent fit but real screening risk\n"
+        "  0.30  Long shot — significant blocker present\n"
+        "  0.05  Hard blocker (see above)\n\n"
+        "Reduce within bands for:\n"
+        f"  • Title is Senior/Principal/Staff/Lead AND candidate has ≤5 YoE → significant reduction\n"
+        "  • Listing via a recruitment agency, not direct employer → small reduction\n"
+        "  • Stated salary below candidate floor → large reduction (they won't call)\n"
+        "  • Key skills confirmed absent from candidate list → reduction per missing skill\n"
+        "  • Timezone constraint that makes the remote arrangement impractical → moderate reduction\n"
+        "Increase within bands for:\n"
+        "  • Candidate has a rare/specific skill explicitly called out in the JD → small boost\n"
+        "Round to nearest 0.05.\n\n"
     )
 
     prompt = (
@@ -499,28 +597,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "  0.40  Partial overlap — wrong specialisation (e.g. data engineer vs backend) or multiple gaps\n"
         "  0.20  Significant mismatch — mostly wrong stack or wrong engineering discipline\n"
         "Round to nearest 0.05.\n\n"
-        "═══ TASK 2 — INTERVIEW SCORE ═══\n"
-        "Score 0.0–1.0: if this candidate applied, what is the probability of a shortlist call?\n"
-        "Assess INDEPENDENTLY from fit. A strong fit candidate can still have low interview probability.\n\n"
-        "Hard blockers (output 0.05 immediately):\n"
-        "  • Role is on-site only AND the job city is not in the candidate's listed locations\n"
-        "  • Role is not what the title claims (description reveals QA, storage ops, non-dev work)\n\n"
-        "Rubric:\n"
-        "  0.95  Exceptional match — rare/specific skills explicitly called out, right level, no blockers\n"
-        "  0.85  Strong candidate — skills match well, right level, no meaningful blockers\n"
-        "  0.70  Good shot — solid match, one uncertainty but nothing fatal\n"
-        "  0.50  Competitive — decent fit but real screening risk\n"
-        "  0.30  Long shot — significant blocker present\n"
-        "  0.05  Hard blocker (see above)\n\n"
-        "Reduce within bands for:\n"
-        f"  • Title is Senior/Principal/Staff/Lead AND candidate has ≤5 YoE → significant reduction\n"
-        "  • Listing via a recruitment agency, not direct employer → small reduction\n"
-        "  • Stated salary below candidate floor → large reduction (they won't call)\n"
-        "  • Key skills confirmed absent from candidate list → reduction per missing skill\n"
-        "  • Timezone constraint that makes the remote arrangement impractical → moderate reduction\n"
-        "Increase within bands for:\n"
-        "  • Candidate has a rare/specific skill explicitly called out in the JD → small boost\n"
-        "Round to nearest 0.05.\n\n"
+        f"{task2_block}"
         "═══ REMAINING TASKS ═══\n"
         "ROLE TYPE: use 'permanent' unless the description explicitly mentions contract, freelance, "
         "day rate, outside IR35, B2B, fixed term, or a specific engagement length. "
@@ -587,4 +664,4 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         }
     except Exception as exc:
         logger.warning("LLM analysis failed for job %r: %s", getattr(job, "external_id", "?"), exc)
-        return {**_FALLBACK, "reasoning": f"skipped: LLM error ({exc})"}
+        return {**_FALLBACK, "reasoning": f"skipped: LLM error ({exc})", "_transient_error": True}

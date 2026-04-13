@@ -107,6 +107,7 @@ class HireResolveATSAdapter(ATSAdapter):
     """
 
     can_auto_submit = True
+    source_name = "hire_resolve"
 
     def detect(self, apply_url: str) -> bool:
         """Return True for hireresolve.simplify.hr URLs."""

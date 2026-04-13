@@ -62,11 +62,13 @@ class ApplicationRunner:
         llm_client=None,
         notifier=None,
         config=None,
+        grader_llm_client=None,
     ) -> None:
         self._db = db
         self._candidate = candidate
         self._adapters = adapters
         self._llm = llm_client
+        self._grader_llm = grader_llm_client  # local Ollama for grading; falls back to _llm if None
         self._notifier = notifier
         self._config = config  # LimitsConfig (or any object with auto_submit_enabled attr)
 
@@ -249,6 +251,7 @@ class ApplicationRunner:
         _temp_pdf_path: Path | None = None
         _selected_projects: list[dict] = []
         _tailored_cv: dict | None = None
+        _quality_log: dict = {}  # collects grader results from tailor + cover letter
         try:
             if self._llm and self._candidate.resume_path:
                 structured = self._db.load_resume_structured()
@@ -262,7 +265,7 @@ class ApplicationRunner:
                     # not just the experience bullets extracted from the PDF.
                     if self._candidate.skills and "skills" not in structured:
                         structured = {**structured, "skills": self._candidate.skills}
-                    _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm)
+                    _tailored_cv = tailor(structured, job, None, _selected_projects, self._llm, grader_llm=self._grader_llm, quality_log=_quality_log)
                     # Tag the CV email with a hashed alias so replies link back to this application
                     if self._candidate.email:
                         from envoy.email.monitor import _app_alias_tag
@@ -317,7 +320,9 @@ class ApplicationRunner:
             _CONTENT_GENERATORS = {
                 "cover_letter": (
                     lambda: generate_cover_letter(
-                        job, None, self._candidate, _selected_projects, _tailored_cv, self._llm
+                        job, None, self._candidate, _selected_projects, _tailored_cv, self._llm,
+                        grader_llm=self._grader_llm,
+                        quality_log=_quality_log,
                     ),
                     "Cover letter",
                 ),
@@ -340,6 +345,8 @@ class ApplicationRunner:
                         (cover_letter_text, app_id),
                     )
                     self._db._conn.commit()
+                    if _quality_log:
+                        self._db.save_quality_grades(app_id, _quality_log)
                 except Exception as _gen_exc:
                     logger.warning(
                         "%s generation failed for job_id=%s", log_label, job_id, exc_info=True

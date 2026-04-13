@@ -37,6 +37,47 @@ def refresh_due(db: "DatabaseTracker") -> bool:
     return age >= _REFRESH_TTL_SECONDS
 
 
+def update_job_salary_conversions(
+    profile: "CandidateProfile",
+    db: "DatabaseTracker",
+) -> None:
+    """Convert every job's salary into the candidate's preferred currency and persist.
+
+    Safe to call repeatedly — overwrites existing converted values.
+    No-op if salary_currency is not set on the profile or no jobs have salary data.
+    """
+    from envoy.utils.currency import CurrencyConverter
+
+    cand_currency = (profile.salary_currency or "").upper()
+    if not cand_currency:
+        logger.debug("salary_currency not set on profile — skipping job salary conversion")
+        return
+
+    rows = db.get_jobs_with_salary()
+    if not rows:
+        logger.debug("No jobs with salary data — skipping job salary conversion")
+        return
+
+    converter = CurrencyConverter(db)
+    updated = 0
+    for row in rows:
+        job_currency = (row["salary_currency"] or "").upper()
+        if not job_currency:
+            continue
+        min_c = (
+            int(round(converter.convert(row["salary_min"], job_currency, cand_currency)))
+            if row["salary_min"] is not None else None
+        )
+        max_c = (
+            int(round(converter.convert(row["salary_max"], job_currency, cand_currency)))
+            if row["salary_max"] is not None else None
+        )
+        db.update_job_salary_converted(row["id"], min_c, max_c, cand_currency)
+        updated += 1
+
+    logger.info("Job salary conversions updated: %d rows → %s", updated, cand_currency)
+
+
 def compute_and_store_floor_conversions(
     profile: "CandidateProfile",
     db: "DatabaseTracker",
@@ -70,3 +111,4 @@ def compute_and_store_floor_conversions(
         "Salary floor conversions stored: %s",
         {k: round(v, 2) for k, v in result.items()},
     )
+    update_job_salary_conversions(profile, db)

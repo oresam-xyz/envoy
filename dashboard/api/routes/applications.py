@@ -499,7 +499,7 @@ async def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
         """
         SELECT a.id, a.job_id, a.state, a.external_id, a.applied_at,
                a.adapter, a.status, a.cover_letter,
-               a.submitted_form_json, a.tailored_cv_json,
+               a.submitted_form_json, a.tailored_cv_json, a.quality_grades_json,
                a.email_status, a.last_email_at,
                j.title AS job_title, j.apply_url,
                COALESCE(c.name, j.company) AS company_name
@@ -528,6 +528,13 @@ async def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
         except (json.JSONDecodeError, TypeError):
             pass
 
+    quality_grades = None
+    if row["quality_grades_json"]:
+        try:
+            quality_grades = json.loads(row["quality_grades_json"])
+        except (json.JSONDecodeError, TypeError):
+            pass
+
     return {
         "id": row["id"],
         "job_id": row["job_id"],
@@ -543,6 +550,7 @@ async def get_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
         "cover_letter": row["cover_letter"],
         "submitted_answers": submitted_answers,
         "tailored_cv": tailored_cv,
+        "quality_grades": quality_grades,
     }
 
 

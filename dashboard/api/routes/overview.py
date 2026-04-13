@@ -196,8 +196,9 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         dict(r) for r in conn.execute(
             f"""
             SELECT j.id, j.title, COALESCE(c.name, j.company) AS company_name,
-                   j.score, j.salary_min, j.salary_max, j.salary_currency AS currency, j.remote,
-                   j.source, j.role_type
+                   j.score, j.salary_min, j.salary_max, j.salary_currency AS currency,
+                   j.salary_min_converted, j.salary_max_converted, j.salary_converted_currency,
+                   j.remote, j.source, j.role_type
             FROM jobs j
             LEFT JOIN companies c ON j.company_id = c.id
             WHERE j.score >= ? AND j.status = 'active' {_xs_j}

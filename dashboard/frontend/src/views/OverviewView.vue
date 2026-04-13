@@ -134,35 +134,6 @@ const skillsMax = computed(() =>
   Math.max(...missingSkills.value.map(s => s.count), 1)
 )
 
-// LLM credits exhaustion banner
-const llmCreditsExhausted = ref(false)
-const llmQueueCount = ref(0)
-const clearingCredits = ref(false)
-
-async function fetchLlmStatus() {
-  try {
-    const res = await fetch('/api/llm/status')
-    if (!res.ok) return
-    const d = await res.json()
-    llmCreditsExhausted.value = d.credits_exhausted
-    llmQueueCount.value = d.queue_count
-  } catch { /* ignore — LLM status is non-critical */ }
-}
-fetchLlmStatus()
-
-async function clearCreditsFlag() {
-  if (clearingCredits.value) return
-  clearingCredits.value = true
-  try {
-    await fetch('/api/llm/credits/clear', { method: 'POST' })
-    llmCreditsExhausted.value = false
-  } catch (e) {
-    console.error('Failed to clear credits flag:', e)
-  } finally {
-    clearingCredits.value = false
-  }
-}
-
 // Add-to-profile for skills gap
 const addedSkills = ref<Set<string>>(new Set())
 const addingSkill = ref<string | null>(null)
@@ -198,24 +169,6 @@ async function addSkill(skill: string) {
 
 <template>
   <div class="h-full overflow-y-auto p-6 space-y-6">
-    <!-- Claude credits exhausted banner -->
-    <div
-      v-if="llmCreditsExhausted"
-      class="flex items-center gap-3 bg-cyber-magenta/10 border border-cyber-magenta rounded px-4 py-3 text-sm"
-    >
-      <span class="text-cyber-magenta font-cyber font-semibold tracking-wide">
-        ⚠ Claude API credits exhausted — LLM scoring &amp; generation degraded
-        <span v-if="llmQueueCount > 0" class="ml-2 font-mono text-xs opacity-80">({{ llmQueueCount }} task{{ llmQueueCount === 1 ? '' : 's' }} queued)</span>
-      </span>
-      <button
-        class="ml-auto font-mono text-xs text-cyber-magenta hover:text-white border border-cyber-magenta/50 hover:border-cyber-magenta px-2 py-1 rounded transition-colors disabled:opacity-40"
-        :disabled="clearingCredits"
-        @click="clearCreditsFlag"
-      >
-        {{ clearingCredits ? 'Clearing…' : 'Mark resolved →' }}
-      </button>
-    </div>
-
     <!-- Blocked alert -->
     <div
       v-if="data && data.blocked_count > 0"

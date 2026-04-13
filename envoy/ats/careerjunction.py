@@ -72,6 +72,7 @@ class CareerJunctionATSAdapter(ATSAdapter):
     """
 
     can_auto_submit = True
+    source_name = "careerjunction"
 
     def __init__(self, browser: "BrowserManager") -> None:
         self._browser = browser

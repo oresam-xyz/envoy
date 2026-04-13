@@ -56,6 +56,7 @@ class FreelancerATSAdapter(ATSAdapter):
     """Adapter for Freelancer.com project listings."""
 
     can_auto_submit = True
+    source_name = "freelancer"
 
     def detect(self, apply_url: str) -> bool:
         return "freelancer.com/projects/" in (apply_url or "")

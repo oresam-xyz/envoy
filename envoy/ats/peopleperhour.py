@@ -85,6 +85,7 @@ class PeoplePerHourATSAdapter(ATSAdapter):
     """
 
     can_auto_submit = True
+    source_name = "peopleperhour"
 
     def __init__(
         self,

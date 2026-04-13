@@ -58,7 +58,7 @@ from envoy.database.migration import apply_migration, apply_llm_queue_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
 from envoy.enrichment.providers.contact_lookup import run_hn_contact_lookup
-from envoy.llm.client import build_llm_client, ClaudeCreditsExhaustedError
+from envoy.llm.client import build_llm_client, build_local_llm_client
 from envoy.logging_setup import setup_logging
 from envoy.discovery.adapters.hn_drafter import run_hn_outreach_drafts
 from envoy.scoring.rescore import rescore_stale
@@ -195,9 +195,12 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # LLM — Claude Haiku if API key set, local Ollama otherwise, None if neither available
-        # Pass db so build_llm_client can skip Claude when credits are flagged as exhausted.
+        # LLM — Groq if API key set, local Ollama otherwise, None if neither available
+        # Pass db so build_llm_client can skip Groq when credits are flagged as exhausted.
         self._llm = build_llm_client(config, self._credentials_store, db=db)
+        # Grader LLM — always local Ollama; graders don't need the 70B model and
+        # offloading them preserves Groq TPM for generation.
+        self._grader_llm = build_local_llm_client(config)
 
         # Browser + CAPTCHA infrastructure
         self._browser = BrowserManager(config)
@@ -209,15 +212,15 @@ class Orchestrator:
         _jobicy = JobicyATSAdapter(browser=self._browser, db=self._db)
         self._adapters = [
             MockBoardATSAdapter(),
-            GreenhouseAdapter(),
+            GreenhouseAdapter(browser=self._browser, gmail_client=self._gmail),
             LeverATSAdapter(),
             SmartRecruitersATSAdapter(self._browser),
             CareerJunctionATSAdapter(self._browser),
             ExecutivePlacementsATSAdapter(credentials_store=self._credentials_store),
-            PNetATSAdapter(),
+            PNetATSAdapter(browser=self._browser),
             EmergeATSAdapter(config=self._config, db=self._db),
             HireResolveATSAdapter(),
-            PeoplePerHourATSAdapter(),
+            PeoplePerHourATSAdapter(browser=self._browser, db=self._db),
             FreelancerATSAdapter(),
             TwineATSAdapter(),
             UpworkATSAdapter(),
@@ -330,6 +333,7 @@ class Orchestrator:
         discovery_summary: dict = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 0}
         scoring_summary: dict = {"rescored": 0, "disqualified": 0}
         retried = retry_failed = applied = needs_input = apply_failed = 0
+        sweep_submitted = sweep_failed = 0
 
         self._tracker.start_run(steps=steps)
         try:
@@ -475,6 +479,7 @@ class Orchestrator:
                         self._llm,
                         self._notifier,
                         config=self._config.limits,
+                        grader_llm_client=self._grader_llm,
                     )
 
                     if _should("retry"):
@@ -489,6 +494,23 @@ class Orchestrator:
                         if apply_failed:
                             self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
 
+                        # After each apply run, sweep any awaiting_approval apps that are
+                        # now eligible (e.g. auto-submit was toggled on between runs, or
+                        # were prepped while the setting was off).
+                        self._tracker.start_stage("sweep")
+                        sweep_submitted, sweep_failed = runner.sweep_awaiting_approval()
+                        if sweep_failed:
+                            self._tracker.add_error("sweep", f"{sweep_failed} sweep submission(s) failed")
+                        logger.info(
+                            "Awaiting-approval sweep complete",
+                            extra={
+                                "phase": "orchestrator",
+                                "action": "sweep",
+                                "submitted": sweep_submitted,
+                                "failed": sweep_failed,
+                            },
+                        )
+
             summary = {
                 **discovery_summary,
                 **scoring_summary,
@@ -497,12 +519,64 @@ class Orchestrator:
                 "applied": applied,
                 "needs_input": needs_input,
                 "apply_failed": apply_failed,
+                "sweep_submitted": sweep_submitted,
+                "sweep_failed": sweep_failed,
             }
             self._tracker.complete_run(summary)
             return summary
         except Exception as exc:
             self._tracker.fail_run(str(exc))
             raise
+
+    # ------------------------------------------------------------------
+    # Public sweep — used by dashboard background task on toggle
+    # ------------------------------------------------------------------
+
+    def sweep_awaiting_approval(self) -> tuple[int, int]:
+        """One-shot sweep of all awaiting_approval applications.
+
+        Instantiates a runner and submits any apps that are now eligible for
+        auto-submit.  Called by the dashboard background task when the
+        auto_submit_enabled setting is toggled on.
+
+        Returns (submitted, failed).
+        """
+        from envoy.candidate.profile import load_profile
+        candidate = load_profile(self._db)
+        if candidate is None:
+            logger.warning(
+                "sweep_awaiting_approval: no candidate profile — skipping",
+                extra={"phase": "orchestrator", "action": "sweep_no_profile"},
+            )
+            return 0, 0
+
+        if candidate.email:
+            from envoy.ats.email import EmailATSAdapter as _EmailATSAdapter
+            for a in self._adapters:
+                if isinstance(a, _EmailATSAdapter):
+                    a._candidate_email = candidate.email
+                    break
+
+        runner = ApplicationRunner(
+            self._db,
+            candidate,
+            self._adapters,
+            self._llm,
+            self._notifier,
+            config=self._config.limits,
+            grader_llm_client=self._grader_llm,
+        )
+        submitted, failed = runner.sweep_awaiting_approval()
+        logger.info(
+            "Background sweep complete",
+            extra={
+                "phase": "orchestrator",
+                "action": "sweep_complete",
+                "submitted": submitted,
+                "failed": failed,
+            },
+        )
+        return submitted, failed
 
     # ------------------------------------------------------------------
     # PPH notifications

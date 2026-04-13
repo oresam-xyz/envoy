@@ -13,17 +13,18 @@ import logging
 import re
 from typing import TYPE_CHECKING
 
+def _jaccard(a: str, b: str) -> float:
+    """Word-level Jaccard similarity between two strings (4+ char words only)."""
+    wa = set(re.findall(r'\b\w{4,}\b', a.lower()))
+    wb = set(re.findall(r'\b\w{4,}\b', b.lower()))
+    if not wa and not wb:
+        return 1.0
+    if not wa or not wb:
+        return 0.0
+    return len(wa & wb) / len(wa | wb)
+
 if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
-
-# Imported lazily to avoid circular imports at module load time.
-# Used to re-raise credits exhaustion instead of silently falling back.
-def _is_credits_exhausted(exc: Exception) -> bool:
-    try:
-        from envoy.llm.client import ClaudeCreditsExhaustedError
-        return isinstance(exc, ClaudeCreditsExhaustedError)
-    except ImportError:
-        return False
 
 logger = logging.getLogger("envoy.resume.tailor")
 
@@ -193,8 +194,6 @@ def select_projects(
         ]
         indices = indices[:3]
     except Exception as _exc:
-        if _is_credits_exhausted(_exc):
-            raise
         logger.warning("select_projects LLM call failed", exc_info=True)
         return []
 
@@ -272,7 +271,14 @@ def _build_summary_prompt(
         "5. Do NOT lift phrases from the job description. "
         "Wrong: repeating the JD's own words back as if they describe the candidate.\n"
         "6. Base seniority language on the candidate's actual years and role level shown above.\n"
-        f"7. BANNED WORDS — never use: {', '.join(_BANNED_SUMMARY_WORDS)}.\n\n"
+        f"7. BANNED WORDS — never use: {', '.join(_BANNED_SUMMARY_WORDS)}.\n"
+        "8. MUST DIFFER from the Current summary above — do not echo it back verbatim or near-verbatim. "
+        "Specifically name 1–2 technologies or skills from the candidate background that are most relevant "
+        "to this particular job. Generic summaries that could apply to any role are not acceptable.\n"
+        "9. NATURAL PROSE: Write with varied sentence length and structure. Do not string together "
+        "identical-length attribute clauses ('8 years of X. Strong in Y. Skilled with Z.'). Mix a "
+        "longer contextual sentence with a shorter, punchier one — or vice versa. The summary should "
+        "read as natural professional writing, not a list of facts.\n\n"
         "Return JSON only: {\"summary\": \"...\"}"
     )
 
@@ -283,6 +289,7 @@ def _grade_summary(
     job_desc: str,
     candidate_context: str,
     llm: "LLMClient",
+    grader_llm: "LLMClient | None" = None,
 ) -> tuple[bool, str]:
     """Grade a generated summary. Returns (passed, violation_description).
 
@@ -306,28 +313,35 @@ def _grade_summary(
         f"CANDIDATE BACKGROUND (ground truth):\n{candidate_context}\n\n"
         f"Generated summary to check:\n\"{summary}\"\n\n"
         "Check for ALL of the following violations. Stop at the first one found.\n\n"
-        "VIOLATION A — Hallucination: the summary claims a skill, tool, domain, "
-        "or seniority level that is NOT evidenced in the candidate background above. "
-        "Example: claiming 'storage arrays' when the candidate has no storage experience.\n\n"
+        "VIOLATION A — Hallucination: the summary claims a specific skill, tool, domain, "
+        "or seniority level that is clearly and entirely absent from the candidate background above. "
+        "A claim is evidenced if it appears anywhere in the skills list, role titles, or any bullet — "
+        "including reasonable paraphrases (e.g. 'backend development' is evidenced by FastAPI/Django bullets). "
+        "Only flag this if you are certain the claim has no basis anywhere in the background. "
+        "When in doubt, do NOT flag it. "
+        "Example of a genuine hallucination: claiming 'storage arrays' when the candidate has no storage experience.\n\n"
         "VIOLATION B — JD phrase lifting: the summary copies or closely paraphrases "
         "wording from the job description as if it describes the candidate. "
         "Example: the JD says 'lead complex storage solutions' and the summary "
         "says 'ready to lead complex storage solutions'.\n\n"
         "VIOLATION C — Role adoption: the summary presents the candidate as already "
         "holding the target role or opens with 'Experienced [target job title]'.\n\n"
+        "VIOLATION D — Monotonous prose: every sentence follows the same structure and length, "
+        "reading as a mechanical list of attribute clauses ('8 years of X. Strong in Y. Skilled with Z.'). "
+        "Natural professional prose varies sentence rhythm — flag this if all sentences are structurally "
+        "identical and similarly short. Check this last, after the factual violations above.\n\n"
         "If any violation is found, return {\"pass\": false, \"violation\": \"<specific description>\"}.\n"
         "If none are found, return {\"pass\": true, \"violation\": \"\"}.\n"
         "Return JSON only."
     )
     schema = {"pass": True, "violation": "string"}
+    _g = grader_llm or llm
     try:
-        result = llm.complete_structured(grade_prompt, schema)
+        result = _g.complete_structured(grade_prompt, schema)
         passed = bool(result.get("pass", True))
         violation = (result.get("violation") or "").strip()
         return passed, violation
     except Exception as _exc:
-        if _is_credits_exhausted(_exc):
-            raise
         logger.debug("Summary grader call failed — treating as passed", exc_info=True)
         return True, ""
 
@@ -337,10 +351,13 @@ def _tailor_summary(
     job_title: str,
     job_desc: str,
     llm: "LLMClient",
+    grader_llm: "LLMClient | None" = None,
+    quality_log: "dict | None" = None,
 ) -> str:
     """Generate a tailored summary, retrying up to _SUMMARY_MAX_ATTEMPTS times.
 
     Returns the best passing summary, or the original summary if all attempts fail.
+    If quality_log is provided, writes {"summary": {passed, attempts, violation}} into it.
     """
     original = structured.get("summary", "")
     candidate_context = _build_candidate_context(structured)
@@ -352,8 +369,6 @@ def _tailor_summary(
             result = llm.complete_structured(prompt, {"summary": "string"})
             candidate = (result.get("summary") or "").strip()
         except Exception as _exc:
-            if _is_credits_exhausted(_exc):
-                raise
             logger.warning("Summary generation attempt %d failed", attempt, exc_info=True)
             break
 
@@ -361,11 +376,28 @@ def _tailor_summary(
             logger.warning("Summary attempt %d returned empty string", attempt)
             continue
 
+        # Novelty check: if word overlap with the original is ≥75% the model
+        # just echoed it back. Treat this as a failure and retry with an explicit
+        # differentiation demand — no LLM grader call needed.
+        if original and _jaccard(candidate, original) >= 0.75:
+            logger.warning(
+                "Summary attempt %d too similar to original (jaccard=%.2f) for job %r — retrying",
+                attempt, _jaccard(candidate, original), job_title,
+            )
+            prior_violation = (
+                "The generated summary is nearly identical to the current summary. "
+                "You MUST write something meaningfully different that highlights the 1–2 skills "
+                "or technologies from the candidate background most relevant to this specific job."
+            )
+            continue
+
         passed, violation = _grade_summary(
-            candidate, job_title, job_desc, candidate_context, llm
+            candidate, job_title, job_desc, candidate_context, llm, grader_llm=grader_llm
         )
         if passed:
             logger.info("Summary accepted on attempt %d for job %r", attempt, job_title)
+            if quality_log is not None:
+                quality_log["summary"] = {"passed": True, "attempts": attempt, "violation": None}
             return candidate
 
         logger.warning(
@@ -378,6 +410,12 @@ def _tailor_summary(
         "All %d summary attempts failed for job %r — keeping original",
         _SUMMARY_MAX_ATTEMPTS, job_title,
     )
+    if quality_log is not None:
+        quality_log["summary"] = {
+            "passed": False,
+            "attempts": _SUMMARY_MAX_ATTEMPTS,
+            "violation": prior_violation,
+        }
     return original
 
 
@@ -387,6 +425,8 @@ def tailor(
     company_data: dict | None,
     projects: list[dict],
     llm: "LLMClient",
+    grader_llm: "LLMClient | None" = None,
+    quality_log: "dict | None" = None,
 ) -> dict:
     """Rewrite summary and experience bullets to target the specific role.
 
@@ -399,7 +439,7 @@ def tailor(
     job_desc = (job.get("description") or "")[:800]
 
     # LLM call(s) 1+: rewrite summary with graded retry loop
-    new_summary = _tailor_summary(structured, job_title, job_desc, llm)
+    new_summary = _tailor_summary(structured, job_title, job_desc, llm, grader_llm=grader_llm, quality_log=quality_log)
     if new_summary:
         result["summary"] = new_summary
 
@@ -445,6 +485,9 @@ def tailor(
             "7. Order bullets by relevance to this specific job — most relevant first.\n"
             "8. Do NOT alter proper nouns: company names, product names, and tool names must "
             "appear exactly as written in the source bullets.\n\n"
+            "PROSE NOTE: Lightly rephrase for natural flow where possible — vary sentence openings "
+            "so not every bullet starts with the same verb form. Facts, metrics, and proper nouns "
+            "must remain unchanged per the rules above.\n\n"
             "Return a JSON object: {\"bullets\": [\"...\", \"...\"]}"
         )
         try:
@@ -471,8 +514,6 @@ def tailor(
                 new_bullets.sort(key=_bullet_relevance, reverse=True)
                 entry["bullets"] = new_bullets[:6]
         except Exception as _exc:
-            if _is_credits_exhausted(_exc):
-                raise
             logger.warning(
                 "Failed to rewrite bullets for %s, keeping original",
                 entry.get("company"),

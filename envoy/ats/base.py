@@ -62,6 +62,12 @@ class ATSAdapter(ABC):
     """Set to True on adapters whose submit() is fully implemented and safe to call
     automatically. Defaults to False so existing adapters are unaffected."""
 
+    source_name: str | None = None
+    """Discovery source key this adapter corresponds to (matches config.discovery.sources.*).
+    Set on adapters that have a 1-to-1 relationship with a discovery source so the
+    settings UI can expose a per-source auto-submit override toggle.  None means the
+    adapter handles jobs discovered by multiple sources (e.g. EmailATSAdapter)."""
+
     @abstractmethod
     def detect(self, apply_url: str) -> bool:
         """Return True if this adapter can handle the given apply URL."""

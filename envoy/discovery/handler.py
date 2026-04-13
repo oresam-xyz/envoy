@@ -87,6 +87,11 @@ class DiscoveryHandler:
             if stored:
                 self._floor_cache = {k: v[0] for k, v in stored.items()}
 
+        # Currency converter for salary display conversion
+        from envoy.utils.currency import CurrencyConverter
+        _cand_currency = (getattr(candidate, "salary_currency", None) or "").upper()
+        _converter = CurrencyConverter(self._db) if _cand_currency else None
+
         for job in jobs:
             # Role type classification + scoring happen together in _score_and_persist
             # via a single LLM call — no separate pre-classification step needed.
@@ -142,6 +147,18 @@ class DiscoveryHandler:
             if board_token and company.id is not None:
                 self._db.update_company_board_token(company.id, ats_type, board_token)
 
+            # Convert salary to candidate's preferred currency for display
+            _min_c = _max_c = None
+            _conv_currency = None
+            if _converter and job.currency and _cand_currency:
+                jc = job.currency.upper()
+                if job.salary_min is not None:
+                    _min_c = int(round(_converter.convert(job.salary_min, jc, _cand_currency)))
+                if job.salary_max is not None:
+                    _max_c = int(round(_converter.convert(job.salary_max, jc, _cand_currency)))
+                if _min_c is not None or _max_c is not None:
+                    _conv_currency = _cand_currency
+
             job_id = self._db.upsert_job(
                 source=job.source,
                 external_id=job.external_id,
@@ -163,6 +180,9 @@ class DiscoveryHandler:
                 contract_length=job.contract_length,
                 inside_ir35=job.inside_ir35,
                 salary_period=job.salary_period,
+                salary_min_converted=_min_c,
+                salary_max_converted=_max_c,
+                salary_converted_currency=_conv_currency,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
             self._score_and_persist(job_id, job, company, candidate, llm)
