@@ -17,6 +17,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 2.2a  | Company Enrichment Providers         | Complete    | —        |
 | 2.2a.1| Glassdoor SA enrichment scraper      | Complete    | —        |
 | 2.2a.2| Web Search Enrichment (DDG + LLM)    | Complete    | —        |
+| 2.2a.3| Enrichment-Triggered Rescore         | Pending     | Normal   |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Complete    | —        |
@@ -35,13 +36,17 @@ and the design decision notes for every implemented feature. Consult it when:
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
+| 4.1   | ApplicationRunner Stage Checkpoints  | Pending     | Normal   |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
 | 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
 | 4g    | Manual Approve Mode                  | Complete    | —        |
+| 4g.1  | Reject/Disqualify on Blocked Answer  | Pending     | Normal   |
+| 4g.2  | Manual-Approve → Auto-Submit Handoff | Pending     | Normal   |
 | 4h    | Auto-Submit (Email, HR, EP, Lever)   | Complete    | —        |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
+| 4c.1  | Tailor + Cover Letter Context Sharing | Pending    | Normal   |
 | 4d    | LLM Infrastructure (Ollama + Qwen)   | Complete    | —        |
 | 4e    | Application Submission Audit Log     | Complete    | —        |
 | 4f    | Phone Number Format Normalisation    | Pending     | Normal   |
@@ -52,6 +57,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 5e    | Email Monitor — Job Alert Adapter Pattern | Complete | —     |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Complete    | —        |
+| 6b    | Dashboard — List View UX Improvements | Pending   | Normal   |
 | 7a    | Monitoring — Funnel Metrics + Time Axis | Complete | —        |
 | 7b    | Monitoring — Segmented Metrics       | Complete    | —        |
 | 7c    | Monitoring — Answer Quality Analysis | Pending     | Normal   |
@@ -77,6 +83,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 10b   | Cover Letter Generation              | Complete    | —        |
 | 10c   | Referral Detection                   | Pending     | Low      |
 | 10d   | Rejection Pattern Analysis           | Pending     | Low      |
+| 10d.1 | Rejection Signal → Scorer Feedback   | Pending     | Normal   |
 | 10e   | Company Blacklist / Whitelist        | Pending     | Low      |
 | 10f   | Application Pacing + Rate Limiting   | Pending     | Medium   |
 | 10g   | Cross-Source Duplicate Role Detection | Complete   | —        |
@@ -95,6 +102,8 @@ and the design decision notes for every implemented feature. Consult it when:
 | UP    | Upwork Discovery + ATS Adapter         | Complete  | —        |
 | DC    | Data Controls — Backup + Delete      | Complete    | —        |
 | HM    | Hitmarker Discovery Adapter          | Complete    | —        |
+| 12    | MCP-first Pipeline — Groq Removal    | Pending     | Normal   |
+| META  | Migrate task tracking to Linear      | Pending     | Low      |
 
 Always check this table before starting work. Do not implement ahead of the
 current phase without being explicitly asked.
@@ -108,6 +117,313 @@ context from planning discussions is never lost.
 ---
 
 ## Key Design Decisions
+
+### Phase 2.2a.3 — Enrichment-Triggered Rescore
+
+**What it does:** Re-runs scoring for a job whenever its company enrichment
+data is updated. Currently enrichment completes *after* the job has already
+been scored, so company health signals (web search, layoff data, Glassdoor
+rating) never actually influence the score they were designed to produce.
+
+**How it works:**
+- `EnrichmentRunner.enrich()` returns an `EnrichmentResult`. After writing the
+  result to the DB, emit a rescore event (or call `rescore_job(job_id)` directly)
+  for every job linked to the updated company.
+- `JobScorer` is already stateless — rescore is a pure re-call with the same
+  inputs plus fresh enrichment data. No structural change to the scorer needed.
+- Gate the rescore on a meaningful diff: only trigger if at least one scored
+  signal field changed (rating, layoff flag, funding stage). Prevents
+  unnecessary LLM calls when enrichment returns identical data.
+- Update `llm_score_cache` TTL reset on rescore so the LLM fit signal is also
+  refreshed with the new company context.
+
+**Dependencies:** `EnrichmentRunner` (Phase 2.2a) — complete. `JobScorer`
+(Phase 2.2b) — complete.
+
+**Caveats:** If a company has many associated jobs (e.g. a large recruiter like
+Hire Resolve), a single enrichment run could trigger many rescores. Cap at
+20 rescores per enrichment event; excess jobs are flagged for next cycle.
+
+---
+
+### Phase 4.1 — ApplicationRunner Stage Checkpoints
+
+**What it does:** Persists the completion timestamp of each stage in the
+application pipeline so that failures mid-flow resume from the last completed
+stage rather than restarting from scratch. Also gates submission on explicit
+user review after cover letter generation when running in MCP-first mode
+(Phase 12).
+
+**How it works:**
+- Add columns to the `applications` table:
+  `form_fetched_at`, `answers_resolved_at`, `resume_tailored_at`,
+  `cover_letter_at`, `submitted_at` (all nullable timestamps).
+- `ApplicationRunner` checks each checkpoint before executing that stage.
+  If `resume_tailored_at` is set, skip `tailor_resume()` and use the cached
+  artefact path already stored on the application row.
+- Artefact paths (tailored PDF, cover letter text) stored on the application
+  row so retries reuse them without regenerating.
+- In MCP-first mode (Phase 12), runner stops after `cover_letter_at` and
+  surfaces the application for MCP review before proceeding to `submit()`.
+
+**Dependencies:** Phase 4 (Application Flow core) — complete. Aligns with
+Phase 12 (MCP-first Pipeline) — pending.
+
+**Caveats:** Schema migration must handle existing applications gracefully —
+NULL checkpoints on old rows are treated as "not yet run", not as failures.
+
+---
+
+### Phase 4c.1 — Tailor + Cover Letter Context Sharing
+
+**What it does:** Passes the résumé tailor's selection context to the cover
+letter generator so both documents are coherent — the cover letter references
+exactly the projects and skills that were promoted, and doesn't mention
+anything that was cut.
+
+**How it works:**
+- `tailor.py` currently returns a tailored PDF path. Extend it to also return
+  a `TailorContext` dataclass:
+  ```python
+  @dataclass
+  class TailorContext:
+      promoted_projects: list[str]   # project titles selected/moved up
+      promoted_skills: list[str]     # skills reordered to top
+      removed_projects: list[str]    # projects tailor cut for this JD
+  ```
+- `cover_letter.py` `generate_cover_letter()` accepts an optional
+  `tailor_context: TailorContext` parameter. When present, the prompt
+  instructs the LLM to: reference promoted projects by name, avoid removed
+  projects, and align its narrative with the tailor's emphasis.
+- `ApplicationRunner` threads `TailorContext` from the tailor call into the
+  cover letter call. No DB change needed — context is transient per application
+  run.
+
+**Dependencies:** Phase 4c (LLM Application Builder) — complete. Phase 10b
+(Cover Letter Generation) — complete.
+
+**Caveats:** `TailorContext` is advisory, not prescriptive — the LLM still
+writes the cover letter, it just gets better grounding. Don't hardcode project
+names into the cover letter template; pass them as context only.
+
+---
+
+### Phase 10d.1 — Rejection Signal → Scorer Feedback
+
+**What it does:** Extracts structured rejection signals from classified
+rejection emails and feeds them back into the scorer so future jobs from the
+same company or with the same profile gaps score lower for this candidate.
+Phase 10d (Rejection Pattern Analysis) is the dashboard view of the same data;
+this phase is the scoring integration.
+
+**How it works:**
+- After `EmailClassifier` classifies an email as `rejected`, a
+  `RejectionSignalExtractor` LLM call extracts structured signals:
+  ```python
+  class RejectionSignal(BaseModel):
+      reason_category: Literal["experience", "skills", "location",
+                                "culture", "unknown"]
+      extracted_requirement: str | None   # e.g. "10+ years experience"
+      company_id: int
+      job_id: int
+  ```
+- Signals written to a new `rejection_signals` table (FK → `jobs`,
+  `companies`).
+- `JobScorer` gains a `rejection_history_penalty` signal: if the candidate
+  has ≥2 rejections from this company, or ≥3 rejections citing the same
+  `reason_category` for a skill/experience gap, apply a bounded penalty
+  (max −0.10, same ceiling as LLM fit adjustment).
+- Signal extraction is a separate LLM call from classification — follows the
+  existing two-call pattern mandated by the prompt injection defence rules.
+
+**Dependencies:** Phase 5b (Email Classification) — complete. Phase 2.2b
+(Scoring Engine) — complete. Feeds data into Phase 10d dashboard.
+
+**Caveats:** Rejection reasons from automated ATS emails are often vague
+("not moving forward") — confidence threshold applies. Low-confidence
+extractions are stored but not applied to scoring until a human confirms them
+via the dashboard (Phase 10d).
+
+---
+
+### Phase 4g.2 — Manual-Approve → Auto-Submit Handoff
+
+**What it does:** Adds a "Submit now" action to applications sitting in
+`awaiting_approval` so the user can push them directly into the auto-apply
+flow from the dashboard or MCP, without having to change any config or run a
+separate cycle.
+
+**How it works:**
+- `mcp__envoy__approve_application` gains a `submit` action alongside the
+  existing `approve` / `reject` actions. `approve` continues to mean "mark
+  as approved, let the next cycle pick it up"; `submit` means "approve and
+  run the application flow immediately, right now".
+- Dashboard review queue card gets a "Submit now" button distinct from the
+  existing "Approve" button. Tooltip clarifies: "Approve queues for next
+  cycle. Submit now runs the application flow immediately."
+- When `submit` is triggered, `ApplicationRunner.run_single(app_id)` is
+  called directly (already exists for single-app runs). It resumes from
+  whatever stage checkpoint is already complete (Phase 4.1 dependency), so
+  if the form was already fetched and answers resolved, it jumps straight to
+  tailor → cover letter → submit.
+- On completion the MCP tool returns the final state (`submitted`,
+  `needs_input`, `failed`) so the caller knows the outcome immediately.
+
+**Dependencies:** Phase 4g (Manual Approve Mode) — complete. Phase 4.1
+(ApplicationRunner Stage Checkpoints) — pending, but 4g.2 can ship without
+it; without checkpoints it restarts from form-fetch on each submit attempt.
+
+**Caveats:** "Submit now" bypasses the daily cap check (`max_applications_per_day`)
+since the user is making an explicit manual decision. Log it separately in
+`run_events` with `trigger = "manual_submit"` so the cap logic doesn't
+retroactively count it against the next automated cycle.
+
+---
+
+### Phase 4g.1 — Reject/Disqualify on Blocked Answer
+
+**What it does:** When an application stalls in `needs_input` because the ATS
+asked a question the resolver couldn't answer, the user can reject or disqualify
+the job outright instead of being forced to either provide the answer manually
+or leave the application stuck indefinitely.
+
+**How it works:**
+- `mcp__envoy__approve_application` (and the dashboard review UI) gain a
+  `disqualify` action alongside the existing `approve` / `reject` actions.
+- When triggered, the application transitions to `rejected` and the job to
+  `disqualified`, with the blocked question recorded as the disqualify reason.
+- The blocked question entry in `blocked_questions` is updated with a
+  `user_rejected = true` flag so the same question on a future job from the
+  same ATS can be surfaced immediately (rather than silently stalling again).
+- Dashboard: the blocked-answer card in the review queue shows a "Not worth it
+  — disqualify" button alongside "Answer & continue".
+
+**Dependencies:** Review Queue (RQ) and `blocked_questions` table — both
+complete. MCP server (Phase 8) — complete.
+
+**Caveats:** Disqualifying on a blocked question should not write a learned
+answer — it signals "skip this question type" not "here is the answer". Keep
+the two code paths separate.
+
+---
+
+### Phase META — Migrate Task Tracking to Linear
+
+**What it does:** Moves the phase/task list from PHASES.md into Linear when
+the file becomes too unwieldy to navigate and maintain effectively.
+
+**Trigger condition (when to do this):**
+- PHASES.md table exceeds ~60 rows, OR
+- Design notes section exceeds ~400 lines, OR
+- More than one person is actively contributing to the project
+
+**How it works:**
+- Import all Pending phases as Linear issues, preserving priority and
+  description. Each design note becomes the issue body.
+- Complete phases are archived, not imported — git history is the record.
+- Wire up the Linear MCP server so Claude Code can create, update, and
+  query issues directly without manual copy-paste.
+- Update the standup skill to query Linear via MCP instead of reading
+  PHASES.md for pending work.
+- Keep PHASES.md as a read-only historical record of completed phases and
+  their design decisions — its value as a design log doesn't go away.
+
+**Dependencies:** Linear MCP server must be available and authenticated.
+
+**Caveats:** Don't do this early — PHASES.md has zero friction and works
+offline. Migrate only when the file is genuinely painful, not speculatively.
+
+---
+
+### Phase 6b — Dashboard List View UX Improvements
+
+**What it does:** Makes the Jobs, Applications, and Companies list views
+significantly more usable by adding column sorting, expanded filter controls,
+and column visibility toggling.
+
+**How it works:**
+
+*Sortable columns*
+- Every column header in list views becomes clickable. Click once → sort asc,
+  click again → sort desc, third click → back to default.
+- Sort state held in component `ref` (not router/URL) — no backend change
+  needed for most columns since the full result set is already client-side.
+- For large result sets (jobs list can be 200+), sorting that involves a DB
+  field not yet returned by the API (e.g. `company.name`) requires a new
+  `sort_by` query param on the relevant FastAPI route.
+- Columns to support sorting, per view:
+  - **Jobs**: score (default desc), title, company, source, discovered_at
+  - **Applications**: last_updated (default desc), status, state, title, company, source
+  - **Companies**: name, enriched_at, score
+
+*Additional filters*
+- **Jobs view**: filter by `source` (multi-select dropdown), `ats_type`
+  (multi-select), score range slider (min/max), `has_application` toggle.
+- **Applications view**: filter by `state` (multi-select — currently only
+  `status` is filterable), filter by `source`, date range on `last_updated`.
+- **Companies view**: filter by enrichment status (enriched / not enriched).
+- Filters persist in component state for the session; a "Clear filters" button
+  resets all.
+
+*Column visibility*
+- A "Columns" button (top-right of each list view) opens a popover checklist
+  of available columns. Checked = visible, unchecked = hidden.
+- Preference stored in `localStorage` keyed by view name so it survives page
+  reload.
+- Sensible defaults: hide lower-signal columns (e.g. `external_id`, `source`
+  in Jobs view) by default; users opt in.
+
+*Column width*
+- Drag-to-resize column handles on table headers, with a double-click to
+  auto-fit the column to its content.
+- Widths persisted to `localStorage` alongside column visibility.
+
+**Dependencies:** Phase 3a (ATS Dashboard) — complete. Phase 7a/7b
+(Monitoring views) — complete. No schema migrations required for the
+client-side sorting/filtering; `sort_by` param additions to FastAPI routes
+are additive only.
+
+**Caveats:** Avoid re-fetching data from the API on every sort/filter change
+— sort and filter the already-fetched result set in the Vue component. Only
+add API `sort_by` / `filter_by` params for fields that require DB-level
+ordering (e.g. joining to the companies table for company name sort on jobs
+view).
+
+---
+
+### Phase 12 — MCP-first Pipeline (Groq Removal)
+
+**What it does:** Removes Groq as a runtime dependency. Discovery remains the
+only stage that runs automatically in the background. Every other stage —
+scoring (LLM fit signal), application building (answer resolution, cover letter,
+résumé tailoring) — is triggered on-demand via MCP tool calls from Claude Code.
+No LLM calls happen unless a human is actively in the loop.
+
+**How it works:**
+- `run_discovery` keeps its current scheduled/background execution; no change.
+- `run_scoring` becomes purely deterministic (no LLM fit signal in background).
+  The LLM fit signal fires when `mcp__envoy__run_scoring` or
+  `mcp__envoy__approve_application` is called — i.e. only when Claude Code is
+  active.
+- `ApplicationRunner` drops Groq calls from the automated path. Cover letter,
+  answer generation, and résumé tailoring execute when the MCP approve tool is
+  invoked.
+- `LLMClient` is retained as a thin wrapper but Groq credentials become
+  optional; missing credentials disable LLM features gracefully rather than
+  crashing the background runner.
+- The orchestrator's `run_cycle` no longer requires a live Groq key to complete
+  a full cycle — it stops at `awaiting_approval` and surfaces jobs for MCP
+  review.
+
+**Dependencies:** MCP server (Phase 8 / `envoy/mcp/server.py`) must be complete
+— it is. Requires updating `ApplicationRunner`, `LLMClient`, `llm_fit.py`, and
+`orchestrator.py`.
+
+**Caveats:** Fully unattended overnight runs will no longer build applications
+automatically. The trade-off is deliberate: quality control moves to the MCP
+review step rather than trusting background LLM output unsupervised.
+
+---
 
 ### Framework-agnostic
 No Claude, MCP, or LLM dependencies in core infrastructure. MCP servers are

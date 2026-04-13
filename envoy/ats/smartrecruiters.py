@@ -99,8 +99,15 @@ _SPA_HYDRATE_TIMEOUT = 15_000
 _CONFIRM_TIMEOUT     = 20_000
 
 _SUCCESS_URL_SIGNALS  = ("/confirmation", "/success", "/thank", "/submitted")
-_NEXT_BTN_SELECTORS   = "button[data-test='btn-next'], button:has-text('Next'), button:has-text('Continue')"
-_SUBMIT_BTN_SELECTORS = "button[data-test='btn-submit'], button[type='submit']:has-text('Submit'), button:has-text('Submit Application')"
+_NEXT_BTN_SELECTORS   = (
+    "button[data-test='btn-next'], button:has-text('Next'), button:has-text('Continue'), "
+    "spl-button[aria-label*='Next'], spl-button:has-text('Next'), spl-button:has-text('Continue')"
+)
+_SUBMIT_BTN_SELECTORS = (
+    "button[data-test='btn-submit'], button[type='submit']:has-text('Submit'), "
+    "button:has-text('Submit Application'), "
+    "spl-button:has-text('Submit'), spl-button:has-text('Apply')"
+)
 
 
 async def _check_sr_page_ok(page: object) -> None:
@@ -535,6 +542,33 @@ def _parse_sr_url(apply_url: str) -> tuple[str, str]:
     raise ValueError(f"Cannot parse SmartRecruiters apply URL: {apply_url!r}")
 
 
+def _extract_sr_options(q: dict) -> list["QuestionOption"]:
+    """Extract answer options from an SR __OC_CONTEXT__ question dict.
+
+    SR stores options nested under q["fields"][0]["questionsFieldValues"] with
+    each entry having {"fieldValue": "<uuid>", "label": "<text>"}.  The legacy
+    top-level "answerOptions" key is also checked as a fallback.
+    """
+    # Primary location: nested fields[0].questionsFieldValues
+    fields = q.get("fields") or q.get("questionsFields") or []
+    if fields:
+        raw = fields[0].get("questionsFieldValues") or fields[0].get("values") or []
+        if raw:
+            return [
+                QuestionOption(
+                    label=str(opt.get("label", "")),
+                    value=str(opt.get("fieldValue") or opt.get("id", "")),
+                )
+                for opt in raw
+            ]
+    # Fallback: top-level answerOptions (older SR API shape)
+    raw = q.get("answerOptions") or []
+    return [
+        QuestionOption(label=str(opt.get("label", "")), value=str(opt.get("id", "")))
+        for opt in raw
+    ]
+
+
 def _parse_questions(raw_questions: list[dict]) -> list[FormQuestion]:
     """Map oneclick-ui screeningConfiguration.questions to list[FormQuestion]."""
     questions: list[FormQuestion] = []
@@ -546,18 +580,10 @@ def _parse_questions(raw_questions: list[dict]) -> list[FormQuestion]:
         field_type = _SR_TYPE_MAP.get(sr_type, "input_text")
 
         if sr_type in ("select", "multiselect"):
-            options = [
-                QuestionOption(label=str(opt.get("label", "")), value=str(opt.get("id", "")))
-                for opt in (q.get("answerOptions") or [])
-            ]
+            options = _extract_sr_options(q)
         elif sr_type == "radio":
-            raw_opts = q.get("answerOptions") or []
-            if raw_opts:
-                options = [
-                    QuestionOption(label=str(opt.get("label", "")), value=str(opt.get("id", "")))
-                    for opt in raw_opts
-                ]
-            else:
+            options = _extract_sr_options(q)
+            if not options:
                 # Implicit Yes/No radio
                 options = [
                     QuestionOption(label="Yes", value="true"),

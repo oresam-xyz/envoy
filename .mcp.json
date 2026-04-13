@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "envoy": {
+      "type": "stdio",
+      "command": "/home/hurricane/Documents/projects/job-agent/.venv/bin/python3",
+      "args": ["-m", "envoy.mcp"],
+      "cwd": "/home/hurricane/Documents/projects/job-agent"
+    }
+  }
+}
