@@ -1,7 +1,6 @@
 """Import all adapter modules to trigger @register side-effects."""
 
 from envoy.discovery.adapters import (  # noqa: F401
-    anthropic_jobs,
     arc_dev,
     hitmarker,
     careerjunction,
@@ -16,7 +15,6 @@ from envoy.discovery.adapters import (  # noqa: F401
     jobicy,
     lever,
     mock_board,
-    mozilla,
     peopleperhour,
     pnet,
     remotive,
@@ -28,7 +26,6 @@ from envoy.discovery.adapters import (  # noqa: F401
 )
 
 __all__ = [
-    "anthropic_jobs",
     "arc_dev",
     "hitmarker",
     "remotive",
@@ -44,13 +41,11 @@ __all__ = [
     "hire_resolve",
     "jobspresso",
     "indeed",
-    "mozilla",
     "peopleperhour",
     "freelancer",
     "truelancer",
     "twine",
     "upwork",
     "jobicy",
-
     "working_nomads",
 ]

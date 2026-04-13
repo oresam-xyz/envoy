@@ -32,6 +32,7 @@ from envoy.database._llm import _LLMMixin
 from envoy.database._platform import _PlatformMixin
 from envoy.database._comms import _CommsMixin
 from envoy.database._cache import _CacheMixin
+from envoy.database._target_companies import _TargetCompaniesMixin
 
 _DEFAULT_DB = Path(os.environ.get("ENVOY_DB_PATH", str(Path.home() / ".envoy" / "tracker.db")))
 
@@ -107,6 +108,7 @@ class DatabaseTracker(
     _PlatformMixin,
     _CommsMixin,
     _CacheMixin,
+    _TargetCompaniesMixin,
 ):
     """Manages job and application records in a local SQLite database."""
 

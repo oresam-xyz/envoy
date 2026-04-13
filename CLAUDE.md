@@ -6,7 +6,7 @@ Job application agent. Discovers listings, enriches company data, scores
 opportunities, and prepares and submits applications (LLM grades JDs against the
 candidate profile, tailors the CV, and generates cover letters + answers).
 Auto-submit is supported for Email, HireResolve, ExecutivePlacements, Lever,
-Greenhouse, and PNet adapters when `limits.auto_submit_enabled` is on — all
+Greenhouse, PNet, and SmartRecruiters adapters when `limits.auto_submit_enabled` is on — all
 other adapters stay at `awaiting_approval` for manual review. Monitors a dedicated inbox and notifies
 the candidate of emails needing a response. Framework-agnostic — no Claude/MCP
 dependency in core infrastructure.
@@ -195,7 +195,7 @@ Enriched once, cached in SQLite (TTL 7 days). Multiple jobs share one Company re
 `WebSearchEnrichmentProvider` (DDG News + LLM) is the only enabled enrichment provider. Legacy Glassdoor/Layoffs/Levels providers are dormant in config.
 
 ### Auto-submit adapters
-`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`. All others stop at `awaiting_approval`.
+`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`, `SmartRecruitersATSAdapter`. All others stop at `awaiting_approval`.
 
 ### `external_id` must match across alert + discovery adapters
 Both the alert adapter and discovery adapter for the same board must produce identical `external_id` values (e.g. `careerjunction_{id}`, `ep_{id}`). Mismatched prefix = two DB rows for the same job.
@@ -279,6 +279,7 @@ and update the matching `_delete_*` helper in `dashboard/api/routes/settings.py`
 | `orchestrator_runs`        | job-app   | 9            | run_events already gone (step 1)                            |
 | `wellfound_role_slugs`         | job-app   | 10           | Standalone discovery cache                                  |
 | `company_enrichment_history`   | job-app   | 11           | FK → companies (no cascade) — delete after companies        |
+| `target_companies`             | job-app   | 12           | User-pinned discovery targets; no FK constraints            |
 | `github_events_cursor`         | system    | —            | ETag + event ID cursor per org — re-populated on next poll  |
 | `gitlab_events_cursor`         | system    | —            | ETag + event/project ID cursor per group — re-populated on next poll |
 | `platform_bid_budgets`         | system    | —            | Freelance bid counters — reseeded from _PLATFORM_BID_DEFAULTS on delete |

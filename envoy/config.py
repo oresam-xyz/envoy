@@ -78,17 +78,20 @@ class SmartRecruitersConfig(BaseModel):
 class CareerJunctionConfig(BaseModel):
     location: str = ""
     results_wanted: int = Field(default=100, ge=1)
+    search_terms: list[str] = Field(default_factory=list)
 
 
 class PNetConfig(BaseModel):
     location: str = "South Africa"
     results_wanted: int = Field(default=50, ge=1)
     hours_old: int = Field(default=72, ge=1)
+    search_terms: list[str] = Field(default_factory=list)
 
 
 class ExecutivePlacementsConfig(BaseModel):
     location: str = ""       # e.g. "Cape Town"; empty = no location filter
     max_pages: int = Field(default=5, ge=1)  # 10 results/page → 50 jobs per term
+    search_terms: list[str] = Field(default_factory=list)
 
 
 class EmergeConfig(BaseModel):
@@ -177,8 +180,6 @@ class DiscoverySourcesConfig(BaseModel):
     working_nomads: bool = False  # Working Nomads remote job board — Level 1 public JSON API
     arc_dev: bool = False        # Arc.dev remote developer marketplace — Level 1 httpx, __NEXT_DATA__
     indeed: bool = False         # Indeed ZA — Level 2 Playwright, manual-approve only
-    mozilla: bool = False        # Mozilla Careers — Greenhouse Boards API, Level 1 httpx
-    anthropic_jobs: bool = False  # Anthropic Careers — Greenhouse Boards API, Level 1 httpx
     hitmarker: bool = False       # Hitmarker game dev job board — Typesense API, Level 1 httpx
 
 
@@ -358,8 +359,6 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
     s.working_nomads       = get("discovery.sources.working_nomads",       s.working_nomads)
     s.arc_dev              = get("discovery.sources.arc_dev",              s.arc_dev)
     s.indeed               = get("discovery.sources.indeed",               s.indeed)
-    s.mozilla              = get("discovery.sources.mozilla",              s.mozilla)
-    s.anthropic_jobs       = get("discovery.sources.anthropic_jobs",       s.anthropic_jobs)
     s.hitmarker            = get("discovery.sources.hitmarker",            s.hitmarker)
 
     # Email alert adapter toggles + classifier settings

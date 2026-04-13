@@ -35,8 +35,6 @@ _SOURCE_KEYS = (
     "jobicy", "working_nomads",
     "arc_dev",
     "indeed",
-    "mozilla",
-    "anthropic_jobs",
     "hitmarker",
 )  # mock_board excluded — dev-only
 # Sources whose dedicated ATS adapter has can_auto_submit = True — derived
@@ -422,10 +420,11 @@ def _delete_rows(conn: sqlite3.Connection, *tables: str) -> dict[str, int]:
 
 
 def _delete_candidate(conn: sqlite3.Connection) -> dict[str, int]:
-    """Profile, portfolio, blocked questions."""
+    """Profile, portfolio, blocked questions, learned answers."""
     result = _delete_rows(
         conn,
         "blocked_questions",
+        "learned_answers",
         "portfolio_items",
         "candidate_profile",
     )
@@ -459,6 +458,7 @@ def _delete_jobs(conn: sqlite3.Connection) -> dict[str, int]:
         "company_enrichment_history",    # FK → companies
         "companies",
         "wellfound_role_slugs",
+        "target_companies",
     ))
     conn.commit()
     return result

@@ -407,9 +407,18 @@ export interface DiscoverySources {
   working_nomads: boolean
   arc_dev: boolean
   indeed: boolean
-  mozilla: boolean
-  anthropic_jobs: boolean
   hitmarker: boolean
+}
+
+export interface TargetCompany {
+  id: number
+  name: string
+  domain: string | null
+  careers_url: string | null
+  ats_type: 'greenhouse' | 'lever' | 'smartrecruiters' | null
+  ats_token: string | null
+  enabled: boolean
+  created_at: string
 }
 
 export interface EmailAlertAdapters {

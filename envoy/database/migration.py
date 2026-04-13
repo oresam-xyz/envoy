@@ -221,6 +221,31 @@ def apply_migration(db_path: Path) -> None:
         conn.close()
 
     apply_phase4_migration(db_path)
+    apply_learned_answers_migration(db_path)
+
+
+def apply_learned_answers_migration(db_path: Path) -> None:
+    """Add learned_answers table (idempotent)."""
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS learned_answers (
+                id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+                question_fingerprint TEXT NOT NULL UNIQUE,
+                question_label       TEXT NOT NULL,
+                field_type           TEXT NOT NULL,
+                answer_value         TEXT NOT NULL,
+                application_id       INTEGER,
+                source               TEXT NOT NULL DEFAULT 'user_input',
+                created_at           TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_learned_answers_fp
+                ON learned_answers(question_fingerprint);
+        """)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 _BLOCKED_QUESTIONS_DDL = """
@@ -1100,6 +1125,70 @@ def apply_quality_grades_migration(db_path: Path) -> None:
         if "quality_grades_json" not in existing:
             conn.execute(
                 "ALTER TABLE applications ADD COLUMN quality_grades_json TEXT"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    apply_target_companies_migration(db_path)
+
+
+def apply_target_companies_migration(db_path: Path) -> None:
+    """Add target_companies table and rename orphaned jobs from removed adapters.
+
+    - Creates target_companies table (idempotent).
+    - Renames source='anthropic_jobs' → 'greenhouse',
+      external_id='anthropic_{id}' → 'greenhouse_anthropic_{id}'.
+    - Renames source='mozilla' → 'greenhouse',
+      external_id='mozilla_{id}' → 'greenhouse_mozilla_{id}'.
+    - Data rename is guarded by a settings flag so it runs at most once.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS target_companies (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                name        TEXT NOT NULL,
+                domain      TEXT,
+                careers_url TEXT,
+                ats_type    TEXT,
+                ats_token   TEXT,
+                enabled     INTEGER NOT NULL DEFAULT 1,
+                created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_tc_ats_type
+                ON target_companies(ats_type)
+                WHERE ats_type IS NOT NULL;
+        """)
+
+        # Rename jobs from the two now-deleted primary adapters so they are
+        # absorbed into the greenhouse secondary adapter's namespace.
+        # Guard: run at most once even if migration is called repeatedly.
+        already = conn.execute(
+            "SELECT 1 FROM settings "
+            "WHERE key = 'migration.target_companies.jobs_renamed'"
+        ).fetchone()
+        if not already:
+            conn.execute("""
+                UPDATE jobs
+                SET source = 'greenhouse',
+                    external_id = 'greenhouse_anthropic_'
+                        || SUBSTR(external_id, LENGTH('anthropic_') + 1)
+                WHERE source = 'anthropic_jobs'
+            """)
+            conn.execute("""
+                UPDATE jobs
+                SET source = 'greenhouse',
+                    external_id = 'greenhouse_mozilla_'
+                        || SUBSTR(external_id, LENGTH('mozilla_') + 1)
+                WHERE source = 'mozilla'
+            """)
+            conn.execute(
+                "INSERT OR IGNORE INTO settings(key, value, updated_at) "
+                "VALUES('migration.target_companies.jobs_renamed', 'true', datetime('now'))"
             )
         conn.commit()
     finally:

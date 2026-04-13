@@ -111,8 +111,6 @@ class _SettingsMixin:
         _add("discovery.sources.working_nomads",      config.discovery.sources.working_nomads)
         _add("discovery.sources.arc_dev",             config.discovery.sources.arc_dev)
         _add("discovery.sources.indeed",              config.discovery.sources.indeed)
-        _add("discovery.sources.mozilla",             config.discovery.sources.mozilla)
-        _add("discovery.sources.anthropic_jobs",      config.discovery.sources.anthropic_jobs)
         _add("discovery.sources.hitmarker",           config.discovery.sources.hitmarker)
 
         # Email alert adapter toggles + classifier settings

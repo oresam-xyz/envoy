@@ -69,9 +69,22 @@ class SmartRecruitersDiscoveryAdapter(BaseDiscoveryAdapter):
     def requires_credentials(self) -> bool:
         return False
 
+    def _get_slugs(self) -> list[dict]:
+        """Merge organically-discovered company IDs with user-pinned target companies."""
+        organic = self._db.get_companies_with_board_token("smartrecruiters")
+        pinned = self._db.get_target_company_tokens("smartrecruiters")
+        seen: set[str] = set()
+        merged: list[dict] = []
+        for entry in organic + pinned:
+            token = entry["board_token"]
+            if token not in seen:
+                seen.add(token)
+                merged.append(entry)
+        return merged
+
     def fetch(self) -> list[Job]:
-        """Fetch listings from all SmartRecruiters companies stored in the DB."""
-        tokens = self._db.get_companies_with_board_token("smartrecruiters")
+        """Fetch listings from all SmartRecruiters companies stored in the DB and target_companies."""
+        tokens = self._get_slugs()
         if not tokens:
             logger.debug(
                 "No SmartRecruiters company identifiers in DB — skipping",

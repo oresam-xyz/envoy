@@ -2,6 +2,7 @@
 import { ref, reactive, computed, onMounted } from 'vue'
 import Toast from '../components/Toast.vue'
 import { useToast } from '../composables/useToast'
+import type { TargetCompany } from '../types'
 import type { Settings, DiscoverySources, DiscoverySourceOverrides, EmailAlertAdapters } from '../types'
 
 const { show: showToast } = useToast()
@@ -31,8 +32,6 @@ const _defaultSources: DiscoverySources = {
   jobicy: false, working_nomads: false,
   arc_dev: false,
   indeed: false,
-  mozilla: false,
-  anthropic_jobs: false,
   hitmarker: false,
 }
 
@@ -330,8 +329,6 @@ const sourceList: { key: keyof DiscoverySources; label: string }[] = [
   { key: 'working_nomads',      label: 'Working Nomads' },
   { key: 'arc_dev',             label: 'Arc.dev' },
   { key: 'indeed',              label: 'Indeed ZA' },
-  { key: 'mozilla',             label: 'Mozilla Careers' },
-  { key: 'anthropic_jobs',     label: 'Anthropic Careers' },
   { key: 'hitmarker',          label: 'Hitmarker' },
 ]
 
@@ -473,7 +470,69 @@ async function loadLlmCost() {
   } catch { /* silently ignore */ }
 }
 
-onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadLlmCost() })
+// ------------------------------------------------------------------
+// Target Companies
+// ------------------------------------------------------------------
+const targetCompanies = ref<TargetCompany[]>([])
+const tcAddForm = reactive({ name: '', domain: '', careers_url: '', ats_type: '', ats_token: '' })
+const tcAddLoading = ref(false)
+const tcDetectingId = ref<number | null>(null)
+
+async function loadTargetCompanies() {
+  const res = await fetch('/api/target-companies')
+  if (res.ok) targetCompanies.value = await res.json()
+}
+
+async function addTargetCompany() {
+  if (!tcAddForm.name.trim()) return
+  tcAddLoading.value = true
+  try {
+    const res = await fetch('/api/target-companies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: tcAddForm.name.trim(),
+        domain: tcAddForm.domain.trim() || null,
+        careers_url: tcAddForm.careers_url.trim() || null,
+        ats_type: tcAddForm.ats_type || null,
+        ats_token: tcAddForm.ats_token.trim() || null,
+      }),
+    })
+    if (res.ok) {
+      Object.assign(tcAddForm, { name: '', domain: '', careers_url: '', ats_type: '', ats_token: '' })
+      await loadTargetCompanies()
+      showToast('Company added', 'success')
+    }
+  } finally {
+    tcAddLoading.value = false
+  }
+}
+
+async function toggleTargetCompany(company: TargetCompany) {
+  await fetch(`/api/target-companies/${company.id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: !company.enabled }),
+  })
+  await loadTargetCompanies()
+}
+
+async function deleteTargetCompany(id: number) {
+  await fetch(`/api/target-companies/${id}`, { method: 'DELETE' })
+  await loadTargetCompanies()
+}
+
+async function redetectAts(company: TargetCompany) {
+  tcDetectingId.value = company.id
+  try {
+    await fetch(`/api/target-companies/${company.id}/detect`, { method: 'POST' })
+    await loadTargetCompanies()
+  } finally {
+    tcDetectingId.value = null
+  }
+}
+
+onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadLlmCost(); loadTargetCompanies() })
 </script>
 
 <template>
@@ -599,6 +658,100 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
       <!-- Tab: Discovery -->
       <!-- ============================================================ -->
       <div v-else-if="activeTab === 'discovery'" class="space-y-6">
+        <!-- Target Companies -->
+        <div class="border border-gray-800 rounded p-4 bg-gray-900/50 space-y-3">
+          <p class="text-sm font-cyber text-gray-300 tracking-wide uppercase">Target Companies</p>
+          <p class="text-xs text-gray-500 leading-relaxed">Pin companies to monitor directly. Greenhouse, Lever, and SmartRecruiters boards are fetched automatically on the next discovery run.</p>
+
+          <!-- Add form -->
+          <div class="grid grid-cols-2 gap-3">
+            <input
+              v-model="tcAddForm.name"
+              placeholder="Company name *"
+              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
+            />
+            <input
+              v-model="tcAddForm.domain"
+              placeholder="Domain (e.g. stripe.com)"
+              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
+            />
+          </div>
+          <input
+            v-model="tcAddForm.careers_url"
+            placeholder="Careers URL — triggers ATS auto-detection"
+            class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
+          />
+          <div class="grid grid-cols-2 gap-3">
+            <select
+              v-model="tcAddForm.ats_type"
+              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 focus:outline-none focus:border-cyber-cyan/60 w-full"
+            >
+              <option value="">ATS type (auto-detect)</option>
+              <option value="greenhouse">Greenhouse</option>
+              <option value="lever">Lever</option>
+              <option value="smartrecruiters">SmartRecruiters</option>
+            </select>
+            <input
+              v-model="tcAddForm.ats_token"
+              placeholder="Board token / slug (optional override)"
+              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
+            />
+          </div>
+          <button
+            @click="addTargetCompany"
+            :disabled="!tcAddForm.name.trim() || tcAddLoading"
+            class="px-4 py-1.5 text-xs font-cyber font-semibold tracking-widest uppercase rounded border border-cyber-cyan/40 bg-cyber-cyan/10 text-cyber-cyan hover:bg-cyber-cyan/20 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+          >
+            {{ tcAddLoading ? 'Adding…' : 'Add' }}
+          </button>
+
+          <!-- Company list -->
+          <div v-if="targetCompanies.length > 0" class="space-y-0 pt-1">
+            <div
+              v-for="company in targetCompanies"
+              :key="company.id"
+              class="flex items-center gap-3 py-2 border-b border-gray-800/40 last:border-0"
+            >
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-sm text-gray-200 font-cyber">{{ company.name }}</span>
+                  <span v-if="company.domain" class="text-xs text-gray-500 font-mono">{{ company.domain }}</span>
+                  <span
+                    v-if="company.ats_type"
+                    class="text-xs font-mono px-1.5 py-0.5 rounded border bg-cyber-cyan/10 text-cyber-cyan border-cyber-cyan/30"
+                  >{{ company.ats_type }}</span>
+                  <span
+                    v-else
+                    class="text-xs font-mono px-1.5 py-0.5 rounded border bg-yellow-500/10 text-yellow-400 border-yellow-500/30"
+                  >unresolved</span>
+                  <span v-if="company.ats_token" class="text-xs text-gray-600 font-mono">{{ company.ats_token }}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-3 flex-shrink-0">
+                <button
+                  v-if="company.careers_url"
+                  @click="redetectAts(company)"
+                  :disabled="tcDetectingId === company.id"
+                  title="Re-run ATS detection"
+                  class="text-xs text-gray-500 hover:text-gray-300 font-mono disabled:opacity-30 transition-colors"
+                >{{ tcDetectingId === company.id ? '…' : '⟳' }}</button>
+                <button
+                  type="button"
+                  @click="toggleTargetCompany(company)"
+                  :class="['relative inline-flex h-4 w-7 items-center rounded-full transition-colors flex-shrink-0', company.enabled ? 'bg-cyber-cyan/70' : 'bg-gray-700']"
+                >
+                  <span :class="['inline-block h-3 w-3 transform rounded-full bg-white transition-transform', company.enabled ? 'translate-x-3.5' : 'translate-x-0.5']" />
+                </button>
+                <button
+                  @click="deleteTargetCompany(company.id)"
+                  title="Remove"
+                  class="text-xs text-gray-600 hover:text-red-400 font-mono transition-colors"
+                >×</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <p class="text-xs text-gray-500">
           Enable or disable job boards. Takes effect on the next discovery run.
         </p>
