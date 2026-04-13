@@ -37,7 +37,7 @@ from envoy.enrichment.base import BaseEnrichmentProvider, EnrichmentResult
 
 if TYPE_CHECKING:
     from envoy.discovery.schemas import Company
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.enrichment.providers.web_search")
 
@@ -173,7 +173,7 @@ class WebSearchEnrichmentProvider(BaseEnrichmentProvider):
     name = "web_search"
     fields = ["domain", "risk_signals", "layoff_flag", "layoff_date", "headcount_trend", "funding_stage"]
 
-    def __init__(self, llm: "LLMClient") -> None:
+    def __init__(self, llm: "GroqClient") -> None:
         from ddgs import DDGS
         self._llm = llm
         self._ddgs = DDGS(timeout=20)

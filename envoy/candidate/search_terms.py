@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.candidate.search_terms")
 
@@ -56,7 +56,7 @@ def generate_search_terms(
     resume_structured: dict | None,
     portfolio_items: list[dict],
     profile: "CandidateProfile",
-    llm: "LLMClient",
+    llm: "GroqClient",
 ) -> list[str]:
     """Generate search terms from the candidate's full context.
 

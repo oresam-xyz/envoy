@@ -1,12 +1,10 @@
 """
-LLM client wrappers — Ollama (local) and Groq (API).
+LLM client — Groq API only.
 
-Priority when building a client:
-  1. Groq (llama-3.3-70b-versatile) — if ``groq_api_key`` is set in CredentialsStore
-  2. Local Ollama                    — if reachable at config.llm.base_url
-  3. None                            — LLM features disabled
+Builds a GroqClient when ``groq_api_key`` is set in CredentialsStore.
+Returns None when no key is available (LLM features disabled).
 
-All clients expose the same interface:
+All clients expose:
   complete(prompt, system, temperature) -> str
   complete_structured(prompt, schema, temperature) -> dict
 
@@ -24,9 +22,6 @@ import httpx
 
 logger = logging.getLogger("envoy.llm.client")
 
-_RETRY_DELAYS = (1.0, 2.0, 4.0)
-_OLLAMA_TIMEOUT = 60.0
-
 # ---------------------------------------------------------------------------
 # Groq backend (API)
 # ---------------------------------------------------------------------------
@@ -34,7 +29,7 @@ _OLLAMA_TIMEOUT = 60.0
 _GROQ_TIMEOUT = 120.0
 _GROQ_API_BASE = "https://api.groq.com/openai/v1"
 _GROQ_MODEL = "llama-3.3-70b-versatile"
-# Groq rate limits reset per minute — back off much longer than Ollama
+# Groq rate limits reset per minute — back off much longer than local models
 _GROQ_RETRY_DELAYS = (60.0, 120.0, 240.0)
 # Proactive rate limiting: enforce a minimum gap between calls.
 # Actual free-tier limits (from x-ratelimit-limit-* headers): 1000 RPM, 12k TPM.
@@ -45,7 +40,7 @@ _GROQ_MIN_CALL_INTERVAL = 12.0
 
 
 class GroqClient:
-    """Groq API backend — OpenAI-compatible, drop-in replacement for LLMClient.
+    """Groq API backend — OpenAI-compatible.
 
     Uses httpx directly against the Groq chat completions endpoint.
     Structured output uses ``response_format: {"type": "json_object"}`` so the
@@ -206,170 +201,16 @@ class GroqClient:
 
 
 # ---------------------------------------------------------------------------
-# Ollama backend (local)
-# ---------------------------------------------------------------------------
-
-class LLMClient:
-    """Thin wrapper around Ollama /api/generate."""
-
-    is_local: bool = True
-
-    def __init__(
-        self,
-        base_url: str = "http://localhost:11434",
-        model: str = "qwen2.5:7b",
-    ) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._model = model
-        self._http = httpx.Client(timeout=_OLLAMA_TIMEOUT)
-
-    def complete(self, prompt: str, system: str | None = None, temperature: float | None = None) -> str:
-        """Send a prompt and return the response text.
-
-        Retries up to 3 times with exponential backoff on transient errors.
-        """
-        payload: dict = {
-            "model": self._model,
-            "prompt": prompt,
-            "stream": False,
-        }
-        if system:
-            payload["system"] = system
-        if temperature is not None:
-            payload["options"] = {"temperature": temperature}
-
-        last_exc: Exception | None = None
-        for attempt, delay in enumerate((*_RETRY_DELAYS, None), start=1):
-            try:
-                resp = self._http.post(
-                    f"{self._base_url}/api/generate", json=payload
-                )
-                resp.raise_for_status()
-                return resp.json()["response"]
-            except Exception as exc:
-                last_exc = exc
-                if delay is None:
-                    break
-                logger.debug(
-                    "LLM attempt %d failed (%s), retrying in %.0fs",
-                    attempt, exc, delay,
-                )
-                time.sleep(delay)
-
-        raise RuntimeError(
-            f"LLM request failed after {len(_RETRY_DELAYS) + 1} attempts"
-        ) from last_exc
-
-    def complete_structured(self, prompt: str, schema: dict, temperature: float = 0.0) -> dict:
-        """Request JSON output matching schema.
-
-        Uses Ollama's native ``format: "json"`` grammar-constrained decoding so
-        the model is forced to produce valid JSON at the token level — more
-        reliable than prompt-only instructions which Qwen occasionally ignores.
-        Raises ValueError if the response cannot be parsed (should be rare).
-        """
-        system = (
-            "You are a structured-output assistant. "
-            "Respond ONLY with valid JSON matching this schema:\n"
-            + json.dumps(schema, indent=2)
-            + "\nDo not include any text outside the JSON object."
-        )
-        payload: dict = {
-            "model": self._model,
-            "prompt": prompt,
-            "system": system,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": temperature},
-        }
-
-        last_exc: Exception | None = None
-        raw = ""
-        for attempt, delay in enumerate((*_RETRY_DELAYS, None), start=1):
-            try:
-                resp = self._http.post(f"{self._base_url}/api/generate", json=payload)
-                resp.raise_for_status()
-                raw = resp.json()["response"].strip()
-                return json.loads(raw)
-            except json.JSONDecodeError as exc:
-                # format:json should prevent this, but handle it just in case
-                raise ValueError(f"LLM returned non-JSON response: {raw[:200]!r}") from exc
-            except Exception as exc:
-                last_exc = exc
-                if delay is None:
-                    break
-                logger.debug(
-                    "LLM structured attempt %d failed (%s), retrying in %.0fs",
-                    attempt, exc, delay,
-                )
-                time.sleep(delay)
-
-        raise RuntimeError(
-            f"LLM structured request failed after {len(_RETRY_DELAYS) + 1} attempts"
-        ) from last_exc
-
-    def close(self) -> None:
-        self._http.close()
-
-    def __enter__(self) -> "LLMClient":
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.close()
-
-
-# ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
 
-def build_local_llm_client(config, credentials_store=None) -> "GroqClient | LLMClient | None":
-    """Build the best available grader LLM client.
+def build_llm_client(credentials_store=None, db=None) -> "GroqClient | None":
+    """Build a GroqClient if ``groq_api_key`` is set in CredentialsStore.
 
-    Priority:
-      1. Groq (llama-3.3-70b-versatile) — if ``groq_api_key`` is set. The 70B
-         model grades significantly more accurately than a local 7B, and grading
-         call volume is low enough that free-tier rate limits are not a concern.
-      2. Local Ollama — fallback when no Groq key is configured.
-      3. None — callers fall back to the main LLM client.
-    """
-    from envoy.credentials.store import CredentialsStore
+    Returns None when no key is available — callers should guard and skip
+    LLM-dependent work rather than raising.
 
-    creds = credentials_store or CredentialsStore()
-    groq_key = creds.get("groq_api_key")
-    if groq_key:
-        logger.info(
-            "Grader LLM: using Groq (%s)",
-            _GROQ_MODEL,
-            extra={"phase": "llm", "action": "grader_init", "backend": "groq", "model": _GROQ_MODEL},
-        )
-        return GroqClient(groq_key)
-
-    try:
-        httpx.get(config.llm.base_url + "/api/tags", timeout=3.0)
-        logger.info(
-            "Grader LLM: using local Ollama (%s)",
-            config.llm.model,
-            extra={"phase": "llm", "action": "grader_init", "backend": "ollama", "model": config.llm.model},
-        )
-        return LLMClient(config.llm.base_url, config.llm.model)
-    except Exception:
-        logger.warning(
-            "Grader LLM: Ollama unreachable — graders will use main LLM client",
-            extra={"phase": "llm", "action": "grader_init", "backend": "none"},
-        )
-        return None
-
-
-def build_llm_client(config, credentials_store=None, db=None) -> "GroqClient | LLMClient | None":
-    """Build the best available LLM client.
-
-    Priority:
-      1. Groq (llama-3.3-70b-versatile) — if ``groq_api_key`` is in CredentialsStore
-      2. Local Ollama                    — if reachable at config.llm.base_url
-      3. None                            — LLM features disabled
-
-    ``credentials_store`` is optional; a fresh CredentialsStore() is used when omitted.
-    ``db`` is retained for call-site compatibility but is no longer used.
+    ``db`` is accepted for call-site compatibility but is not used.
     """
     from envoy.credentials.store import CredentialsStore
 
@@ -383,17 +224,9 @@ def build_llm_client(config, credentials_store=None, db=None) -> "GroqClient | L
         )
         return GroqClient(groq_key)
 
-    try:
-        httpx.get(config.llm.base_url + "/api/tags", timeout=3.0)
-        logger.info(
-            "LLM: using local Ollama (%s)",
-            config.llm.model,
-            extra={"phase": "llm", "action": "client_init", "backend": "ollama", "model": config.llm.model},
-        )
-        return LLMClient(config.llm.base_url, config.llm.model)
-    except Exception:
-        logger.warning(
-            "LLM: Ollama unreachable and no Groq API key — LLM features disabled",
-            extra={"phase": "llm", "action": "client_init", "backend": "none"},
-        )
-        return None
+    logger.warning(
+        "LLM: no Groq API key found — LLM features disabled. "
+        "Set groq_api_key via the credentials store.",
+        extra={"phase": "llm", "action": "client_init", "backend": "none"},
+    )
+    return None

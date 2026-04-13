@@ -20,7 +20,7 @@ import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.email.classifier")
 
@@ -232,7 +232,7 @@ class EmailClassifier:
 
     def __init__(
         self,
-        llm_client: "LLMClient | None" = None,
+        llm_client: "GroqClient | None" = None,
         confidence_threshold: float = 0.7,
         llm_fallback: bool = True,
     ) -> None:

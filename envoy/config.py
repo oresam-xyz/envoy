@@ -247,11 +247,6 @@ class ScoringConfig(BaseModel):
     source_auto_disable: bool = False  # skip LLM scoring for sources where ≥70% of jobs score below threshold
 
 
-class LLMConfig(BaseModel):
-    base_url: str = "http://localhost:11434"
-    model: str = "qwen2.5"
-
-
 class BrowserConfig(BaseModel):
     chrome_debug_port: int = 9222
     chrome_user_data_dir: str = "~/.envoy/chrome-profile"
@@ -301,7 +296,6 @@ class AppConfig(BaseModel):
     discovery: DiscoveryConfig = Field(default_factory=DiscoveryConfig)
     enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
-    llm: LLMConfig = Field(default_factory=LLMConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     offerzen: OfferZenConfig = Field(default_factory=OfferZenConfig)
     github_monitor: GitHubMonitorConfig = Field(default_factory=GitHubMonitorConfig)

@@ -6,7 +6,7 @@ Three responsibilities:
   2. normalize_answer()   — rewrite raw user input as professional English
   3. is_same_question()   — semantic question matching for the answer bank
 
-All functions accept an explicit LLMClient — no global state.
+All functions accept an explicit GroqClient — no global state.
 No LLM dependency outside envoy/llm/.
 """
 
@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from envoy.ats.schemas import FormQuestion
     from envoy.candidate.profile import CandidateProfile
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.llm.answer")
 
@@ -68,7 +68,7 @@ def generate_answer(
     question: "FormQuestion",
     job: dict,
     profile: "CandidateProfile",
-    llm: "LLMClient",
+    llm: "GroqClient",
     portfolio_items: list[dict] | None = None,
 ) -> str:
     """Generate a professional answer for an open-ended form question.
@@ -139,7 +139,7 @@ def generate_answer(
 def normalize_answer(
     raw: str,
     question: "FormQuestion",
-    llm: "LLMClient",
+    llm: "GroqClient",
 ) -> str:
     """Rewrite a raw user-typed answer as professional, well-structured English.
 
@@ -164,7 +164,7 @@ def is_same_question(
     new_question: "FormQuestion",
     candidate_question: "FormQuestion",
     profile: "CandidateProfile",
-    llm: "LLMClient",
+    llm: "GroqClient",
 ) -> bool:
     """Return True if this candidate would give the same answer to both questions.
 

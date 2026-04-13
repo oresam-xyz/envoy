@@ -122,7 +122,7 @@ def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) 
 
 def _background_enrich_portfolios(db_path: Path, item_ids: list[int]) -> None:
     """Background task: extract tech stacks and generate CV summaries from portfolio READMEs via LLM."""
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import build_llm_client
     from envoy.portfolio.enrichment import extract_tech_stack_batch, generate_description_batch
 
     with DatabaseTracker(db_path) as db:
@@ -137,13 +137,9 @@ def _background_enrich_portfolios(db_path: Path, item_ids: list[int]) -> None:
         if not target_items:
             return
 
-        cfg = db.get_settings()
-        base_url = cfg.get("llm.base_url", "http://localhost:11434")
-        model = cfg.get("llm.model", "qwen2.5:7b")
-
         all_new_skills: list[str] = []
 
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             # Generate CV descriptions for items that don't have one yet.
             descriptions = generate_description_batch(target_items, llm)
             for item_id, description in descriptions.items():
@@ -237,15 +233,10 @@ async def review_role_description_endpoint(body: dict[str, Any], db: DatabaseTra
     if not description:
         raise HTTPException(status_code=422, detail="description is required")
 
-    # Read all DB state on main thread before dispatching to executor
-    cfg = db.get_settings()
-    base_url = cfg.get("llm.base_url", "http://localhost:11434")
-    model = cfg.get("llm.model", "qwen2.5:7b")
-
     def _run():
-        from envoy.llm.client import LLMClient
+        from envoy.llm.client import build_llm_client
         from envoy.candidate.role_description import review_role_description
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             return review_role_description(description, llm)
 
     try:
@@ -278,15 +269,12 @@ async def generate_search_terms_endpoint(body: dict[str, Any], db: DatabaseTrack
     profile = load_profile(db)
     structured = db.load_resume_structured()
     portfolio = [_parse_portfolio_row(r) for r in db.get_portfolio_items()]
-    cfg = db.get_settings()
-    base_url = cfg.get("llm.base_url", "http://localhost:11434")
-    model = cfg.get("llm.model", "qwen2.5:7b")
 
     def _run():
-        from envoy.llm.client import LLMClient
+        from envoy.llm.client import build_llm_client
         from envoy.candidate.search_terms import generate_search_terms
 
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             return generate_search_terms(
                 role_description=description,
                 resume_structured=structured,
@@ -378,16 +366,12 @@ async def extract_resume_structure(db: DatabaseTracker = Depends(get_db)):
             detail=f"Could not extract text from resume at {profile.resume_path!r}",
         )
 
-    # Read DB state on main thread before dispatching LLM to executor
-    cfg = db.get_settings()
-    base_url = cfg.get("llm.base_url", "http://localhost:11434")
-    model = cfg.get("llm.model", "qwen2.5:7b")
     existing_raw = db.load_candidate_profile() or {}
 
     def _run_llm():
-        from envoy.llm.client import LLMClient
+        from envoy.llm.client import build_llm_client
         from envoy.resume.extractor import extract_structure
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             return extract_structure(resume_text, llm)
 
     try:
@@ -457,20 +441,17 @@ async def preview_cv(body: dict[str, Any], db: DatabaseTracker = Depends(get_db)
         raise HTTPException(status_code=404, detail="No structured resume found. Run extraction first.")
 
     # Read all DB state on main thread
-    cfg = db.get_settings()
-    base_url = cfg.get("llm.base_url", "http://localhost:11434")
-    model = cfg.get("llm.model", "qwen2.5:7b")
     items = [dict(r) for r in db.get_portfolio_items()]
     job = {"title": title, "description": description}
     photo_path = profile.photo_path
     email = profile.email
 
     def _run_llm():
-        from envoy.llm.client import LLMClient
+        from envoy.llm.client import build_llm_client
         from envoy.resume.tailor import select_projects, tailor
         from envoy.resume.renderer import render_pdf
 
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             selected_projects = select_projects(items, job, llm)
             tailored_cv = tailor(structured, job, None, selected_projects, llm)
 

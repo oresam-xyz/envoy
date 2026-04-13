@@ -13,11 +13,7 @@ logger = logging.getLogger("envoy.scoring.rescore")
 
 
 def rescore_stale(config, db, force: bool = False) -> dict:
-    """Re-score stale or hash-mismatched jobs using a two-stage LLM pipeline.
-
-    Stage 1 (pre-filter): local Ollama — fast binary relevance check.
-    Stage 2 (scorer):     Groq (llama-3.3-70b) — full quality scoring.
-    Falls back to single-stage Ollama when Groq is unavailable.
+    """Re-score stale or hash-mismatched jobs using Groq (llama-3.3-70b-versatile).
 
     Args:
         config: AppConfig
@@ -27,12 +23,10 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     Returns:
         {"rescored": int, "disqualified": int, "prefiltered": int, "suppressed": int, "failed": int}
     """
-    import httpx as _httpx
-
     from envoy.candidate.profile import load_profile
     from envoy.candidate.salary import compute_and_store_floor_conversions, refresh_due, update_job_salary_conversions
-    from envoy.llm.client import build_llm_client, GroqClient, LLMClient
-    from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash, pre_filter_job_llm
+    from envoy.llm.client import build_llm_client, GroqClient
+    from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
     from envoy.scoring.disqualifiers import check_disqualifiers
     from envoy.scoring.utils import row_to_job, row_to_company
 
@@ -59,29 +53,12 @@ def rescore_stale(config, db, force: bool = False) -> dict:
 
     floor_cache = {k: v[0] for k, v in db.get_salary_floor_conversions().items()}
 
-    # Stage 1 (pre-filter): always local Ollama — only active when scorer is Groq
-    prefilter_llm: LLMClient | None = None
-    try:
-        _httpx.get(config.llm.base_url + "/api/tags", timeout=3.0)
-        prefilter_llm = LLMClient(config.llm.base_url, config.llm.model)
-        logger.info("rescore_stale: Ollama pre-filter enabled")
-    except Exception:
-        logger.info("rescore_stale: Ollama unreachable — pre-filter disabled")
-
-    # Stage 2 (scorer): Groq → Ollama fallback → None
-    scorer_llm = build_llm_client(config, db=db)
+    scorer_llm = build_llm_client(db=db)
     if scorer_llm is None:
-        if prefilter_llm:
-            prefilter_llm.close()
-        logger.warning("rescore_stale: no LLM available — skipping")
+        logger.warning("rescore_stale: no Groq API key — skipping LLM scoring")
         return {"rescored": 0, "disqualified": 0, "prefiltered": 0, "suppressed": 0, "failed": 0}
 
-    # Only pre-filter when the scorer is Groq; no point double-hitting local model
-    use_prefilter = prefilter_llm is not None and isinstance(scorer_llm, GroqClient)
-    if use_prefilter:
-        logger.info("rescore_stale: two-stage scoring enabled (Ollama pre-filter + Groq scorer)")
-    else:
-        logger.info("rescore_stale: single-stage scoring (scorer=%s)", type(scorer_llm).__name__)
+    logger.info("rescore_stale: scoring with Groq (%s)", type(scorer_llm).__name__)
 
     # Build suppressed source set (only when auto-disable is enabled)
     suppressed_sources: set[str] = set()
@@ -139,31 +116,6 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                 )
                 disqualified += 1
             else:
-                # Stage 1: local pre-filter (only when Groq is the scorer)
-                if use_prefilter and not pre_filter_job_llm(job, profile, prefilter_llm):
-                    _iw = float(getattr(config.scoring.weights, "interview_weight", 0.7))
-                    breakdown = {
-                        "final_score":      0.1,
-                        "fit_score":        0.1,
-                        "interview_score":  0.1,
-                        "interview_weight": round(_iw, 2),
-                        "status":           "active",
-                        "disqualify_reason": None,
-                        "llm_reasoning":    "pre-filter: rejected by local model",
-                        "fit_reasoning":    "pre-filter: rejected by local model",
-                        "signals": [
-                            {"name": "fit_score",       "value": 0.1, "weight": round(1.0-_iw,2), "contributed": True, "note": "pre-filter"},
-                            {"name": "interview_score", "value": 0.1, "weight": round(_iw,2),     "contributed": True, "note": "pre-filter"},
-                        ],
-                    }
-                    db.update_job_score(
-                        row["id"], 0.1, breakdown, "active", None,
-                        scored_at=True, score_candidate_hash=c_hash,
-                    )
-                    prefiltered += 1
-                    continue
-
-                # Stage 2: full scoring
                 result = analyse_job_llm(job, company, profile, scorer_llm, weights=config.scoring.weights)
 
                 # Transient errors (rate limits, network failures) return a fallback
@@ -229,20 +181,15 @@ def rescore_stale(config, db, force: bool = False) -> dict:
             logger.exception("rescore_stale: failed for job id=%d", row["id"])
             failed += 1
 
-    # Clean up clients
-    if prefilter_llm:
-        prefilter_llm.close()
-
-    # Flush token usage to DB (Groq only — Ollama has no token accounting)
-    if isinstance(scorer_llm, GroqClient):
-        u = scorer_llm.session_usage
-        if u["calls"] > 0:
-            db.record_llm_usage(u["model"], u["input_tokens"], u["output_tokens"], u["calls"])
-            logger.info(
-                "rescore_stale: LLM spend — %d calls, %d in / %d out tokens, est. $%.4f",
-                u["calls"], u["input_tokens"], u["output_tokens"],
-                u["input_tokens"] * 0.59 / 1e6 + u["output_tokens"] * 0.79 / 1e6,
-            )
+    # Flush token usage to DB
+    u = scorer_llm.session_usage
+    if u["calls"] > 0:
+        db.record_llm_usage(u["model"], u["input_tokens"], u["output_tokens"], u["calls"])
+        logger.info(
+            "rescore_stale: LLM spend — %d calls, %d in / %d out tokens, est. $%.4f",
+            u["calls"], u["input_tokens"], u["output_tokens"],
+            u["input_tokens"] * 0.59 / 1e6 + u["output_tokens"] * 0.79 / 1e6,
+        )
     scorer_llm.close()
 
     logger.info(

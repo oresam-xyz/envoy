@@ -47,8 +47,8 @@ def _ensure_search_terms(config: AppConfig, db: DatabaseTracker) -> None:
         return
     try:
         from envoy.candidate.search_terms import generate_search_terms
-        from envoy.llm.client import LLMClient
-        llm = LLMClient(config.llm.base_url, config.llm.model)
+        from envoy.llm.client import build_llm_client
+        llm = build_llm_client()
         resume_structured = db.load_resume_structured()
         terms = generate_search_terms(
             role_description=profile.role_description or "",

@@ -47,8 +47,8 @@ def poll_email(config: AppConfig, db: DatabaseTracker) -> list[dict]:
 
     try:
         from envoy.discovery.handler import DiscoveryHandler
-        from envoy.llm.client import LLMClient
-        llm = LLMClient(config.llm.base_url, config.llm.model)
+        from envoy.llm.client import build_llm_client
+        llm = build_llm_client()
         discovery_handler = DiscoveryHandler(config, db)
         monitor = EmailMonitor(
             db,

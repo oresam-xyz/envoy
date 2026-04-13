@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.resume.cover_letter")
 
@@ -36,8 +36,8 @@ def generate_cover_letter(
     profile: "CandidateProfile",
     projects: list[dict],
     tailored_cv: dict | None,
-    llm: "LLMClient",
-    grader_llm: "LLMClient | None" = None,
+    llm: "GroqClient",
+    grader_llm: "GroqClient | None" = None,
     quality_log: "dict | None" = None,
 ) -> str:
     """Generate a tailored cover letter for a specific job application.
@@ -49,7 +49,7 @@ def generate_cover_letter(
         projects: Selected portfolio projects [{name, description, …}]
         tailored_cv: Already-tailored structured CV dict from tailor() — or None if
                      resume tailoring was skipped/failed. Contains summary + experience entries.
-        llm: LLMClient instance
+        llm: GroqClient instance
 
     Returns:
         Cover letter text (250–320 words, ready to paste into a form field).
@@ -421,7 +421,7 @@ def generate_freelance_proposal(
     profile: "CandidateProfile",
     projects: list[dict],
     tailored_cv: dict | None,
-    llm: "LLMClient",
+    llm: "GroqClient",
 ) -> str:
     """Generate a freelance proposal for a project listing (PPH, Freelancer, Twine, Truelancer).
 
@@ -436,7 +436,7 @@ def generate_freelance_proposal(
         profile: CandidateProfile
         projects: Selected portfolio projects
         tailored_cv: Tailored structured CV dict, or None
-        llm: LLMClient instance
+        llm: GroqClient instance
 
     Returns:
         Proposal text (200–300 words), ready to paste into the platform.

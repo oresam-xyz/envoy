@@ -43,8 +43,7 @@ class CaptchaSolver:
     a signal to cancel the application rather than submit incorrectly.
     """
 
-    def __init__(self, ollama_base_url: str = "", model: str = "") -> None:
-        # ollama_base_url / model kept for API compatibility — no longer used
+    def __init__(self) -> None:
         self._api_key: str | None = self._load_api_key()
 
     @staticmethod

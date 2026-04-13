@@ -57,7 +57,7 @@ from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.discovery.adapters.twine")
 
@@ -166,7 +166,7 @@ class TwineAdapter(BaseDiscoveryAdapter):
         self,
         config: AppConfig,
         db: "DatabaseTracker | None" = None,
-        llm: "LLMClient | None" = None,
+        llm: "GroqClient | None" = None,
     ) -> None:
         self._config = config
         self._db = db

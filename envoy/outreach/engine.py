@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from envoy.credentials.store import CredentialsStore
     from envoy.database.tracker import DatabaseTracker
     from envoy.email.gmail_client import GmailClient
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.outreach.engine")
 
@@ -40,7 +40,7 @@ class OutreachEngine:
         db: "DatabaseTracker",
         credentials: "CredentialsStore",
         profile: "CandidateProfile",
-        llm: "LLMClient",
+        llm: "GroqClient",
         gmail_client: "GmailClient | None" = None,
     ) -> None:
         self._config = config

@@ -386,8 +386,7 @@ async def prepare_application(job_id: int, request: Request, db: DatabaseTracker
         from envoy.ats.mock_board import MockBoardATSAdapter
         from envoy.ats.smartrecruiters import SmartRecruitersATSAdapter
         from envoy.browser.manager import BrowserManager
-        from envoy.llm.client import LLMClient
-        import httpx
+        from envoy.llm.client import build_llm_client
 
         with _DBT(db_path) as _db:
             cfg = load_config_from_db(_db)
@@ -395,12 +394,7 @@ async def prepare_application(job_id: int, request: Request, db: DatabaseTracker
             if candidate is None:
                 return {"state": "failed", "error": "No candidate profile"}
 
-            llm = None
-            try:
-                httpx.get(cfg.llm.base_url + "/api/tags", timeout=3.0)
-                llm = LLMClient(cfg.llm.base_url, cfg.llm.model)
-            except Exception:
-                pass
+            llm = build_llm_client()
 
             browser = BrowserManager(cfg)
             adapters = [

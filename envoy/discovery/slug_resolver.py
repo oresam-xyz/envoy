@@ -38,7 +38,7 @@ from bs4 import BeautifulSoup
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
     from envoy.database.tracker import DatabaseTracker
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.discovery.slug_resolver")
 
@@ -351,7 +351,7 @@ class SlugResolver:
         self,
         platform: str,
         db: "DatabaseTracker",
-        llm: "LLMClient | None" = None,
+        llm: "GroqClient | None" = None,
         category_ttl_days: int = _CATEGORY_TTL_DAYS,
     ) -> None:
         self._platform = platform

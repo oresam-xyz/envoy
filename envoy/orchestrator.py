@@ -58,7 +58,7 @@ from envoy.database.migration import apply_migration, apply_llm_queue_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
 from envoy.discovery.run import run_discovery
 from envoy.enrichment.providers.contact_lookup import run_hn_contact_lookup
-from envoy.llm.client import build_llm_client, build_local_llm_client
+from envoy.llm.client import build_llm_client
 from envoy.logging_setup import setup_logging
 from envoy.discovery.adapters.hn_drafter import run_hn_outreach_drafts
 from envoy.scoring.rescore import rescore_stale
@@ -195,12 +195,11 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # LLM — Groq if API key set, local Ollama otherwise, None if neither available
-        # Pass db so build_llm_client can skip Groq when credits are flagged as exhausted.
-        self._llm = build_llm_client(config, self._credentials_store, db=db)
-        # Grader LLM — always local Ollama; graders don't need the 70B model and
-        # offloading them preserves Groq TPM for generation.
-        self._grader_llm = build_local_llm_client(config)
+        # LLM — single shared GroqClient instance; None if no API key set.
+        # Shared instance means the per-instance rate limiter applies across
+        # all generation and grading calls.
+        self._llm = build_llm_client(self._credentials_store, db=db)
+        self._grader_llm = self._llm
 
         # Browser + CAPTCHA infrastructure
         self._browser = BrowserManager(config)

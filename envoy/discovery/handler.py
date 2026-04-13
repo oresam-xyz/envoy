@@ -72,8 +72,8 @@ class DiscoveryHandler:
             companies_updated=0,
         )
 
-        from envoy.llm.client import LLMClient
-        llm = LLMClient(self._config.llm.base_url, self._config.llm.model)
+        from envoy.llm.client import build_llm_client
+        llm = build_llm_client()
 
         candidate = self._build_candidate_profile()
 

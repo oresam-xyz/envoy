@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.discovery.schemas import Job
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 _ALERT_REGISTRY: dict[str, type[BaseJobAlertAdapter]] = {}
 
@@ -46,7 +46,7 @@ class BaseJobAlertAdapter(ABC):
         message silently.
         """
 
-    def set_llm_client(self, llm: "LLMClient | None") -> None:  # noqa: ARG002
+    def set_llm_client(self, llm: "GroqClient | None") -> None:  # noqa: ARG002
         """Inject an LLM client after instantiation.
 
         Override in subclasses that need LLM access (e.g. spam filtering).

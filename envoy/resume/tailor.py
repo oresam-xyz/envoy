@@ -24,7 +24,7 @@ def _jaccard(a: str, b: str) -> float:
     return len(wa & wb) / len(wa | wb)
 
 if TYPE_CHECKING:
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.resume.tailor")
 
@@ -107,7 +107,7 @@ def _project_matches_domain(item: dict, domain: str) -> bool:
 def select_projects(
     portfolio_items: list[dict],
     job: dict,
-    llm: "LLMClient",
+    llm: "GroqClient",
 ) -> list[dict]:
     """Select the ≤3 most relevant portfolio projects for a given job.
 
@@ -288,8 +288,8 @@ def _grade_summary(
     job_title: str,
     job_desc: str,
     candidate_context: str,
-    llm: "LLMClient",
-    grader_llm: "LLMClient | None" = None,
+    llm: "GroqClient",
+    grader_llm: "GroqClient | None" = None,
 ) -> tuple[bool, str]:
     """Grade a generated summary. Returns (passed, violation_description).
 
@@ -350,8 +350,8 @@ def _tailor_summary(
     structured: dict,
     job_title: str,
     job_desc: str,
-    llm: "LLMClient",
-    grader_llm: "LLMClient | None" = None,
+    llm: "GroqClient",
+    grader_llm: "GroqClient | None" = None,
     quality_log: "dict | None" = None,
 ) -> str:
     """Generate a tailored summary, retrying up to _SUMMARY_MAX_ATTEMPTS times.
@@ -424,8 +424,8 @@ def tailor(
     job: dict,
     company_data: dict | None,
     projects: list[dict],
-    llm: "LLMClient",
-    grader_llm: "LLMClient | None" = None,
+    llm: "GroqClient",
+    grader_llm: "GroqClient | None" = None,
     quality_log: "dict | None" = None,
 ) -> dict:
     """Rewrite summary and experience bullets to target the specific role.

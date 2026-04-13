@@ -113,6 +113,3 @@ offerzen:
 scoring:
   score_ttl_days: 14
 
-llm:
-  base_url: "http://localhost:11434"
-  model: "qwen2.5:7b"

@@ -292,11 +292,6 @@ async def resolve_application(
 
     now = _now()
 
-    # Pre-read LLM settings for _normalize calls
-    cfg = db.get_settings()
-    llm_base_url = cfg.get("llm.base_url", "http://localhost:11434")
-    llm_model = cfg.get("llm.model", "qwen2.5:7b")
-
     for item in body.answers:
         bq = conn.execute(
             "SELECT * FROM blocked_questions WHERE id = ? AND application_id = ?",
@@ -320,7 +315,7 @@ async def resolve_application(
             )
         else:
             # accept or edit — normalize via LLM if available, else use raw
-            normalized = _normalize(item.answer, bq["field_type"], llm_base_url, llm_model)
+            normalized = _normalize(item.answer, bq["field_type"])
             conn.execute(
                 """
                 UPDATE blocked_questions
@@ -619,16 +614,12 @@ async def suggest_answer(
         options=options,
     )
 
-    # Read DB state on main thread before dispatching LLM to executor
-    cfg = db.get_settings()
-    base_url = cfg.get("llm.base_url", "http://localhost:11434")
-    model = cfg.get("llm.model", "qwen2.5:7b")
     job_dict = dict(job_row)
 
     def _run():
-        from envoy.llm.client import LLMClient
+        from envoy.llm.client import build_llm_client
         from envoy.llm.answer import generate_answer
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             return generate_answer(question, job_dict, profile, llm)
 
     try:
@@ -646,15 +637,10 @@ async def suggest_answer(
     return {"suggested_answer": suggestion}
 
 
-def _normalize(
-    raw: str,
-    field_type: str,
-    base_url: str = "http://localhost:11434",
-    model: str = "qwen2.5:7b",
-) -> str:
+def _normalize(raw: str, field_type: str) -> str:
     """Attempt LLM normalization; fall back to raw on any failure."""
     try:
-        from envoy.llm.client import LLMClient
+        from envoy.llm.client import build_llm_client
         from envoy.llm.answer import normalize_answer
         from envoy.ats.schemas import FormQuestion
 
@@ -664,7 +650,7 @@ def _normalize(
             field_type=field_type,
             required=True,
         )
-        with LLMClient(base_url, model) as llm:
+        with build_llm_client() as llm:
             return normalize_answer(raw, fq, llm)
     except Exception:
         return raw

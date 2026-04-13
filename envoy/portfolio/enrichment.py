@@ -16,14 +16,14 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.portfolio.enrichment")
 
 
 def extract_tech_stack_batch(
     items: list[dict],
-    llm: "LLMClient",
+    llm: "GroqClient",
     max_chars_per_readme: int = 600,
 ) -> dict[int, list[str]]:
     """Extract tech stacks from multiple portfolio items in a single LLM call.
@@ -158,7 +158,7 @@ def _grade_description(description: str) -> tuple[bool, str]:
 
 def generate_description_batch(
     items: list[dict],
-    llm: "LLMClient",
+    llm: "GroqClient",
     max_chars_per_readme: int = 1500,
 ) -> dict[int, str]:
     """Generate plain-text CV descriptions for portfolio items that lack one.
@@ -242,7 +242,7 @@ def generate_description_batch(
 generate_summary_batch = generate_description_batch
 
 
-def extract_tech_stack(description: str, llm: "LLMClient") -> list[str]:
+def extract_tech_stack(description: str, llm: "GroqClient") -> list[str]:
     """Ask the LLM to extract a normalised tech stack list from a project description/README.
 
     Returns a list of short canonical names (e.g. ["Python", "FastAPI", "PostgreSQL"]).

@@ -17,7 +17,7 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.resume.extractor")
 
@@ -49,7 +49,7 @@ _SCHEMA = {
 }
 
 
-def extract_structure(resume_text: str, llm: "LLMClient") -> dict:
+def extract_structure(resume_text: str, llm: "GroqClient") -> dict:
     """Parse resume_text into structured JSON via LLM.
 
     Raises ValueError if the LLM returns unparseable output.

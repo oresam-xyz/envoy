@@ -73,11 +73,8 @@ class EnrichmentRunner:
 
         if cfg.web_search:
             from envoy.enrichment.providers.web_search import WebSearchEnrichmentProvider
-            from envoy.llm.client import LLMClient
-            llm = LLMClient(
-                base_url=self._config.llm.base_url,
-                model=self._config.llm.model,
-            )
+            from envoy.llm.client import build_llm_client
+            llm = build_llm_client()
             providers.append(WebSearchEnrichmentProvider(llm))
 
         return providers

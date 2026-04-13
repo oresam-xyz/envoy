@@ -49,7 +49,7 @@ from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
-    from envoy.llm.client import LLMClient
+    from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.discovery.adapters.peopleperhour")
 
@@ -179,7 +179,7 @@ class PeoplePerHourAdapter(BaseDiscoveryAdapter):
         self,
         config: AppConfig,
         db: "DatabaseTracker | None" = None,
-        llm: "LLMClient | None" = None,
+        llm: "GroqClient | None" = None,
     ) -> None:
         self._config = config
         self._db = db
