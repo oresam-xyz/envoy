@@ -4,9 +4,23 @@ Career Junction ATS adapter.
 Fetches the apply type (native vs third_party) from careerjunction.co.za
 apply pages via Playwright. No screening questions on CJ — returns empty FormSpec.
 
-Prerequisites:
-  - Chrome running with --remote-debugging-port=9222 --user-data-dir=~/.envoy/chrome-profile
-  - Logged into careerjunction.co.za in that Chrome window (one-time manual setup).
+Session strategy:
+  1. Chrome CDP (BrowserManager) — preferred; reuses the persistent Chrome session.
+  2. Firefox fallback — if Chrome is not logged in, cookies are read from
+     ~/.mozilla/firefox/*/cookies.sqlite and injected into the Playwright context.
+     No user action required as long as Firefox has an active careerjunction.co.za session.
+
+Prerequisites (one-time):
+  - Log in to careerjunction.co.za in Chrome or Firefox.
+
+Submit behaviour:
+  - native applies:      clicks ApplyNow, waits for success redirect, returns success=True.
+  - third_party applies: returns success=False so the job stays in awaiting_approval for
+                         the user to complete manually at the external ATS.
+
+Session check note: CJ always uses "Search Jobs" as the page title regardless of the
+URL loaded — title-based login detection is unreliable.  The adapter checks for login
+URL redirects AND the absence of the pre-filled profile email as the auth signal.
 """
 
 from __future__ import annotations
@@ -16,7 +30,12 @@ import logging
 from typing import TYPE_CHECKING
 
 from envoy.ats.base import ATSAdapter, ATSBlockedError, ATSSessionExpiredError
-from envoy.ats.schemas import FormSpec
+from envoy.ats.schemas import ApplicationResult, FilledForm, FormSpec
+from envoy.browser.firefox_cookies import (
+    inject_into_playwright,
+    read_firefox_cookies,
+    verify_session_httpx,
+)
 
 if TYPE_CHECKING:
     from envoy.browser.manager import BrowserManager
@@ -30,8 +49,19 @@ _ERROR_URL_FRAGMENT = "/error"
 # Selectors
 _APPLY_BTN = 'input[name="ApplyNow"]'
 _THIRD_PARTY_CLASS = "third-party-apply"
+_PROFILE_EMAIL_INPUT = 'input[name="JobApplication.Email"]'
 
-_NAV_TIMEOUT = 15_000   # ms
+_NAV_TIMEOUT = 15_000    # ms
+_CONFIRM_TIMEOUT = 12_000  # ms — wait for success redirect after clicking ApplyNow
+
+_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
+_SUCCESS_URL_SIGNALS = ("/applied", "/success", "/thank", "/confirmation", "/complete")
+_SUCCESS_TITLE_SIGNALS = (
+    "application submitted",
+    "successfully applied",
+    "thank you",
+    "application complete",
+)
 
 
 class CareerJunctionATSAdapter(ATSAdapter):
@@ -40,6 +70,8 @@ class CareerJunctionATSAdapter(ATSAdapter):
     Args:
         browser: BrowserManager instance (shared, CDP to persistent Chrome profile).
     """
+
+    can_auto_submit = True
 
     def __init__(self, browser: "BrowserManager") -> None:
         self._browser = browser
@@ -50,6 +82,30 @@ class CareerJunctionATSAdapter(ATSAdapter):
     def get_form(self, job: dict) -> FormSpec:
         return asyncio.get_event_loop().run_until_complete(self._get_form_async(job))
 
+    def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
+        """Submit the CareerJunction application.
+
+        For native applies: navigates to the apply page, clicks ApplyNow, and waits
+        for the success redirect.
+
+        For third-party applies: returns success=False so the application stays in
+        awaiting_approval — the user completes it manually at the external ATS.
+        """
+        board_token = (
+            filled_form.form_spec.board_token if filled_form.form_spec else None
+        )
+        if board_token == "third_party":
+            logger.info(
+                "CareerJunction: third-party apply — staying at awaiting_approval job_id=%s",
+                job.get("id"),
+                extra={"phase": "ats", "action": "submit_third_party_skip"},
+            )
+            return ApplicationResult(
+                success=False,
+                notes="CJ third-party apply — external ATS requires manual completion",
+            )
+        return asyncio.get_event_loop().run_until_complete(self._submit_async(job))
+
     # ── Async implementation ──────────────────────────────────────────────────
 
     async def _get_form_async(self, job: dict) -> FormSpec:
@@ -59,7 +115,7 @@ class CareerJunctionATSAdapter(ATSAdapter):
         page = await self._browser.get_page()
         await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
 
-        await _check_page_ok(page, apply_url)
+        await _ensure_session(page, apply_url)
 
         # Detect apply type from button class
         btn_class = await page.get_attribute(_APPLY_BTN, "class") or ""
@@ -72,13 +128,70 @@ class CareerJunctionATSAdapter(ATSAdapter):
             extra={"phase": "ats", "action": "get_form", "job_id": job_id},
         )
 
-        # CJ apply-link has no screening questions — return a minimal FormSpec.
-        # apply_type is recorded in board_token for informational purposes.
         return FormSpec(
             job_id=job.get("id", 0),
             ats_type="careerjunction",
             board_token=apply_type,  # "third_party" or "native"
             questions=[],
+        )
+
+    async def _submit_async(self, job: dict) -> ApplicationResult:
+        apply_url = job.get("apply_url", "")
+        job_db_id = job.get("id")
+
+        page = await self._browser.get_page()
+        await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
+
+        await _ensure_session(page, apply_url)
+
+        # Click ApplyNow
+        btn = page.locator(_APPLY_BTN)
+        if not await btn.count():
+            raise ATSBlockedError(
+                f"CareerJunction: ApplyNow button not found — url={apply_url!r} job_id={job_db_id}"
+            )
+
+        logger.debug(
+            "CareerJunction: clicking ApplyNow job_id=%s url=%r",
+            job_db_id, apply_url,
+            extra={"phase": "ats", "action": "submit_click"},
+        )
+        await btn.click()
+
+        # Wait for success URL redirect
+        confirmed = False
+        try:
+            await page.wait_for_url(
+                lambda url: any(s in url.lower() for s in _SUCCESS_URL_SIGNALS),
+                timeout=_CONFIRM_TIMEOUT,
+            )
+            confirmed = True
+        except Exception:
+            pass
+
+        if not confirmed:
+            current_url = page.url.lower()
+            title = (await page.title()).lower()
+            confirmed = any(s in current_url for s in _SUCCESS_URL_SIGNALS) or any(
+                s in title for s in _SUCCESS_TITLE_SIGNALS
+            )
+
+        if confirmed:
+            logger.info(
+                "CareerJunction: submitted job_id=%s final_url=%r",
+                job_db_id, page.url,
+                extra={"phase": "ats", "action": "submit_success"},
+            )
+            return ApplicationResult(success=True, adapter="careerjunction")
+
+        logger.warning(
+            "CareerJunction: no confirmation page after submit job_id=%s url=%r",
+            job_db_id, page.url,
+            extra={"phase": "ats", "action": "submit_no_confirmation"},
+        )
+        return ApplicationResult(
+            success=False,
+            notes=f"No confirmation after submit — final URL: {page.url}",
         )
 
 
@@ -91,27 +204,51 @@ def _extract_job_id(apply_url: str) -> str:
     return m.group(1) if m else "unknown"
 
 
-_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
-_LOGIN_TITLE_SIGNALS = ("log in", "sign in", "login")
-
-
 async def _check_page_ok(page, apply_url: str) -> None:
-    """Raise ATSSessionExpiredError or ATSBlockedError on unexpected pages."""
+    """Raise ATSSessionExpiredError or ATSBlockedError on unexpected pages.
+
+    Login detection uses two signals:
+      1. URL redirect to /login (reliable)
+      2. Absence of a pre-filled profile email (CJ always pre-fills when logged in)
+
+    Title-based detection is NOT used — CJ always shows "Search Jobs" regardless of URL.
+    """
     current = page.url.lower()
     if any(s in current for s in _LOGIN_URL_SIGNALS):
         raise ATSSessionExpiredError(
             "careerjunction", f"CareerJunction: redirected to login page — {page.url}"
         )
-    title = (await page.title()).lower()
-    if any(t in title for t in _LOGIN_TITLE_SIGNALS):
-        raise ATSSessionExpiredError(
-            "careerjunction", f"CareerJunction: login page detected — title={title!r}"
-        )
     if _ERROR_URL_FRAGMENT in current:
         raise ATSBlockedError(
             f"CareerJunction: listing unavailable or expired — {apply_url}"
         )
+    title = (await page.title()).lower()
     if "blocked" in title or "access denied" in title or "something went wrong" in title:
         raise ATSBlockedError(
             f"CareerJunction: page blocked — title={title!r} url={page.url}"
         )
+    # Positive auth check: profile email pre-filled only when logged in
+    email = await page.get_attribute(_PROFILE_EMAIL_INPUT, "value") or ""
+    if not email:
+        raise ATSSessionExpiredError(
+            "careerjunction",
+            f"CareerJunction: profile not pre-filled — session expired at {page.url}",
+        )
+
+
+async def _ensure_session(page, apply_url: str) -> None:
+    """Check the session and attempt Firefox cookie injection if Chrome is not logged in."""
+    try:
+        await _check_page_ok(page, apply_url)
+    except ATSSessionExpiredError:
+        ff_cookies = read_firefox_cookies("careerjunction.co.za")
+        if ff_cookies and verify_session_httpx(ff_cookies, apply_url):
+            logger.info(
+                "CareerJunction: Chrome not logged in — injecting Firefox cookies and retrying",
+                extra={"phase": "ats", "action": "session_firefox_fallback"},
+            )
+            await inject_into_playwright(page, ff_cookies, "careerjunction.co.za")
+            await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
+            await _check_page_ok(page, apply_url)  # raises if still expired
+        else:
+            raise
