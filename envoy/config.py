@@ -246,6 +246,7 @@ class ScoringConfig(BaseModel):
     weights: ScoringWeightsConfig = Field(default_factory=ScoringWeightsConfig)
     score_ttl_days: int = 14  # re-score jobs older than this many days
     source_auto_disable: bool = False  # skip LLM scoring for sources where ≥70% of jobs score below threshold
+    mode: str = "groq"  # "groq" | "agent" — agent mode: Claude scores via MCP, Groq scores when autonomous
 
 
 class BrowserConfig(BaseModel):
@@ -319,6 +320,7 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
 
     # Scoring weights
     cfg.scoring.company_job_blend          = get("scoring.company_job_blend",          cfg.scoring.company_job_blend)
+    cfg.scoring.mode                       = get("scoring.mode",                       cfg.scoring.mode)
     cfg.scoring.weights.stability          = get("scoring.weights.stability",          cfg.scoring.weights.stability)
     cfg.scoring.weights.culture            = get("scoring.weights.culture",            cfg.scoring.weights.culture)
     cfg.scoring.weights.compensation       = get("scoring.weights.compensation",       cfg.scoring.weights.compensation)

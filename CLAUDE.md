@@ -407,11 +407,16 @@ as "pending" by `update_application_state()`. Do NOT call
 `update_application_state(app_id, "pending")` on a freshly created application —
 it raises `Invalid state transition: 'pending' → 'pending'`.
 
-**`resolve_form` returns a tuple:** `AnswerResolver.resolve_form()` returns
-`(filled_answers: list[FilledAnswer], blocked: list[FormQuestion])`, NOT a
-`FilledForm`. Build the `FilledForm` manually after resolving:
+**`resolve_form` returns a 3-tuple:** `AnswerResolver.resolve_form()` returns
+`(filled_answers: list[FilledAnswer], blocked: list[FormQuestion], disqualifiers: list[FormQuestion])`,
+NOT a `FilledForm`. If `disqualifiers` is non-empty the job is incompatible with the
+candidate's preferences (e.g. office required, remote-only candidate) — abort and
+disqualify the job rather than submitting. Build the `FilledForm` manually after resolving:
 ```python
-filled_answers, blocked = resolver.resolve_form(spec, job_dict, app_id=app_id)
+filled_answers, blocked, disqualifiers = resolver.resolve_form(spec, job_dict, app_id=app_id)
+if disqualifiers:
+    # disqualify job, return early
+    ...
 filled = FilledForm(form_spec=spec, answers=filled_answers,
                    resume_path=profile.resume_path or "", cover_letter=None)
 ```

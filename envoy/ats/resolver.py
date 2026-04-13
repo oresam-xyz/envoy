@@ -197,17 +197,22 @@ class AnswerResolver:
         form_spec: FormSpec,
         job: dict | None = None,
         app_id: int | None = None,
-    ) -> tuple[list[FilledAnswer], list[FormQuestion]]:
+    ) -> tuple[list[FilledAnswer], list[FormQuestion], list[FormQuestion]]:
         """Resolve all questions in form_spec.
 
         Returns:
-            (filled_answers, blocked_questions)
+            (filled_answers, blocked_questions, disqualifying_questions)
             blocked_questions are required fields that could not be resolved.
+            disqualifying_questions are fields whose answers indicate the job is
+            incompatible with the candidate's preferences (e.g. office required
+            when candidate is remote-only). Caller should abort and disqualify
+            the job rather than proceeding to submission.
         """
         job = job or {}
         self._app_id = app_id  # used by _level1_profile to tag the email field
         filled: list[FilledAnswer] = []
         blocked: list[FormQuestion] = []
+        disqualifiers: list[FormQuestion] = []
 
         # When using a remote (paid) LLM, stop processing as soon as a required
         # question can't be resolved — the application will go to needs_input
@@ -217,7 +222,10 @@ class AnswerResolver:
 
         for question in form_spec.questions:
             resolution = self._resolve_one(question, job)
-            if resolution.source == "blocked":
+            if resolution.source == "disqualify":
+                disqualifiers.append(question)
+                break  # no point processing further
+            elif resolution.source == "blocked":
                 blocked.append(question)
                 if _llm_is_remote:
                     break
@@ -235,7 +243,7 @@ class AnswerResolver:
                     question.label, resolution.source, resolution.confidence,
                 )
 
-        return filled, blocked
+        return filled, blocked, disqualifiers
 
     # ------------------------------------------------------------------
     # Internal
@@ -380,6 +388,18 @@ class AnswerResolver:
         if "work remotely" in label_lower or "plan to work remote" in label_lower:
             val = _bool_to_yes_no(self._candidate.remote_ok)
             return Resolution(answer=val, confidence=1.0, source="profile")
+
+        # Special case: office attendance / commute willingness
+        # e.g. "are you willing to work from the office regularly?" / "commutable distance"
+        if any(kw in label_lower for kw in (
+            "commutable distance", "work from the office", "willing to work from office",
+            "come into the office", "office regularly", "in the office",
+        )):
+            if self._candidate.remote_ok:
+                # Candidate prefers remote — this job requires office attendance.
+                # Signal disqualification rather than answering.
+                return Resolution(answer=None, confidence=0.0, source="disqualify")
+            return Resolution(answer="Yes", confidence=1.0, source="profile")
 
         # Special case: sponsorship
         if "sponsor" in label_lower:

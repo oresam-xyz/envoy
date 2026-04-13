@@ -118,7 +118,9 @@ class GroqClient:
                     ra_header = exc.response.headers.get("retry-after")
                     if ra_header:
                         try:
-                            retry_after = max(float(ra_header), 1.0)
+                            # Cap at 120s — Groq rate limits reset per minute,
+                            # so anything longer is overly conservative.
+                            retry_after = min(max(float(ra_header), 1.0), 120.0)
                         except ValueError:
                             pass
                     logger.debug(

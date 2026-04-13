@@ -319,11 +319,22 @@ async def run_cycle(steps: list[str] | None = None) -> dict:
                  hn_contact_lookup, hn_outreach_drafts.
     Omit steps to run everything.
 
+    Agent-mode workflow (set scoring.mode = "agent" via set_setting first):
+      1. run_discovery()
+      2. list_unscored_jobs() → get_job_for_grading() → save_grade()  ← Claude grades
+      3. run_cycle(["apply"])
+      4. list_applications("awaiting_approval") → approve_application()  ← Claude approves
+
+    When scoring.mode = "groq" (default), Groq scores automatically and
+    auto_submit_enabled controls whether applications skip the approval gate.
+
     The orchestrator is initialised lazily on first call — this is expensive
     as it sets up browser automation and all ATS adapters.
     """
+    # Translate public aliases to internal stage names.
+    _ALIASES = {"apply": "applying"}
     orch = get_orchestrator()
-    step_set = set(steps) if steps else None
+    step_set = {_ALIASES.get(s, s) for s in steps} if steps else None
     return await asyncio.to_thread(orch.run_once, step_set)
 
 

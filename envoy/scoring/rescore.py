@@ -115,6 +115,10 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                     scored_at=True, score_candidate_hash=c_hash,
                 )
                 disqualified += 1
+            elif getattr(config.scoring, "mode", "groq") == "agent":
+                # Agent mode: disqualifiers ran above; leave scored_at NULL so
+                # list_unscored_jobs() surfaces this job for Claude to grade via MCP.
+                continue
             else:
                 result = analyse_job_llm(job, company, profile, scorer_llm, weights=config.scoring.weights)
 

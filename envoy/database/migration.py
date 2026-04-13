@@ -910,6 +910,7 @@ _PLATFORM_BID_DEFAULTS: dict[str, dict] = {
     "freelancer":    {"proposals_per_period": 8,  "period_days": 30},
     "truelancer":    {"proposals_per_period": 10, "period_days": 30},
     "peopleperhour": {"proposals_per_period": 5,  "period_days": 30},
+    "twine":         {"proposals_per_period": 1,  "period_days": 30},
 }
 
 

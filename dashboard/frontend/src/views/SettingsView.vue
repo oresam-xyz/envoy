@@ -183,6 +183,7 @@ const PLATFORM_LABELS: Record<string, string> = {
   freelancer:    'Freelancer.com',
   truelancer:    'Truelancer',
   peopleperhour: 'PeoplePerHour',
+  twine:         'Twine',
 }
 
 const bidBudgets = ref<BidBudget[]>([])

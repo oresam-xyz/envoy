@@ -197,7 +197,24 @@ class ApplicationRunner:
 
         # 5. Resolve answers
         resolver = AnswerResolver(self._db, self._candidate, self._llm)
-        answers, blocked = resolver.resolve_form(form_spec, job, app_id=app_id)
+        answers, blocked, disqualifiers = resolver.resolve_form(form_spec, job, app_id=app_id)
+
+        # 5a. Disqualifying question found — abort and mark the job disqualified
+        if disqualifiers:
+            dq_label = disqualifiers[0].label[:80]
+            reason = f"office_required: {dq_label}"
+            self._db.update_job_score(
+                job_id,
+                job.get("score") or 0.0,
+                json.loads(job.get("score_breakdown") or "{}"),
+                "disqualified",
+                reason,
+            )
+            self._db.update_application_state(app_id, "rejected")
+            logger.info(
+                "Job %s disqualified at form-fill time — %s", job_id, reason,
+            )
+            return "disqualified"
 
         # 6. Blocked questions → needs_input
         if blocked:
@@ -416,10 +433,14 @@ class ApplicationRunner:
             source = job.get("source", "")
             _settings = self._db.get_settings()
             _per_source_auto = _settings.get(f"discovery.sources.{source}.auto_submit")
-            auto_submit_on = (
-                _per_source_auto if _per_source_auto is not None
-                else getattr(self._config, "auto_submit_enabled", False)
-            )
+            if _settings.get("scoring.mode", "groq") == "agent":
+                # Agent mode: always hold at awaiting_approval so Claude can approve
+                auto_submit_on = False
+            else:
+                auto_submit_on = (
+                    _per_source_auto if _per_source_auto is not None
+                    else getattr(self._config, "auto_submit_enabled", False)
+                )
             if adapter.can_auto_submit and auto_submit_on:
                 try:
                     submit_result = adapter.submit(job, filled)
@@ -739,10 +760,13 @@ class ApplicationRunner:
         source = job.get("source", "")
         settings = self._db.get_settings()
         per_source_auto = settings.get(f"discovery.sources.{source}.auto_submit")
-        auto_submit_on = (
-            per_source_auto if per_source_auto is not None
-            else getattr(self._config, "auto_submit_enabled", False)
-        )
+        if settings.get("scoring.mode", "groq") == "agent":
+            auto_submit_on = False
+        else:
+            auto_submit_on = (
+                per_source_auto if per_source_auto is not None
+                else getattr(self._config, "auto_submit_enabled", False)
+            )
         if not auto_submit_on:
             return "skipped"
 

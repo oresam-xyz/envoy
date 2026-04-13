@@ -286,7 +286,7 @@ def test_resolve_form_returns_filled_and_blocked(migrated_db):
         _make_question("Describe your greatest achievement", field_type="textarea"),  # → blocked
     ]
     form_spec = FormSpec(job_id=1, ats_type="greenhouse", board_token="test", questions=questions)
-    filled, blocked = resolver.resolve_form(form_spec)
+    filled, blocked, disqualifiers = resolver.resolve_form(form_spec)
 
     filled_names = {f.name for f in filled}
     assert "first_name" in filled_names

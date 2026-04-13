@@ -204,7 +204,7 @@ def test_resolver_llm_level3(llm, candidate, tmp_path):
         job = {"title": "Staff Engineer", "company": "Vaultline",
                "description": "Vaultline builds secure credential management systems."}
 
-        filled, blocked = resolver.resolve_form(form, job=job)
+        filled, blocked, disqualifiers = resolver.resolve_form(form, job=job)
 
     assert len(blocked) == 0                    # LLM should handle textarea
     answers = {a.name: a.value for a in filled}
@@ -236,7 +236,7 @@ def test_resolver_no_llm_blocks_textarea(candidate, tmp_path):
                              "textarea", True),
             ],
         )
-        filled, blocked = resolver.resolve_form(form)
+        filled, blocked, disqualifiers = resolver.resolve_form(form)
 
     assert len(filled) == 0
     assert len(blocked) == 1
