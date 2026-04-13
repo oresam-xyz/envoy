@@ -6,10 +6,12 @@ Job application agent. Discovers listings, enriches company data, scores
 opportunities, and prepares and submits applications (LLM grades JDs against the
 candidate profile, tailors the CV, and generates cover letters + answers).
 Auto-submit is supported for Email, HireResolve, ExecutivePlacements, Lever,
-Greenhouse, PNet, and SmartRecruiters adapters when `limits.auto_submit_enabled` is on — all
-other adapters stay at `awaiting_approval` for manual review. Monitors a dedicated inbox and notifies
-the candidate of emails needing a response. Framework-agnostic — no Claude/MCP
-dependency in core infrastructure.
+Greenhouse, PNet, Emerge, CareerJunction, Freelancer, Truelancer, Jobicy,
+SmartRecruiters, Twine, and PeoplePerHour adapters when `limits.auto_submit_enabled`
+is on — Upwork, Indeed, and Workday stay at `awaiting_approval` for manual review.
+Monitors a dedicated Gmail inbox and notifies the candidate of emails needing a
+response. VCS monitors (GitHub/GitLab) detect pre-hiring signals and draft proactive
+cold outreach. Framework-agnostic — no Claude/MCP dependency in core infrastructure.
 
 
 ## Phase Status
@@ -71,34 +73,49 @@ envoy/
     schemas.py           ← Job, Company Pydantic models
     dedup.py             ← compute_dedup_hash, is_duplicate, find_cross_source_duplicate, normalise_title
     company.py           ← resolve_company
+    precheck.py          ← pre-classification filter (budget/seniority guard)
+    slug_resolver.py     ← board slug → ATS token resolution
     run.py               ← run_discovery(config, db) — CLI entry point
     adapters/
       mock_board.py      ← MockBoardAdapter — local test board (enabled by default)
-      remoteok.py        ← RemoteOK public JSON API
       remotive.py        ← Remotive API (6-hour local cache)
+      jobicy.py          ← Jobicy remote board — public JSON API
+      working_nomads.py  ← Working Nomads — JSON API
+      jobspresso.py      ← Jobspresso — RSS feed
+      hitmarker.py       ← Hitmarker gaming/tech — HTML scrape
+      hn_who_is_hiring.py← HN "Who is Hiring?" — Algolia API
+      hn_drafter.py      ← HN outreach drafter — post-discovery cold-email queue step
+      arc_dev.py         ← Arc.dev startup board — JSON API
+      indeed.py          ← Indeed ZA — Playwright CDP scrape
+      pnet.py            ← PNet SA — HTML scrape + LD+JSON
+      careerjunction.py  ← Career Junction SA — HTML scrape + JSON-LD
+      executive_placements.py ← Executive Placements SA — httpx POST
+      hire_resolve.py    ← Hire Resolve SA — WP REST API
+      emerge.py          ← e-Merge IT SA — WordPress category pages
+      peopleperhour.py   ← PeoplePerHour — httpx
+      freelancer.py      ← Freelancer.com — httpx
+      truelancer.py      ← Truelancer — httpx
+      upwork.py          ← Upwork — Playwright CDP
+      twine.py           ← Twine — httpx
       greenhouse.py      ← Greenhouse Board API — secondary (DB-driven board tokens)
       lever.py           ← Lever Posting API — secondary (DB-driven board tokens)
       smartrecruiters.py ← SmartRecruiters — secondary (DB-driven company ids)
-      pnet.py            ← PNet SA — HTML scrape + LD+JSON (Level 1)
-      careerjunction.py  ← Career Junction SA — HTML scrape + JSON-LD (Level 1)
-      executive_placements.py ← Executive Placements SA — httpx POST (Level 1)
-      hire_resolve.py    ← Hire Resolve SA — WP REST API (Level 1)
-      emerge.py          ← e-Merge IT SA — WordPress category pages (Level 1)
-      hn_who_is_hiring.py← HN "Who is Hiring?" — Algolia API (Level 1)
-      wellfound.py       ← Wellfound startups — Playwright + ContactLookupProvider (Level 2)
   enrichment/
     base.py              ← BaseEnrichmentProvider, EnrichmentResult
     runner.py            ← EnrichmentRunner
     providers/
-      airtable.py        ← Layoffs.fyi via Airtable API
-      glassdoor.py       ← HTTP scraper (httpx + BeautifulSoup, Playwright fallback)
-      levels.py          ← Levels.fyi internal API
+      web_search.py      ← WebSearchEnrichmentProvider — DDG News + LLM extraction
+      contact_lookup.py  ← ContactLookupProvider — 5-step email chain (hint→website→GitHub→DDG→pattern)
+      http_scraper.py    ← shared HTTP scrape utilities (httpx + BeautifulSoup)
   scoring/
-    scorer.py            ← JobScorer — deterministic signals + disqualifiers
     schemas.py           ← SignalResult, ScoringResult
-    run.py               ← rescore_all(config, db) — CLI entry point
+    disqualifiers.py     ← hard disqualifier checks + language detection
     llm_fit.py           ← LLM fit signal — bounded ±0.10 adjustment, SQLite-cached
     location.py          ← LLM location compatibility resolution, SQLite-cached
+    salary_period.py     ← normalise salary period to annual
+    utils.py             ← shared scoring helpers
+    rescore.py           ← rescore_stale() — Groq-triggered rescoring (called by dashboard + orchestrator)
+    run.py               ← rescore_all(config, db) — CLI entry point
   ats/
     base.py              ← ATSAdapter (abstract: detect, get_form, submit) + ATSBlockedError
     schemas.py           ← FormSpec, FormQuestion, FilledForm, FilledAnswer, ApplicationResult
@@ -110,12 +127,22 @@ envoy/
     executive_placements.py ← ExecutivePlacementsAdapter (httpx, one-click apply)
     hire_resolve.py      ← HireResolveAdapter (pure httpx, Simplify HR)
     emerge.py            ← EmergeATSAdapter (Playwright + CF7, no credentials)
-    smartrecruiters.py   ← SmartRecruitersAdapter (get_form via __OC_CONTEXT__; submit TODO)
+    pnet.py              ← PNetATSAdapter (Playwright CDP)
+    smartrecruiters.py   ← SmartRecruitersAdapter (get_form via __OC_CONTEXT__)
+    indeed.py            ← IndeedATSAdapter (Playwright CDP)
+    jobicy.py            ← JobicyATSAdapter (httpx)
+    freelancer.py        ← FreelancerATSAdapter (httpx)
+    truelancer.py        ← TruelancerATSAdapter (httpx)
+    peopleperhour.py     ← PeoplePerHourATSAdapter (httpx)
+    twine.py             ← TwineATSAdapter (httpx)
+    upwork.py            ← UpworkATSAdapter (Playwright CDP)
+    workday.py           ← WorkdayATSAdapter (Playwright CDP)
     email.py             ← EmailATSAdapter (mailto: apply paths via GmailClient)
   application/
     runner.py            ← ApplicationRunner — pending → submitted state machine
   candidate/
     profile.py           ← CandidateProfile model, load_profile(), save_profile()
+    salary.py            ← salary floor helpers
   resume/
     extractor.py         ← LLM structured extraction from PDF résumé
     renderer.py          ← Jinja2 + WeasyPrint PDF renderer
@@ -123,10 +150,11 @@ envoy/
     cover_letter.py      ← LLM cover letter generator
   browser/
     manager.py           ← BrowserManager — CDP connection to persistent Chrome profile
+    firefox_cookies.py   ← Firefox cookie extraction for CDP session reuse
   captcha/
     solver.py            ← CaptchaSolver — Turnstile (2captcha) + reCAPTCHA (vision LLM)
   llm/
-    client.py            ← LLMClient — Ollama /api/generate wrapper
+    client.py            ← GroqClient — Groq API wrapper (llama-3.3-70b-versatile) + build_llm_client()
     answer.py            ← generate_answer(), normalize_answer(), is_same_question()
   email/
     monitor.py           ← EmailMonitor — History API polling, linking, classification, state advance
@@ -136,15 +164,43 @@ envoy/
     adapters/
       base.py            ← BaseJobAlertAdapter, @register_alert, get_alert_adapters
       careerjunction.py  ← CareerJunctionAlertAdapter — "Instant Job Alert" emails
+      executive_placements.py ← EPAlertAdapter — EP recruiter alert emails
+      twine.py           ← TwineAlertAdapter — Twine job alert emails
+      fiverr.py          ← FiverrAlertAdapter — Fiverr order/lead alert emails
+      generic_alert.py   ← GenericAlertAdapter — LLM-based fallback parser
+  github/
+    monitor.py           ← GitHubMonitor — org event polling (ETag incremental)
+  gitlab/
+    monitor.py           ← GitLabMonitor — group event polling (ETag incremental)
+  vcs/
+    base.py              ← BaseVCSMonitor — shared polling loop + signal emission
+  outreach/
+    engine.py            ← OutreachEngine — signal→eligibility→draft→review_queue pipeline
   platforms/
     offerzen.py          ← OfferZenMonitor — visibility polling + auto-reapply
+  boards/
+    base.py              ← shared board scraping base class
+  integrations/
+    gitlab.py            ← GitLab REST client (groups, projects, events)
   utils/
     currency.py          ← exchange rate fetching + salary floor conversion
   credentials/
     store.py             ← CredentialsStore (get/set/delete, encrypted)
   database/
-    tracker.py           ← DatabaseTracker (SQLite wrapper)
+    tracker.py           ← DatabaseTracker — SQLite wrapper (composes all mixins)
     migration.py         ← apply_migration() — incremental column/table additions
+    _jobs.py             ← jobs mixin
+    _companies.py        ← companies mixin
+    _applications.py     ← applications + status_history mixin
+    _candidate.py        ← candidate_profile + portfolio + learned_answers mixin
+    _settings.py         ← settings + seed_settings_from_config mixin
+    _cache.py            ← LLM/location/exchange-rate cache mixin
+    _llm.py              ← llm_task_queue mixin
+    _platform.py         ← platform_bid_budgets mixin
+    _comms.py            ← email_log + review_queue + outreach_log mixin
+    _target_companies.py ← target_companies mixin
+    _utils.py            ← shared query helpers
+  events.py              ← pipeline event type definitions
   config.py              ← AppConfig, load_config()
   logging_setup.py       ← structured JSON logging
   orchestrator.py        ← top-level orchestrator
@@ -195,7 +251,7 @@ Enriched once, cached in SQLite (TTL 7 days). Multiple jobs share one Company re
 `WebSearchEnrichmentProvider` (DDG News + LLM) is the only enabled enrichment provider. Legacy Glassdoor/Layoffs/Levels providers are dormant in config.
 
 ### Auto-submit adapters
-`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`, `SmartRecruitersATSAdapter`, `TwineATSAdapter`. All others stop at `awaiting_approval`.
+`can_auto_submit = True` on: `EmailATSAdapter`, `HireResolveATSAdapter`, `ExecutivePlacementsATSAdapter`, `LeverATSAdapter`, `GreenhouseAdapter`, `PNetATSAdapter`, `EmergeATSAdapter`, `CareerJunctionATSAdapter`, `FreelancerATSAdapter`, `PeoplePerHourATSAdapter`, `SmartRecruitersATSAdapter`, `TwineATSAdapter`, `WorkdayATSAdapter`. All others (`IndeedATSAdapter`, `UpworkATSAdapter`, `TruelancerATSAdapter`, `JobicyATSAdapter`) stop at `awaiting_approval`.
 
 ### `external_id` must match across alert + discovery adapters
 Both the alert adapter and discovery adapter for the same board must produce identical `external_id` values (e.g. `careerjunction_{id}`, `ep_{id}`). Mismatched prefix = two DB rows for the same job.

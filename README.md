@@ -22,7 +22,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │  ┌─────────────────────────────┐   ┌──────────────────────────────┐  │
 │  │ SA boards                   │   │ greenhouse  (DB board tokens) │  │
 │  │   pnet · careerjunction     │   │ lever       (DB board tokens) │  │
-│  │   exec_placements           │   │ smartrecruiters (DB co. ids)  │  │
+│  │   exec_placements · indeed  │   │ smartrecruiters (DB co. ids)  │  │
 │  │   hire_resolve · emerge     │   └──────────────────────────────┘  │
 │  │ Global remote boards        │              │                       │
 │  │   remotive · hitmarker      │─────────────►│                       │
@@ -121,18 +121,19 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │  ┌────────────────────────────────────────────────────────────────┐  │
 │  │ httpx (Level 1)                                                 │  │
 │  │   hire_resolve · exec_placements · email (mailto:)             │  │
-│  │   lever · truelancer · freelancer                              │  │
+│  │   lever · truelancer · freelancer · jobicy · twine             │  │
+│  │   peopleperhour                                                 │  │
 │  │ Playwright CDP (Level 2)                                        │  │
 │  │   careerjunction · pnet · emerge · workday · upwork            │  │
 │  │   smartrecruiters · indeed                                      │  │
-│  │ Manual-only (proposal review required)                          │  │
-│  │   peopleperhour · twine                                         │  │
+│  │ Manual-only (awaiting_approval, no auto-submit)                 │  │
+│  │   upwork · indeed · truelancer · jobicy                         │  │
 │  │ Dev: mock_board · greenhouse                                    │  │
 │  └────────────────────────────────────────────────────────────────┘  │
 │                                                                       │
 │  Browser: Chrome persistent profile (port 9222)                      │
 │  CAPTCHA: Turnstile (2captcha) · reCAPTCHA (vision LLM)             │
-│  LLM: Ollama :11434  qwen2.5:7b  (answers · CV tailor · cover letter)│
+│  LLM: Groq API  llama-3.3-70b-versatile  (answers · CV tailor · cover letter)│
 └──────────────────────────────┬───────────────────────────────────────┘
                                │
                           submitted
@@ -144,7 +145,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │  Gmail History API ──► EmailMonitor.poll()                           │
 │                               │                                      │
 │               Job alert adapters (checked first)                     │
-│               careerjunction_alert · executiveplacements_alert       │
+│               careerjunction_alert · executive_placements_alert      │
 │               twine_alert · fiverr_alert · generic_alert (LLM)      │
 │                 detect() → parse_all() → DiscoveryHandler            │
 │                               │                                      │
