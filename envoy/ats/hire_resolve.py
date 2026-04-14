@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 
 import httpx
 from bs4 import BeautifulSoup
@@ -175,9 +175,16 @@ class HireResolveATSAdapter(ATSAdapter):
     def submit(self, job: dict, filled_form: FilledForm) -> ApplicationResult:
         """Submit a Hire Resolve application via three-step httpx flow.
 
-        Step 1: GET apply page → CSRF token + session cookie
-        Step 2: POST CV to /File/UploadCv → fileId
-        Step 3: POST application form with all fields
+        Step 1: GET apply page → CSRF token + session cookie + form structure
+        Step 2: POST CV to /File/UploadCv (with CSRF header) → fileId + fileName
+        Step 3: POST application form with all fields (standard + hidden + custom)
+
+        All three steps share one httpx.Client so cookies are maintained.
+        The upload requires the RequestVerificationToken request header (ASP.NET
+        anti-forgery).  The submit requires ApplicationForm.CvTempFileName (the
+        original filename returned by the upload endpoint) in addition to the
+        fileId.  Custom Yes/No questions embedded in the form are extracted and
+        answered "Yes" by default.
         """
         code = _extract_vacancy_code(job.get("apply_url", ""))
         if not code:
@@ -197,83 +204,77 @@ class HireResolveATSAdapter(ATSAdapter):
             )
 
         answers = {a.name: str(a.value) for a in filled_form.answers}
-        _headers = {"User-Agent": _USER_AGENT}
 
         try:
-            # Step 1 — GET apply page, extract CSRF token + session cookie
-            r = httpx.get(
-                apply_page_url,
-                headers=_headers,
+            with httpx.Client(
+                headers={"User-Agent": _USER_AGENT},
                 timeout=_TIMEOUT,
                 follow_redirects=True,
-            )
-            if r.status_code == 503 or _is_maintenance_page(r):
-                raise ATSMaintenanceError(
-                    f"HireResolve: platform is under maintenance during submit "
-                    f"(HTTP {r.status_code}, URL: {apply_page_url!r})"
+            ) as client:
+                # Step 1 — GET apply page, extract CSRF token + hidden form fields
+                r = client.get(apply_page_url)
+                if r.status_code == 503 or _is_maintenance_page(r):
+                    raise ATSMaintenanceError(
+                        f"HireResolve: platform is under maintenance during submit "
+                        f"(HTTP {r.status_code}, URL: {apply_page_url!r})"
+                    )
+                if r.status_code != 200:
+                    return ApplicationResult(
+                        success=False,
+                        notes=f"GET {apply_page_url} returned {r.status_code}",
+                    )
+
+                csrf_value = _extract_csrf_token(r.text) or ""
+
+                # Step 2 — Upload CV (CSRF header required by ASP.NET anti-forgery)
+                with open(resume_path, "rb") as fh:
+                    upload_r = client.post(
+                        f"{_SIMPLIFY_BASE}/File/UploadCv",
+                        files={"file": (Path(resume_path).name, fh, "application/pdf")},
+                        headers={"RequestVerificationToken": csrf_value},
+                    )
+
+                if upload_r.status_code != 200:
+                    return ApplicationResult(
+                        success=False,
+                        notes=f"CV upload failed: HTTP {upload_r.status_code}",
+                    )
+
+                try:
+                    upload_data = upload_r.json()
+                    file_id = upload_data.get("fileId")
+                    file_name = upload_data.get("fileName", Path(resume_path).name)
+                except Exception:
+                    return ApplicationResult(
+                        success=False,
+                        notes=f"CV upload response not JSON: {upload_r.text[:200]}",
+                    )
+
+                if not file_id:
+                    return ApplicationResult(
+                        success=False,
+                        notes=f"CV upload returned no fileId: {upload_r.text[:200]}",
+                    )
+
+                # Step 3 — Build payload from form HTML + standard answers
+                # Start with hidden fields extracted from the page (preserves
+                # custom question IDs, option IDs, and other server-side values).
+                payload = _build_form_payload(
+                    html=r.text,
+                    answers=answers,
+                    csrf_value=csrf_value,
+                    file_id=str(file_id),
+                    file_name=file_name,
                 )
-            if r.status_code != 200:
-                return ApplicationResult(
-                    success=False,
-                    notes=f"GET {apply_page_url} returned {r.status_code}",
+
+                # httpx 0.28+ does not accept a list of tuples for `data`;
+                # encode manually so duplicate field names (Options.Index, etc.)
+                # are preserved correctly in the request body.
+                submit_r = client.post(
+                    apply_page_url,
+                    content=urlencode(payload).encode(),
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
-
-            csrf_value = _extract_csrf_token(r.text) or ""
-            session_cookies = dict(r.cookies)
-
-            # Step 2 — Upload CV
-            with open(resume_path, "rb") as fh:
-                upload_r = httpx.post(
-                    f"{_SIMPLIFY_BASE}/File/UploadCv",
-                    files={"file": (Path(resume_path).name, fh, "application/pdf")},
-                    headers=_headers,
-                    cookies=session_cookies,
-                    timeout=_TIMEOUT,
-                    follow_redirects=True,
-                )
-
-            if upload_r.status_code != 200:
-                return ApplicationResult(
-                    success=False,
-                    notes=f"CV upload failed: HTTP {upload_r.status_code}",
-                )
-
-            try:
-                file_id = upload_r.json().get("fileId")
-            except Exception:
-                return ApplicationResult(
-                    success=False,
-                    notes=f"CV upload response not JSON: {upload_r.text[:200]}",
-                )
-
-            if not file_id:
-                return ApplicationResult(
-                    success=False,
-                    notes=f"CV upload returned no fileId: {upload_r.text[:200]}",
-                )
-
-            # Step 3 — POST application form
-            payload = {
-                "__RequestVerificationToken":          csrf_value,
-                "ApplicationForm.FirstName":           answers.get("ApplicationForm.FirstName", ""),
-                "ApplicationForm.LastName":            answers.get("ApplicationForm.LastName", ""),
-                "ApplicationForm.Email":               answers.get("ApplicationForm.Email", ""),
-                "ApplicationForm.Phone":               answers.get("ApplicationForm.Phone", ""),
-                "ApplicationForm.GenderId":            _resolve_gender(answers.get("ApplicationForm.GenderId", "1")),
-                "ApplicationForm.NationalityId":       _resolve_nationality(answers.get("ApplicationForm.NationalityId", "")),
-                "ApplicationForm.WorkEligibilityId":   _resolve_work_eligibility(answers.get("ApplicationForm.WorkEligibilityId", "")),
-                "ApplicationForm.UploadedCvFileId":    str(file_id),
-                "ApplicationForm.AcceptTermsConditions": "true",
-            }
-
-            submit_r = httpx.post(
-                apply_page_url,
-                data=payload,
-                headers=_headers,
-                cookies=session_cookies,
-                timeout=_TIMEOUT,
-                follow_redirects=True,
-            )
 
             success = _is_success_response(submit_r)
 
@@ -311,6 +312,85 @@ class HireResolveATSAdapter(ATSAdapter):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+
+def _build_form_payload(
+    html: str,
+    answers: dict,
+    csrf_value: str,
+    file_id: str,
+    file_name: str,
+) -> list[tuple[str, str]]:
+    """Build the multipart form payload for a Simplify HR apply submission.
+
+    Returns a list of (name, value) tuples (not a dict) so that duplicate
+    field names — e.g. multiple ``Options.Index`` hidden inputs — are
+    preserved exactly as the browser would send them.
+
+    Strategy:
+    1. Walk every hidden input in the form and carry its value through
+       unchanged (preserves question IDs, option IDs, etc.).
+    2. Override / fill standard application fields from ``answers``.
+    3. For radio-button custom questions (``[N].Answer``), default to "Yes".
+    4. Always include the terms checkbox and the uploaded CV file ID + name.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+
+    # The page has two forms: form[0] is __AjaxAntiForgeryForm (just CSRF),
+    # form[1] is the actual application form.  Use the form that has the most
+    # fields (i.e. the application form), not the anti-forgery helper form.
+    all_forms = soup.find_all("form")
+    form = max(all_forms, key=lambda f: len(f.find_all(["input", "select", "textarea"])), default=None)
+    fields: list[tuple[str, str]] = []
+
+    if form:
+        for inp in form.find_all("input"):
+            name = inp.get("name")
+            if not name:
+                continue
+            itype = (inp.get("type") or "text").lower()
+            if itype == "hidden":
+                fields.append((name, inp.get("value", "")))
+            elif itype == "radio":
+                # Custom Yes/No questions — answer "Yes" by default
+                if name.endswith(".Answer") and inp.get("value", "").lower() == "yes":
+                    fields.append((name, "Yes"))
+            elif itype in ("text", "email", "tel", "number"):
+                # Text fields default to empty; overridden later by answers
+                fields.append((name, inp.get("value", "")))
+        for sel in form.find_all("select"):
+            name = sel.get("name")
+            if not name:
+                continue
+            # Default to empty (no selection); overridden later by answers
+            fields.append((name, ""))
+            # file inputs are handled separately; checkboxes handled below
+
+    # Override / fill standard fields
+    def _set(field_name: str, value: str) -> None:
+        """Replace any existing entry for field_name, or append if absent."""
+        nonlocal fields
+        fields = [(n, v) for n, v in fields if n != field_name]
+        fields.append((field_name, value))
+
+    _set("__RequestVerificationToken", csrf_value)
+    _set("ApplicationForm.FirstName",  answers.get("ApplicationForm.FirstName", ""))
+    _set("ApplicationForm.LastName",   answers.get("ApplicationForm.LastName", ""))
+    _set("ApplicationForm.Email",      answers.get("ApplicationForm.Email", ""))
+    _set("ApplicationForm.Phone",      answers.get("ApplicationForm.Phone", ""))
+    _set("ApplicationForm.GenderId",   _resolve_gender(answers.get("ApplicationForm.GenderId", "1")))
+
+    # NationalityId and WorkEligibilityId are optional (not always on every form)
+    if any(n == "ApplicationForm.NationalityId" for n, _ in fields) or answers.get("ApplicationForm.NationalityId"):
+        _set("ApplicationForm.NationalityId", _resolve_nationality(answers.get("ApplicationForm.NationalityId", "")))
+    if any(n == "ApplicationForm.WorkEligibilityId" for n, _ in fields) or answers.get("ApplicationForm.WorkEligibilityId"):
+        _set("ApplicationForm.WorkEligibilityId", _resolve_work_eligibility(answers.get("ApplicationForm.WorkEligibilityId", "")))
+
+    _set("ApplicationForm.UploadedCvFileId", file_id)
+    _set("ApplicationForm.CvTempFileName",   file_name)
+    _set("ApplicationForm.AcceptTermsConditions", "true")
+
+    return fields
 
 
 def _extract_csrf_token(html: str) -> str | None:
@@ -367,11 +447,19 @@ def _resolve_work_eligibility(value: str) -> str:
 
 
 def _is_success_response(resp) -> bool:
-    """Return True if the submit response indicates a successful application."""
+    """Return True if the submit response indicates a successful application.
+
+    Treats "already applied" as success — the application exists on the server
+    regardless of whether this was the first or a duplicate submission.
+    """
+    url_str = str(resp.url).lower()
+    body = resp.text.lower()
     return (
-        "ApplicationSuccess" in str(resp.url)
-        or "application has been submitted" in resp.text.lower()
-        or "successfully" in resp.text.lower()
+        "applicationsuccess" in url_str
+        or "applied=true" in url_str
+        or "application has been submitted" in body
+        or "successfully" in body
+        or "already applied for this job" in body
     )
 
 
