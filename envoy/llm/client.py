@@ -209,11 +209,37 @@ class GroqClient:
 def build_llm_client(credentials_store=None, db=None) -> "GroqClient | None":
     """Build a GroqClient if ``groq_api_key`` is set in CredentialsStore.
 
-    Returns None when no key is available — callers should guard and skip
-    LLM-dependent work rather than raising.
+    Returns None when:
+    - No key is available (LLM features disabled).
+    - ``scoring.mode`` is set to ``"agent"`` in the DB — agent mode delegates
+      all intelligent steps to Claude Code via MCP tools, so no Groq calls should
+      ever be made automatically.  Callers already guard on ``llm is None``.
 
-    ``db`` is accepted for call-site compatibility but is not used.
+    ``db`` is accepted and used to check agent mode when provided; otherwise the
+    DB is opened ephemerally for the setting check.
     """
+    # ── Agent-mode guard ─────────────────────────────────────────────────────
+    # When scoring.mode = "agent", Claude Code controls all intelligent pipeline
+    # steps via MCP (get_job_for_grading → save_grade, prepare_application, …).
+    # Groq must never be called automatically in this mode.
+    _mode: str | None = None
+    try:
+        if db is not None:
+            _mode = db.get_settings().get("scoring.mode")
+        else:
+            from envoy.database.tracker import DatabaseTracker
+            _mode = DatabaseTracker().get_settings().get("scoring.mode")
+    except Exception:
+        pass  # DB unavailable — proceed to key check as normal
+
+    if _mode == "agent":
+        logger.info(
+            "LLM: agent mode — Groq disabled; Claude Code handles intelligent steps via MCP",
+            extra={"phase": "llm", "action": "client_init", "backend": "none", "reason": "agent_mode"},
+        )
+        return None
+    # ─────────────────────────────────────────────────────────────────────────
+
     from envoy.credentials.store import CredentialsStore
 
     creds = credentials_store or CredentialsStore()
