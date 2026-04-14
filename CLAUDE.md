@@ -451,6 +451,30 @@ filled = FilledForm(form_spec=spec, answers=filled_answers,
 
 ---
 
+## MCP-First Rule
+
+**Always prefer MCP tools over CLI scripts or Python imports for pipeline operations.**
+
+The `mcp__envoy__*` tools are the correct interface for triggering and inspecting the pipeline:
+
+| Operation | MCP tool (preferred) | CLI fallback (dev/debug only) |
+|---|---|---|
+| Full cycle | `mcp__envoy__run_cycle` | `python -m envoy.orchestrator` |
+| Discovery only | `mcp__envoy__run_discovery` | `python -m envoy.discovery.run` |
+| Scoring only | `mcp__envoy__run_scoring` | `python -m envoy.scoring.run` |
+| List jobs | `mcp__envoy__list_jobs` | direct DB query |
+| Get job | `mcp__envoy__get_job` | direct DB query |
+| List applications | `mcp__envoy__list_applications` | direct DB query |
+| Grade a job | `mcp__envoy__get_job_for_grading` + `mcp__envoy__save_grade` | — |
+| Prepare application | `mcp__envoy__get_application_for_approval` + `mcp__envoy__prepare_application` | — |
+| Approve application | `mcp__envoy__approve_application` | — |
+| Read settings | `mcp__envoy__get_settings` | — |
+| Update a setting | `mcp__envoy__set_setting` | — |
+
+CLI scripts exist as standalone entry points for systemd services and developer debugging — not for agent use. Using them from an agent bypasses the run-lock, event emission, and structured result handling in the MCP layer.
+
+---
+
 ## Common Tasks
 
 ### Run the mock board (required before discovery during development)
@@ -459,6 +483,9 @@ uvicorn tools.mock_board.main:app --port 8889 --reload
 ```
 
 ### Run discovery
+**Preferred (agent context):** use `mcp__envoy__run_discovery`
+
+**CLI (dev/systemd only):**
 ```bash
 python -m envoy.discovery.run
 ```
