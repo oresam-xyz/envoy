@@ -881,20 +881,21 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         await page.wait_for_timeout(1_500)  # type: ignore[attr-defined]
 
         # ── Step 5: Privacy notice + screening questions ────────────────────
-        if on_screening:
-            # Tick the GDPR/privacy notice spl-checkbox (required before submit).
-            # Use Playwright locator click — JS el.click() / inp.click() doesn't
-            # trigger Angular's ControlValueAccessor for this web component.
-            checked = await page.evaluate(_IS_PRIVACY_CHECKED_JS)  # type: ignore[attr-defined]
-            if checked is False:
-                try:
-                    cb = page.locator("spl-checkbox").first  # type: ignore[attr-defined]
-                    if await cb.count():
-                        await cb.click(timeout=4_000)
-                        await page.wait_for_timeout(300)  # type: ignore[attr-defined]
-                        logger.info("SmartRecruitersATSAdapter.submit: ticked privacy notice checkbox")
-                except Exception as exc:
-                    logger.warning("SmartRecruiters: privacy notice click failed: %s", exc)
+        # Tick the GDPR/privacy notice spl-checkbox (required before submit).
+        # Present on BOTH the /screening page (Wise-style 2-step forms) AND on
+        # single-page forms (Workato-style) — always tick regardless of on_screening.
+        # Use Playwright locator click — JS el.click() / inp.click() doesn't
+        # trigger Angular's ControlValueAccessor for this web component.
+        checked = await page.evaluate(_IS_PRIVACY_CHECKED_JS)  # type: ignore[attr-defined]
+        if checked is False:
+            try:
+                cb = page.locator("spl-checkbox").first  # type: ignore[attr-defined]
+                if await cb.count():
+                    await cb.click(timeout=4_000)
+                    await page.wait_for_timeout(300)  # type: ignore[attr-defined]
+                    logger.info("SmartRecruitersATSAdapter.submit: ticked privacy notice checkbox")
+            except Exception as exc:
+                logger.warning("SmartRecruiters: privacy notice click failed: %s", exc)
 
         standard_names = {q.name for q in _STANDARD_QUESTIONS}
         screening_qs = [q for q in filled_form.form_spec.questions if q.name not in standard_names]

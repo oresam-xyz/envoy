@@ -763,10 +763,11 @@ class ApplicationRunner:
             source = job.get("source", "")
             settings = self._db.get_settings()
             per_source_auto = settings.get(f"discovery.sources.{source}.auto_submit")
-            auto_submit_on = (
-                per_source_auto if per_source_auto is not None
-                else getattr(self._config, "auto_submit_enabled", False)
+            _global_auto = settings.get(
+                "limits.auto_submit_enabled",
+                getattr(self._config, "auto_submit_enabled", False),
             )
+            auto_submit_on = per_source_auto if per_source_auto is not None else _global_auto
             if not auto_submit_on:
                 return "skipped"
 
