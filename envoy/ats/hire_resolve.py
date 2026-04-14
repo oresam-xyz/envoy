@@ -388,7 +388,15 @@ _MAINTENANCE_PHRASES = (
 
 
 def _is_maintenance_page(resp: httpx.Response) -> bool:
-    """Return True if the response body looks like a maintenance / downtime page."""
+    """Return True if the response body looks like a maintenance / downtime page.
+
+    Guard: full-length pages (> 10 KB) are never maintenance splash pages.
+    "site maintenance" is a substring of "website maintenance" which appears
+    in HireResolve's T&C boilerplate (~42 KB), causing a false positive
+    without this length check.
+    """
+    if len(resp.content) > 10_000:
+        return False
     body = resp.text.lower()
     return any(phrase in body for phrase in _MAINTENANCE_PHRASES)
 
