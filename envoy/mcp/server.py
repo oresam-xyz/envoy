@@ -487,8 +487,8 @@ def _get_application_for_approval_sync(app_id: int) -> dict:
 
     # Blocked questions for this application
     blocked_rows = db._conn.execute(
-        "SELECT name, label, field_type, required, options_json, suggested_answer "
-        "FROM blocked_questions WHERE application_id = ? AND resolved = 0",
+        "SELECT question_label, field_type, required, options_json, suggested_answer "
+        "FROM blocked_questions WHERE application_id = ? AND status = 'pending'",
         (app_id,),
     ).fetchall()
     blocked_questions = [dict(r) for r in blocked_rows]
@@ -587,8 +587,8 @@ def _prepare_application_sync(
         now = datetime.now(_tz.utc).isoformat()
         for field_name, answer_text in answer_overrides.items():
             db._conn.execute(
-                "UPDATE blocked_questions SET answer = ?, resolved = 1, resolved_at = ? "
-                "WHERE application_id = ? AND name = ?",
+                "UPDATE blocked_questions SET resolved_answer = ?, status = 'resolved', resolved_at = ? "
+                "WHERE application_id = ? AND question_label = ?",
                 (str(answer_text), now, app_id, field_name),
             )
 
@@ -598,6 +598,123 @@ def _prepare_application_sync(
     db.set_agent_approved(app_id)
 
     return {"prepared": True, "application_id": app_id}
+
+
+# ---------------------------------------------------------------------------
+# Logs / run history tools
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_logs(
+    min_level: str = "WARNING",
+    limit: int = 50,
+    logger_filter: str | None = None,
+) -> list[dict]:
+    """Return recent application log entries from ~/.envoy/logs/agent.log.
+
+    Reads the tail of the structured JSON log file and returns entries at or
+    above min_level, most-recent last.
+
+    Args:
+        min_level:     Minimum log level to include: DEBUG | INFO | WARNING | ERROR | CRITICAL
+                       Default is WARNING (returns WARNING + ERROR + CRITICAL).
+        limit:         Maximum number of entries to return (default 50).
+        logger_filter: Optional substring filter on the logger name field,
+                       e.g. "orchestrator" or "ats" to narrow results.
+
+    Each entry contains: timestamp, level, logger, message, and optionally
+    phase, action, job_id, exc_info (traceback — first 500 chars only).
+    """
+    def _read():
+        import json as _json
+        from pathlib import Path
+
+        _LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40, "CRITICAL": 50}
+        min_val = _LEVELS.get(min_level.upper(), 30)
+
+        log_path = Path.home() / ".envoy" / "logs" / "agent.log"
+        if not log_path.exists():
+            return []
+
+        # Read last 512 KB — enough for hundreds of structured log lines
+        chunk_size = 512 * 1024
+        with open(log_path, "rb") as fh:
+            fh.seek(0, 2)
+            file_size = fh.tell()
+            start = max(0, file_size - chunk_size)
+            fh.seek(start)
+            raw = fh.read().decode("utf-8", errors="replace")
+
+        lines = raw.splitlines()
+        # If we started mid-line, drop the first (partial) line
+        if start > 0 and lines:
+            lines = lines[1:]
+
+        results = []
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = _json.loads(line)
+            except Exception:
+                continue
+            if _LEVELS.get(entry.get("level", ""), 0) < min_val:
+                continue
+            if logger_filter and logger_filter not in entry.get("logger", ""):
+                continue
+            # Truncate exc_info to keep responses manageable
+            if "exc_info" in entry and entry["exc_info"]:
+                entry["exc_info"] = entry["exc_info"][:500]
+            results.append(entry)
+
+        # Return the most recent `limit` entries (already in chronological order)
+        return results[-limit:]
+
+    return await asyncio.to_thread(_read)
+
+
+@mcp.tool()
+async def get_recent_runs(limit: int = 10) -> list[dict]:
+    """Return recent orchestrator pipeline runs with status, errors, and stage timings.
+
+    Each entry includes:
+      - id, started_at, completed_at, status (completed | failed | interrupted | running)
+      - steps: subset of stages requested (None = full cycle)
+      - summary: per-stage job/app counts returned by the orchestrator
+      - errors: list of error strings recorded during the run
+      - stage_timings: dict of stage → elapsed seconds
+
+    Useful for standup reports and diagnosing pipeline failures.
+    """
+    def _query():
+        import json as _json
+
+        _, db = get_config_and_db()
+        rows = db._conn.execute(
+            "SELECT id, started_at, completed_at, status, current_stage, cycle_number, "
+            "summary_json, stage_timings_json, errors_json, steps_json "
+            "FROM orchestrator_runs ORDER BY started_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+        results = []
+        for row in rows:
+            d = dict(row)
+            for field in ("summary_json", "stage_timings_json", "errors_json", "steps_json"):
+                raw = d.pop(field, None)
+                key = field.replace("_json", "")
+                if raw:
+                    try:
+                        d[key] = _json.loads(raw)
+                    except Exception:
+                        d[key] = raw
+                else:
+                    d[key] = None
+            results.append(d)
+        return results
+
+    return await asyncio.to_thread(_query)
 
 
 # ---------------------------------------------------------------------------
