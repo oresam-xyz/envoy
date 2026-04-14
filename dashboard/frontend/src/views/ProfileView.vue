@@ -66,21 +66,6 @@ const unemployed = ref(false)
 // ------------------------------------------------------------------
 // Role description + LLM review
 // ------------------------------------------------------------------
-interface ReviewResult {
-  extracted: {
-    search_terms: string[]
-    employment_types: string[]
-    remote_preference: string | null
-    locations: string[]
-    salary_floor: number | null
-    day_rate_min: number | null
-    ir35_preference: string | null
-    seniority: string | null
-    skills: string[]
-  }
-  missing: { field: string; question: string; why_needed: string }[]
-  ambiguous: { field: string; inferred: string; question: string }[]
-}
 
 const roleDescription = ref('')
 
@@ -104,7 +89,6 @@ function addSearchTerm() {
 
 const showOnboardingModal = ref(false)
 const onboardingPath = ref('')
-const onboardingExtracting = ref(false)
 const onboardingError = ref('')
 
 function onOnboardingFileSelected(event: Event) {
@@ -122,7 +106,6 @@ function browseOnboardingResume() {
 async function onboardingExtract() {
   if (!onboardingPath.value) return
   onboardingError.value = ''
-  // Save the path to the profile first so the extract endpoint can find it
   const saveRes = await fetch(`${API}/api/profile`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -136,31 +119,8 @@ async function onboardingExtract() {
     return
   }
   profileForm.resume_path = onboardingPath.value
-
-  onboardingExtracting.value = true
-  try {
-    const res = await fetch(`${API}/api/profile/resume/extract`, { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      const updated = data.profile_fields_updated ?? []
-      showOnboardingModal.value = false
-      await loadProfile()
-      await loadResumeStructure()
-      showToast(
-        updated.length
-          ? `Profile seeded from CV — ${updated.length} fields populated`
-          : 'CV extracted — fill in the remaining fields below',
-        'success',
-        5000,
-      )
-    } else {
-      let err: any = {}
-      try { err = await res.json() } catch { /* ignore */ }
-      onboardingError.value = err.detail ?? `Extraction failed (HTTP ${res.status})`
-    }
-  } finally {
-    onboardingExtracting.value = false
-  }
+  showOnboardingModal.value = false
+  showToast('Resume path saved — ask Claude to run setup_candidate_profile via MCP to populate your profile.', 'success', 7000)
 }
 
 async function loadProfile() {
@@ -181,11 +141,6 @@ async function loadProfile() {
   })
   roleDescription.value = data.role_description ?? ''
   unemployed.value = data.currently_employed === false ? true : !data.current_company
-  // If roles already saved and description exists, skip re-generation on load
-  if ((data.roles?.length ?? 0) > 0 && data.role_description) {
-    searchTermState.value = 'done'
-    reviewState.value = 'done'
-  }
 }
 
 async function saveProfile() {
@@ -272,44 +227,6 @@ function onPhotoSelected(event: Event) {
   profileForm.photo_path = (file as any).path ?? file.name
 }
 
-const extracting = ref(false)
-async function extractResume() {
-  extracting.value = true
-  try {
-    // Save the current resume_path to DB before extracting — extract reads from DB.
-    // Use the same null-coercion as saveProfile so required fields don't break.
-    const body: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(profileForm)) {
-      body[k] = (v === '' || v === undefined) ? null : v
-    }
-    for (const req of ['first_name', 'last_name', 'email']) {
-      if (!body[req]) body[req] = ''
-    }
-    const saveRes = await fetch(`${API}/api/profile`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    if (!saveRes.ok) {
-      showToast('Could not save resume path before extraction', 'error', 6000)
-      return
-    }
-    const res = await fetch(`${API}/api/profile/resume/extract`, { method: 'POST' })
-    if (res.ok) {
-      const data = await res.json()
-      const edu = (data.preview?.education ?? []).length
-      const exp = (data.preview?.experience ?? []).length
-      showToast(`Resume extracted — ${exp} experience entries, ${edu} education entries`, 'success')
-      await loadResumeStructure()
-    } else {
-      let err: any = {}
-      try { err = await res.json() } catch { /* ignore */ }
-      showToast(`Extraction failed: ${err.detail ?? `HTTP ${res.status}`}`, 'error', 6000)
-    }
-  } finally {
-    extracting.value = false
-  }
-}
 
 
 // ------------------------------------------------------------------
@@ -1264,10 +1181,10 @@ onMounted(async () => {
               </button>
               <button
                 class="btn-primary"
-                :disabled="!onboardingPath || onboardingExtracting"
+                :disabled="!onboardingPath"
                 @click="onboardingExtract"
               >
-                {{ onboardingExtracting ? 'Extracting…' : 'Extract & populate' }}
+                Save path
               </button>
             </div>
           </div>
