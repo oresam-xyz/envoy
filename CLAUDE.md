@@ -26,43 +26,6 @@ Full table and all design decision notes: [PHASES.md](PHASES.md)
 Check before starting work — do not implement ahead of the current phase without being explicitly asked.
 Every new phase must have a design note added to PHASES.md (what, how, dependencies, caveats).
 
-**Pending phases:**
-
-| Phase | Description | Priority |
-|-------|-------------|----------|
-| 2.2b.1| Ghosting Signal + Disqualifier | Normal |
-| 2.3f.1| Role Type Unknown — Investigation & Fix | Normal |
-| 2.3g  | Company Domain Resolution at Discovery | Normal |
-| 2.4   | RAG Search — Vector Embeddings | Normal |
-| 2.4a  | RAG — Daily Digest Report (Overview) | Normal |
-| 3c    | Interview Prep Kit (LLM) | Normal |
-| 3d    | ATS Block Detection + Dashboard Retry | Normal |
-| 4a.2  | JD Truncation Cap (10K tokens) | Normal |
-| 4b    | Real-time Company Signals | Normal |
-| 4f    | Phone Number Format Normalisation | Normal |
-| 5d    | Interview Scheduling — Calendar Conflict Check | Low |
-| 5f    | Gmail Auth Status → Review Queue Alert | Normal |
-| 7c    | Monitoring — Answer Quality Analysis | Normal |
-| 7d    | Monitoring — Ghosting Analytics | Normal |
-| 7e    | Monitoring — Interview + Offer Conversion | Normal |
-| 7e.1  | Interview Priority Scoring | Low |
-| 7f    | Monitoring — Profile Gap Analysis | Normal |
-| 7f.1–3| Gap — Salary Floor / Title Mismatch / Location | Low |
-| 7f.5  | Market — Posting Velocity by Company | Low |
-| 9     | Self-Improvement (LLM Feedback Loop) | Low |
-| 10a   | Application Timing Optimisation | Low |
-| 10c   | Referral Detection | Low |
-| 10d   | Rejection Pattern Analysis | Low |
-| 10e   | Company Blacklist / Whitelist | Low |
-| 10f   | Application Pacing + Rate Limiting | Medium |
-| 10h   | Offer Comparison Dashboard | Low |
-| 10i   | Stale Listing Detection | Low |
-| 10j   | Follow-up Automation (ack thread) | Low |
-| 11a   | Inbound Outreach — Detection + Classification | Normal |
-| 11b   | Inbound Outreach — Draft Reply Generation | Normal |
-| 11c   | Inbound Outreach — Agency Entity + Enrichment | Normal |
-| 11d   | Inbound Outreach — Agency Intelligence | Low |
-
 ---
 
 ## Architecture

@@ -13,7 +13,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -382,10 +382,17 @@ def _submit_single(db_path: Any, app_id: int) -> str:
 
 
 @router.post("/{app_id}/approve")
-async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
-    """Auto-submit a prepped application via its ATS adapter (awaiting_approval → submitted)."""
-    import asyncio
+async def approve_application(
+    app_id: int,
+    background_tasks: BackgroundTasks,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Queue an ATS submission for a prepped application (awaiting_approval → submitted).
 
+    Returns immediately with {"state": "pending"} — the actual submission (which may
+    involve reCAPTCHA solving or Playwright and can take 30-120s) runs in the background.
+    The frontend should poll or refresh after a delay to see the final state.
+    """
     conn = db._conn
     row = conn.execute(
         "SELECT id, state FROM applications WHERE id = ?", (app_id,)
@@ -399,8 +406,8 @@ async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)
         )
 
     from envoy.database.tracker import _DEFAULT_DB
-    result = await asyncio.to_thread(_submit_single, _DEFAULT_DB, app_id)
-    return {"state": result}
+    background_tasks.add_task(_submit_single, _DEFAULT_DB, app_id)
+    return {"state": "pending"}
 
 
 @router.post("/{app_id}/reject")
