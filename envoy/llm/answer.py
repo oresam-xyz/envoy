@@ -13,6 +13,7 @@ No LLM dependency outside envoy/llm/.
 from __future__ import annotations
 
 import logging
+import re
 import textwrap
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,54 @@ if TYPE_CHECKING:
     from envoy.llm.client import GroqClient
 
 logger = logging.getLogger("envoy.llm.answer")
+
+# Banned words and surgical replacements — kept in sync with cover_letter.py.
+# Applied as a deterministic post-processing pass on every generated answer.
+_BANNED_ANSWER = [
+    "passionate", "passion",
+    "excited", "excites", "excitement", "exciting",
+    "thrilled", "eager", "eagerly", "eagerness",
+    "enthusiastic", "enthusiasm",
+    "delighted", "honoured", "honored",
+    "dynamic", "synergy", "leverage", "leveraging", "leveraged",
+    "spearheaded", "team player", "fast learner",
+]
+_SURGICAL_ANSWER: list[tuple[str, str]] = [
+    # Verb forms before bare-word replacements so longer patterns win
+    (r'\bexcites?\s+me\s+(?:about|to)\b',                'draws me to'),
+    (r'\b(excited|excites?|eager|enthusiastic)\s+(?:about|to)\b', 'looking forward to'),
+    (r'\b(excited|excites?|eager|enthusiastic)\s+by\b',  'drawn to'),
+    (r'\bexcited\b',          'ready'),
+    (r'\bexcites?\b',         'motivates'),
+    (r'\bexcitement\b',       'anticipation'),
+    (r'\bexciting\b',         'compelling'),
+    (r'\beagerly\b',          'readily'),
+    (r'\beagerness\b',        'readiness'),
+    (r'\benthusiastically\b', 'keenly'),
+    (r'\benthusiasm\b',       'interest'),
+    (r'\bthrilled\b',         'pleased'),
+    (r'\bpassionate\b',       'committed'),
+    (r'\bpassion\b',          'commitment'),
+    (r'\bdelighted\b',        'glad'),
+    (r'\bhonoured\b',         'glad'),
+    (r'\bhonored\b',          'glad'),
+    (r'\bdynamic\b',          'strong'),
+    (r'\bsynergy\b',          'alignment'),
+    (r'\bleveraging\b',       'applying'),
+    (r'\bleveraged\b',        'applied'),
+    (r'\bleverage\b',         'apply'),
+    (r'\bspearheaded\b',      'led'),
+]
+
+
+def _strip_banned_words(text: str) -> str:
+    """Apply surgical banned-word replacements to an answer string."""
+    violations = [w for w in _BANNED_ANSWER if re.search(r'\b' + re.escape(w) + r'\b', text, re.IGNORECASE)]
+    if violations:
+        logger.debug("Banned words in generated answer — applying surgical fixes: %s", violations)
+        for pattern, replacement in _SURGICAL_ANSWER:
+            text = re.sub(pattern, replacement, text, flags=re.IGNORECASE)
+    return text
 
 
 def _build_portfolio_section(portfolio_items: list[dict]) -> str:
@@ -133,7 +182,7 @@ def generate_answer(
         Return only the answer text, nothing else.
     """).strip()
 
-    return llm.complete(prompt)
+    return _strip_banned_words(llm.complete(prompt))
 
 
 def normalize_answer(

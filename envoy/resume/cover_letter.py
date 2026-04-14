@@ -21,7 +21,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("envoy.resume.cover_letter")
 
 _BANNED = [
-    "passionate", "excited", "excitement", "exciting",
+    "passionate", "passion",
+    "excited", "excites", "excitement", "exciting",
     "thrilled", "eager", "eagerly", "eagerness",
     "enthusiastic", "enthusiasm",
     "delighted", "honoured", "honored",
@@ -32,9 +33,12 @@ _BANNED = [
 # Phrase-aware surgical replacements — order matters (longer patterns first so
 # "excited about" is matched before bare "excited").
 _SURGICAL: list[tuple[str, str]] = [
-    (r'\b(excited|eager|enthusiastic)\s+(?:about|to)\b', 'looking forward to'),
-    (r'\b(excited|eager|enthusiastic)\s+by\b',           'drawn to'),
+    # Verb forms before bare-word replacements so longer patterns win
+    (r'\bexcites?\s+me\s+(?:about|to)\b',                'draws me to'),
+    (r'\b(excited|excites?|eager|enthusiastic)\s+(?:about|to)\b', 'looking forward to'),
+    (r'\b(excited|excites?|eager|enthusiastic)\s+by\b',  'drawn to'),
     (r'\bexcited\b',          'ready'),
+    (r'\bexcites?\b',         'motivates'),
     (r'\bexcitement\b',       'anticipation'),
     (r'\bexciting\b',         'compelling'),
     (r'\beagerly\b',          'readily'),
@@ -590,11 +594,26 @@ def generate_freelance_proposal(
     # Enforce sign-off
     text = re.sub(r'Regards,\s*\n\s*.+', f'Regards,\n{first_name}', text, flags=re.IGNORECASE)
 
-    # LLM quality check: client voice, brief copying, grammar
+    # LLM quality check: client voice, brief copying, grammar, hallucinated attribution
     jd_violation: str | None = None
+
+    # Build known-employers list from experience so the grader can verify attribution
+    _known_employers = []
+    if tailored_cv:
+        for _e in tailored_cv.get("experience", []):
+            _co = _e.get("company", "").strip()
+            _bullets = _e.get("bullets", [])
+            if _co:
+                _known_employers.append(f"{_co}: {'; '.join(_bullets[:3])}")
+    _known_employers_text = (
+        "\n".join(_known_employers) if _known_employers
+        else "(not provided — treat any employer attribution with suspicion)"
+    )
+
     _grade_prompt = (
         "You are a freelance proposal quality checker. Check for violations. Stop at first found.\n\n"
         f"PROJECT BRIEF EXCERPT:\n{job_desc_excerpt}\n\n"
+        f"CANDIDATE'S ACTUAL WORK EXPERIENCE (source of truth):\n{_known_employers_text}\n\n"
         f"PROPOSAL:\n{text}\n\n"
         "VIOLATION 1 — CLIENT VOICE: The proposal writes 'we' meaning the contractor and client "
         "together, or uses contracted tone ('we'll build', 'you'll receive') as if already hired. "
@@ -602,6 +621,10 @@ def generate_freelance_proposal(
         "VIOLATION 2 — BRIEF COPYING: The opening restates or closely paraphrases the project "
         "brief as if those words describe the contractor.\n\n"
         "VIOLATION 3 — GRAMMAR: Any sentence is grammatically broken.\n\n"
+        "VIOLATION 4 — HALLUCINATED ATTRIBUTION: The proposal attributes specific work, a project, "
+        "or a task to an employer that is NOT listed in CANDIDATE'S ACTUAL WORK EXPERIENCE, OR claims "
+        "work for a listed employer that contradicts or goes well beyond what is recorded for that "
+        "employer. Personal portfolio projects claimed as employer work also count.\n\n"
         "Return {\"pass\": false, \"violation\": \"<description>\"} or "
         "{\"pass\": true, \"violation\": \"\"}. JSON only."
     )
