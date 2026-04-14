@@ -8,6 +8,9 @@
 - **checkin** — project check-in: maps today's commits to PHASES.md, verifies and updates phase completions, tags housekeeping, writes timestamped report to Downloads. Trigger: `/checkin`
   When the user types `/checkin`, invoke the Skill tool with `skill: "checkin"` before doing anything else.
 
+- **envoy-review** — mid-day pipeline review: submitted today, awaiting approval, new responses, discovery stats, Gmail sanity check. Trigger: `/envoy-review`
+  When the user types `/envoy-review`, invoke the Skill tool with `skill: "envoy-review"` before doing anything else.
+
 ## Project Overview
 
 Job application agent. Discovers listings, enriches company data, scores
