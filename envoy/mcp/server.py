@@ -22,8 +22,10 @@ Pipeline triggers:
 Query:
   list_jobs             — list jobs with optional filters
   get_job               — single job detail
-  list_applications     — list applications
+  list_applications     — list applications (filters on state or status automatically)
+  list_review_queue     — awaiting_approval apps with duplicate detection
   approve_application   — advance awaiting_approval → submitted (manual-submit adapters)
+  reject_application    — reject an application (duplicate removal, dismissal, etc.)
 
 Settings:
   get_settings          — read all settings
@@ -399,13 +401,33 @@ async def get_job(job_id: int) -> dict:
 async def list_applications(status: str | None = None, limit: int = 50) -> list[dict]:
     """List applications joined with job title and company name.
 
-    status: pending | form_fetched | needs_input | ready_to_submit |
-            awaiting_approval | submitted | rejected | failed
+    The `status` parameter accepts either pipeline state values or legacy status
+    values and filters against the correct column automatically.
+
+    State values (filter on a.state):
+      pending | form_fetched | needs_input | ready_to_submit |
+      awaiting_approval | submitted | rejected | unknown_ats | ats_blocked |
+      interview_scheduled | assessment_sent | offer_received
+
+    Legacy status values (filter on a.status):
+      discovered | applied | rejected | responded | interviewing | offer
     """
+    # State values use the `state` column; all others use the legacy `status` column.
+    _STATE_VALUES = {
+        "pending", "form_fetched", "needs_input", "ready_to_submit",
+        "awaiting_approval", "submitted", "unknown_ats", "ats_blocked",
+        "interview_scheduled", "assessment_sent", "offer_received",
+    }
+
     def _query():
         _, db = get_config_and_db()
-        clause = "WHERE a.status = ?" if status else ""
-        params: list = ([status] if status else []) + [limit]
+        if status:
+            col = "a.state" if status in _STATE_VALUES else "a.status"
+            clause = f"WHERE {col} = ?"
+            params: list = [status, limit]
+        else:
+            clause = ""
+            params = [limit]
         rows = db._conn.execute(
             f"SELECT a.id, a.job_id, a.status, a.state, a.applied_at, a.last_updated, "
             f"a.adapter_used, a.notes, j.title, j.company, j.source "
@@ -416,6 +438,82 @@ async def list_applications(status: str | None = None, limit: int = 50) -> list[
         return rows_to_list(rows)
 
     return await asyncio.to_thread(_query)
+
+
+@mcp.tool()
+async def list_review_queue() -> dict:
+    """Return the current review queue: applications in awaiting_approval state.
+
+    Includes duplicate detection — apps flagged as duplicates share the same
+    (normalised title, source) pair as another app in the queue.  Review
+    duplicates before calling prepare_application or reject_application.
+
+    Returns:
+      total:      total number of awaiting_approval applications
+      queue:      list of app dicts (app_id, job_id, title, company, source,
+                  location, remote, score, last_updated, agent_approved_at)
+      duplicates: list of {title, source, app_ids} groups where len(app_ids) > 1
+    """
+    def _query():
+        from collections import defaultdict
+
+        _, db = get_config_and_db()
+        rows = db._conn.execute(
+            """
+            SELECT a.id AS app_id, a.job_id, a.last_updated, a.agent_approved_at,
+                   j.title, j.source, j.company, j.score, j.location, j.remote
+            FROM applications a JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'awaiting_approval'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
+        queue = [dict(r) for r in rows]
+
+        # Detect cross-job-id duplicates: same normalised title + source
+        groups: dict[tuple, list] = defaultdict(list)
+        for item in queue:
+            key = (item["title"].strip().lower(), item["source"])
+            groups[key].append(item["app_id"])
+
+        duplicates = [
+            {"title": title, "source": source, "app_ids": ids}
+            for (title, source), ids in groups.items()
+            if len(ids) > 1
+        ]
+
+        return {"total": len(queue), "queue": queue, "duplicates": duplicates}
+
+    return await asyncio.to_thread(_query)
+
+
+@mcp.tool()
+async def reject_application(app_id: int, reason: str | None = None) -> dict:
+    """Reject an application, removing it from the active pipeline.
+
+    Valid from states: awaiting_approval, pending, form_fetched,
+    ready_to_submit, unknown_ats, ats_blocked.
+
+    Typical use-cases:
+    - Removing a cross-job-id duplicate (same role, two job IDs from the same board)
+    - Dismissing a role that is no longer relevant after review
+    - Clearing errored / blocked applications that cannot be retried
+
+    Returns {rejected, application_id} or {error} on invalid transition.
+    """
+    def _reject():
+        _, db = get_config_and_db()
+        try:
+            db.update_application_state(app_id, "rejected")
+            db.update_application_status(
+                app_id, "rejected",
+                notes=reason or "rejected via MCP review",
+            )
+            return {"rejected": True, "application_id": app_id}
+        except ValueError as exc:
+            return {"rejected": False, "application_id": app_id, "error": str(exc)}
+
+    return await asyncio.to_thread(_reject)
 
 
 @mcp.tool()
