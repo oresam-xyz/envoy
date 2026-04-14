@@ -577,6 +577,38 @@ class Orchestrator:
         )
         return submitted, failed
 
+    def submit_awaiting_approval(self, app_id: int) -> str:
+        """Submit a single awaiting_approval application via its ATS adapter.
+
+        Returns the final state string: 'submitted', 'awaiting_approval', or 'skipped'.
+        """
+        from envoy.candidate.profile import load_profile
+        candidate = load_profile(self._db)
+        if candidate is None:
+            logger.warning(
+                "submit_awaiting_approval: no candidate profile — skipping app_id=%s", app_id,
+                extra={"phase": "orchestrator", "action": "submit_single_no_profile"},
+            )
+            return "awaiting_approval"
+
+        if candidate.email:
+            from envoy.ats.email import EmailATSAdapter as _EmailATSAdapter
+            for a in self._adapters:
+                if isinstance(a, _EmailATSAdapter):
+                    a._candidate_email = candidate.email
+                    break
+
+        runner = ApplicationRunner(
+            self._db,
+            candidate,
+            self._adapters,
+            self._llm,
+            self._notifier,
+            config=self._config.limits,
+            grader_llm_client=self._grader_llm,
+        )
+        return runner.submit_awaiting_approval(app_id)
+
     # ------------------------------------------------------------------
     # PPH notifications
     # ------------------------------------------------------------------

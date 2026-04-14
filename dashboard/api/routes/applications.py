@@ -369,9 +369,23 @@ class RejectBody(BaseModel):
     notes: str | None = None
 
 
+def _submit_single(db_path: Any, app_id: int) -> str:
+    """Run submit_awaiting_approval for one app in a worker thread."""
+    from envoy.database.tracker import DatabaseTracker as _DT
+    from envoy.config import load_config_from_db
+    from envoy.orchestrator import Orchestrator
+
+    with _DT(db_path) as _db:
+        config = load_config_from_db(_db)
+        orch = Orchestrator(config, _db)
+        return orch.submit_awaiting_approval(app_id)
+
+
 @router.post("/{app_id}/approve")
 async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)):
-    """Mark a prepped application as manually applied (awaiting_approval → submitted)."""
+    """Auto-submit a prepped application via its ATS adapter (awaiting_approval → submitted)."""
+    import asyncio
+
     conn = db._conn
     row = conn.execute(
         "SELECT id, state FROM applications WHERE id = ?", (app_id,)
@@ -383,14 +397,10 @@ async def approve_application(app_id: int, db: DatabaseTracker = Depends(get_db)
             status_code=400,
             detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
         )
-    # Record the manual application timestamp
-    conn.execute(
-        "UPDATE applications SET applied_at = ?, status = 'applied' WHERE id = ?",
-        (_now(), app_id),
-    )
-    conn.commit()
-    db.update_application_state(app_id, "submitted")
-    return {"state": "submitted"}
+
+    from envoy.database.tracker import _DEFAULT_DB
+    result = await asyncio.to_thread(_submit_single, _DEFAULT_DB, app_id)
+    return {"state": result}
 
 
 @router.post("/{app_id}/reject")

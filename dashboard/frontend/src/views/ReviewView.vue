@@ -373,7 +373,7 @@ async function approvePending(item: QueueItem) {
     const p = asPending(item)
     const res = await fetch(`/api/applications/${p.id}/approve`, { method: 'POST' })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    showToast('Marked as applied')
+    showToast('Submitted')
     closePanel()
     await fetchBlocked()
     overviewStore.fetch()
@@ -924,7 +924,7 @@ onMounted(fetchAll)
                 :disabled="actionPending"
                 class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
                 style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
-              >{{ actionPending ? '…' : 'MARK APPLIED' }}</button>
+              >{{ actionPending ? 'SUBMITTING…' : 'APPROVE & SUBMIT' }}</button>
               <button
                 @click="rejectPending(selected)"
                 :disabled="actionPending"
