@@ -732,15 +732,22 @@ class ApplicationRunner:
     # Auto-submit sweep — awaiting_approval → submitted without LLM work
     # ------------------------------------------------------------------
 
-    def submit_awaiting_approval(self, app_id: int) -> str:
+    def submit_awaiting_approval(self, app_id: int, *, force: bool = False) -> str:
         """Attempt to auto-submit a single awaiting_approval application.
 
         All expensive content (tailored CV, cover letter, form answers) was already
         persisted at prep time — this method only re-renders the PDF and calls
         adapter.submit().  No LLM calls are made.
 
+        Args:
+            app_id: Application to submit.
+            force:  When True, bypass per-source and global auto_submit settings.
+                    Used by the dashboard "APPROVE & SUBMIT" button so that a
+                    manually-triggered submission is never blocked by a disabled
+                    per-source toggle.
+
         Returns 'submitted', 'awaiting_approval' (kept as-is), or 'skipped'
-        (adapter ineligible / auto-submit off).
+        (adapter ineligible / no can_auto_submit support).
         """
         app_row = self._db.get_application(app_id)
         if app_row is None or app_row["state"] != "awaiting_approval":
@@ -757,18 +764,19 @@ class ApplicationRunner:
         if adapter is None or not adapter.can_auto_submit:
             return "skipped"
 
-        source = job.get("source", "")
-        settings = self._db.get_settings()
-        per_source_auto = settings.get(f"discovery.sources.{source}.auto_submit")
-        if settings.get("scoring.mode", "groq") == "agent":
-            auto_submit_on = False
-        else:
-            auto_submit_on = (
-                per_source_auto if per_source_auto is not None
-                else getattr(self._config, "auto_submit_enabled", False)
-            )
-        if not auto_submit_on:
-            return "skipped"
+        if not force:
+            source = job.get("source", "")
+            settings = self._db.get_settings()
+            per_source_auto = settings.get(f"discovery.sources.{source}.auto_submit")
+            if settings.get("scoring.mode", "groq") == "agent":
+                auto_submit_on = False
+            else:
+                auto_submit_on = (
+                    per_source_auto if per_source_auto is not None
+                    else getattr(self._config, "auto_submit_enabled", False)
+                )
+            if not auto_submit_on:
+                return "skipped"
 
         _temp_pdf_path: Path | None = None
         try:

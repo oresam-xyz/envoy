@@ -607,7 +607,9 @@ class Orchestrator:
             config=self._config.limits,
             grader_llm_client=self._grader_llm,
         )
-        return runner.submit_awaiting_approval(app_id)
+        # force=True: dashboard approve button is an explicit manual override —
+        # per-source and global auto_submit toggles must not block it.
+        return runner.submit_awaiting_approval(app_id, force=True)
 
     # ------------------------------------------------------------------
     # PPH notifications

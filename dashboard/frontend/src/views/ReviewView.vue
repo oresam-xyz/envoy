@@ -373,8 +373,16 @@ async function approvePending(item: QueueItem) {
     const p = asPending(item)
     const res = await fetch(`/api/applications/${p.id}/approve`, { method: 'POST' })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    showToast('Submitted')
-    closePanel()
+    const data = await res.json()
+    const state = data?.state ?? ''
+    if (state === 'submitted') {
+      showToast('Submitted')
+      closePanel()
+    } else if (state === 'skipped') {
+      showToast('No auto-submit adapter — apply manually via the link above')
+    } else {
+      showToast('Submission failed — application remains in queue')
+    }
     await fetchBlocked()
     overviewStore.fetch()
   } catch (e: unknown) {
