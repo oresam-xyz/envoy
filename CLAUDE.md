@@ -5,6 +5,9 @@
 - **standup** — daily standup: yesterday's commits, pipeline stats, phase priority by job count, today's priorities. Trigger: `/standup`
   When the user types `/standup`, invoke the Skill tool with `skill: "standup"` before doing anything else.
 
+- **checkin** — project check-in: maps today's commits to PHASES.md, verifies and updates phase completions, tags housekeeping, writes timestamped report to Downloads. Trigger: `/checkin`
+  When the user types `/checkin`, invoke the Skill tool with `skill: "checkin"` before doing anything else.
+
 ## Project Overview
 
 Job application agent. Discovers listings, enriches company data, scores

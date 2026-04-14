@@ -797,6 +797,20 @@ class ApplicationRunner:
                 for a in raw_form.get("answers", [])
             ]
 
+            # For proposal-type forms (Twine, PPH, Freelancer etc.), the proposal
+            # text is stored in cover_letter via prepare_application() but must be
+            # injected into the answers as proposal_text for the adapter to find it.
+            # This recovers apps where the audit JSON was empty (e.g. proposal
+            # generation failed during _run_inner but cover letter was later set
+            # via prepare_application).
+            cl_val = (app_row["cover_letter"] or "").strip()
+            if (
+                cl_val
+                and form_spec.content_type == "proposal"
+                and not any(a.name == "proposal_text" for a in answers)
+            ):
+                answers.append(FilledAnswer(name="proposal_text", value=cl_val))
+
             # Re-render tailored PDF from saved JSON (avoids re-running LLM tailor).
             resume_path = self._candidate.resume_path or ""
             tailored_cv_raw = app_row["tailored_cv_json"]
@@ -856,12 +870,24 @@ class ApplicationRunner:
                 return "awaiting_approval"
 
             if submit_result.success:
-                self._db.update_application_state(
-                    app_id,
-                    "submitted",
-                    external_id=submit_result.external_id,
-                    adapter=job.get("ats_type") or "",
-                )
+                try:
+                    self._db.update_application_state(
+                        app_id,
+                        "submitted",
+                        external_id=submit_result.external_id,
+                        adapter=job.get("ats_type") or "",
+                    )
+                except ValueError as _e:
+                    # Another process (daemon or concurrent MCP call) already
+                    # transitioned this app to 'submitted' — treat as success.
+                    if "submitted" in str(_e):
+                        logger.info(
+                            "submit_awaiting_approval: app_id=%s already submitted by "
+                            "concurrent process — treating as success",
+                            app_id,
+                        )
+                        return "submitted"
+                    raise
                 self._db.update_application_status(app_id, "applied", notes=submit_result.notes)
                 self._db._conn.execute(
                     "UPDATE applications SET applied_at = ? WHERE id = ?",

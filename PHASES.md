@@ -34,7 +34,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 2.4a  | RAG — Daily Digest Report (Overview) | Pending     | Normal   |
 | 3     | ATS Adapter Layer                    | Complete    | —        |
 | 3c    | Interview Prep Kit (LLM)             | Pending     | Normal   |
-| 3d    | ATS Block Detection + Dashboard Retry | Pending    | Normal   |
+| 3d    | ATS Block Detection + Dashboard Retry | Complete    | —        |
 | 3e    | Workday ATS Adapter                  | Complete    | —        |
 | 3a    | ATS Dashboard (Vue 3 + FastAPI)      | Complete    | —        |
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
@@ -47,7 +47,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
 | 4g    | Manual Approve Mode                  | Complete    | —        |
 | 4g.1  | Reject/Disqualify on Blocked Answer  | Pending     | Normal   |
-| 4g.2  | Manual-Approve → Auto-Submit Handoff | Pending     | Normal   |
+| 4g.2  | Manual-Approve → Auto-Submit Handoff | Complete    | —        |
 | 4h    | Auto-Submit (Email, HR, EP, Lever)   | Complete    | —        |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
