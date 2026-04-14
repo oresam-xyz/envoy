@@ -885,7 +885,13 @@ class Orchestrator:
     def _apply_to_candidates(self, runner: ApplicationRunner) -> tuple[int, int, int]:
         """Apply to qualifying jobs up to the daily limit."""
         submitted_today = self._db.get_submitted_today()
-        remaining = self._config.limits.max_applications_per_day - submitted_today
+        # Read limit from DB settings so set_setting() changes take effect without restart.
+        _db_settings = self._db.get_settings()
+        max_per_day = int(
+            _db_settings.get("limits.max_applications_per_day",
+                             self._config.limits.max_applications_per_day)
+        )
+        remaining = max_per_day - submitted_today
 
         if remaining <= 0:
             logger.info(
@@ -894,7 +900,7 @@ class Orchestrator:
                     "phase": "orchestrator",
                     "action": "limit_reached",
                     "submitted_today": submitted_today,
-                    "max_per_day": self._config.limits.max_applications_per_day,
+                    "max_per_day": max_per_day,
                 },
             )
             return 0, 0, 0
