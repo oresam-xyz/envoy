@@ -18,12 +18,15 @@ and the design decision notes for every implemented feature. Consult it when:
 | 2.2a.1| Glassdoor SA enrichment scraper      | Complete    | —        |
 | 2.2a.2| Web Search Enrichment (DDG + LLM)    | Complete    | —        |
 | 2.2a.3| Enrichment-Triggered Rescore         | Pending     | Normal   |
+| 2.2a.4| Secondary Adapter Null-Safety        | Pending     | Low      |
 | 2.2b  | Company Scoring Engine               | Complete    | —        |
 | 2.2b.1| Ghosting Signal + Disqualifier       | Pending     | Normal   |
 | 2.2b.2| Contract Role Scoring                | Complete    | —        |
 | 2.2c  | Company Enrichment History           | Complete    | —        |
 | 2.3   | Discovery Adapters                   | Complete    | —        |
 | 2.3f  | Contract Role Classification at Discovery | Complete | —      |
+| 2.3f.1| Role Type Unknown — Investigation & Fix  | Pending  | Normal |
+| 2.3g  | Company Domain Resolution at Discovery   | Pending  | Normal |
 | 2.3e  | Remaining job board adapters         | Complete    | —        |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Complete    | —        |
 | 2.3d  | Glassdoor SA support in JobSpy       | Removed     | —        |
@@ -37,6 +40,8 @@ and the design decision notes for every implemented feature. Consult it when:
 | 3b    | Dashboard Settings (weights, prefs)  | Complete    | —        |
 | 4     | Application Flow (core)              | Complete    | —        |
 | 4.1   | ApplicationRunner Stage Checkpoints  | Pending     | Normal   |
+| 4.2   | ATS Adapter Pluggable Registry       | Pending     | Normal   |
+| 4.3   | Company Row Deserialisation Dedup    | Pending     | Normal   |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
 | 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
@@ -55,6 +60,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 5c    | Email Monitor — Dashboard Integration | Complete   | —        |
 | 5d    | Interview Scheduling — Calendar Conflict Check | Pending | Low   |
 | 5e    | Email Monitor — Job Alert Adapter Pattern | Complete | —     |
+| 5f    | Gmail Auth Status → Review Queue Alert    | Pending  | Normal |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Complete    | —        |
 | 6b    | Dashboard — List View UX Improvements | Pending   | Normal   |
@@ -118,6 +124,41 @@ context from planning discussions is never lost.
 
 ## Key Design Decisions
 
+### Phase 2.2a.4 — Secondary Adapter Null-Safety
+
+**What it does:** Makes the contract that secondary discovery adapters always
+receive a `DatabaseTracker` instance explicit and enforced at instantiation
+time, rather than silently assumed. Currently `greenhouse.py` and
+`jobspresso.py` never guard against `self._db` being None; only
+`careerjunction.py` does.
+
+**How it works:**
+- Add `SecondaryDiscoveryAdapter(BaseDiscoveryAdapter)` to
+  `envoy/discovery/base.py`:
+  ```python
+  class SecondaryDiscoveryAdapter(BaseDiscoveryAdapter):
+      secondary: bool = True
+      def __init__(self, config: AppConfig, db: DatabaseTracker) -> None:
+          if db is None:
+              raise ValueError(f"{self.__class__.__name__} requires a db instance")
+          super().__init__(config)
+          self._db = db
+  ```
+- Change `greenhouse.py`, `lever.py`, `smartrecruiters.py`, `jobspresso.py`
+  and any other secondary adapter to subclass `SecondaryDiscoveryAdapter`
+  instead of `BaseDiscoveryAdapter`. Remove their individual `if self._db`
+  guards — the base class now handles it.
+- Remove the `secondary = True` class attribute from each adapter since it
+  is inherited.
+
+**Dependencies:** Phase 2.1 (Discovery Infrastructure) — complete.
+
+**Caveats:** Low risk change — no behaviour changes for correctly wired
+adapters. Only adds a fast fail for misconfigured ones. Run the integration
+test suite after the rename to confirm nothing breaks.
+
+---
+
 ### Phase 2.2a.3 — Enrichment-Triggered Rescore
 
 **What it does:** Re-runs scoring for a job whenever its company enrichment
@@ -143,6 +184,101 @@ rating) never actually influence the score they were designed to produce.
 **Caveats:** If a company has many associated jobs (e.g. a large recruiter like
 Hire Resolve), a single enrichment run could trigger many rescores. Cap at
 20 rescores per enrichment event; excess jobs are flagged for next cycle.
+
+---
+
+### Phase 3d — ATS Block Detection + Dashboard Retry
+
+**What it does:** Detects when a Playwright ATS adapter hits bot-protection and surfaces it in the
+dashboard so the candidate can unblock and retry.
+
+**How it works:**
+- Adapters raise `ATSBlockedError` (or its subclass `ATSSessionExpiredError`) on detection.
+- `ApplicationRunner._handle_ats_blocked()` catches it: transitions the application to `ats_blocked`
+  via `set_application_blocked()` (raw SQL, records `blocked_from_state` and `block_reason`), creates
+  a deduped review queue item of type `ats_blocked`, and fires a Discord notification.
+- The ReviewView queue surfaces these items with an "ATS Blocked" badge, a board link, instructions,
+  and two actions:
+  - **RETRY** → `POST /api/review/{id}/approve` → `reset_application_from_blocked()` → app returns
+    to `blocked_from_state`; orchestrator picks it up on the next cycle.
+  - **DISMISS** → `POST /api/review/{id}/reject` → app transitioned to `rejected` (prevents
+    permanent stuck state).
+- `POST /api/applications/{id}/retry` provides a standalone bypass if needed outside the review queue.
+
+**State machine:** `ats_blocked` is in `VALID_APPLICATION_STATES` with one declared exit:
+`ats_blocked → rejected` (via `update_application_state`). The entry transition (`* → ats_blocked`)
+and the retry reset (`ats_blocked → blocked_from_state`) both use raw SQL to bypass the validator.
+
+**Dependencies:** Phase 3 (ATS Adapter Layer), Phase RQ (Review Queue UI).
+
+**Caveats:** The initial `→ ats_blocked` transition is not recorded in `status_history` (raw SQL
+bypass). `→ rejected` on dismiss IS recorded. This is an accepted inconsistency.
+
+---
+
+### Phase 4.3 — Company Row Deserialisation Dedup
+
+**What it does:** Eliminates two independent implementations of Company
+deserialisation from SQLite rows — one in `envoy/scoring/utils.py`
+(`row_to_company`) and one in `envoy/discovery/company.py`
+(`_row_to_company`) — replacing them with a single canonical function.
+The two currently diverge in how they handle `headcount_trend`,
+`risk_signals`, and datetime fields.
+
+**How it works:**
+- Create `envoy/database/converters.py` with a single `row_to_company(row)`
+  function that merges the best of both implementations.
+- Update `envoy/scoring/utils.py` and `envoy/discovery/company.py` to import
+  and call `converters.row_to_company` instead of their local versions.
+- Delete the two local implementations.
+- Add a unit test in `tests/database/test_converters.py` covering the JSON
+  fields, boolean conversions, and datetime parsing edge cases that the two
+  diverging implementations handled differently.
+
+**Dependencies:** None — pure refactor, no behaviour change intended.
+
+**Caveats:** Carefully reconcile the diverging field handling before deleting
+either implementation. Run the full test suite after; if scoring tests or
+discovery tests break, the divergence was load-bearing somewhere.
+
+---
+
+### Phase 4.2 — ATS Adapter Pluggable Registry
+
+**What it does:** Replaces the hard-wired ATS adapter instantiation in
+`envoy/orchestrator.py` (which manually imports ~15 adapter classes by name)
+with the same `@register` + factory pattern already used by discovery
+adapters. Adding a new ATS adapter will then require zero changes to the
+orchestrator.
+
+**How it works:**
+- Add to `envoy/ats/base.py`:
+  ```python
+  _ATS_REGISTRY: list[type[ATSAdapter]] = []
+
+  def register_ats(cls: type[ATSAdapter]) -> type[ATSAdapter]:
+      _ATS_REGISTRY.append(cls)
+      return cls
+
+  def get_ats_adapters(config, browser=None, gmail_client=None) -> list[ATSAdapter]:
+      return [cls(config=config, browser=browser, ...) for cls in _ATS_REGISTRY]
+  ```
+- Decorate each adapter class with `@register_ats` (same pattern as
+  `@register` on discovery adapters).
+- Add `from envoy.ats.adapters import *` (or equivalent) to trigger
+  side-effect registration at import time.
+- In `envoy/orchestrator.py`, replace the block of individual adapter imports
+  and manual instantiation with `self._ats_adapters = get_ats_adapters(...)`.
+- `JobicyATSAdapter` needs special handling since it receives the full adapter
+  list as a dependency — pass it after the rest are instantiated.
+
+**Dependencies:** Phase 3 (ATS Adapter Layer) — complete.
+
+**Caveats:** Constructor signatures vary slightly across adapters (some need
+`browser`, some need `gmail_client`, some need neither). The factory function
+needs to inspect or use a consistent `__init__` signature — either standardise
+all constructors to accept `**kwargs` and ignore unused params, or use a
+`build(config, browser, gmail_client)` classmethod on each adapter.
 
 ---
 
@@ -1693,6 +1829,54 @@ so a mismatched prefix creates two DB rows for the same job even though the dedu
 already exists. The hash check only fires *before* the first insert — it won't deduplicate
 a second insert that arrives under a different `external_id`.
 
+### Gmail Auth Status → Review Queue Alert (Phase 5f)
+
+When the email monitor cannot authenticate against Gmail — because credentials are missing
+from the store or the refresh token has been revoked/expired — the failure is currently
+silent: a warning is logged and the monitor exits early. The candidate only notices when
+they check logs or observe that email classification has stopped.
+
+**What it does:** On any Gmail auth failure in `EmailMonitor`, write a `review_queue` item
+of type `"system_alert"` so the problem surfaces in the dashboard review queue. The candidate
+sees a read-only alert card explaining what is wrong and what to do. Acknowledging the card
+resolves it (sets status `"resolved"`).
+
+**How it works:**
+- New `review_queue` type: `"system_alert"`. No `entity_id` / `entity_table` (NULL — not
+  linked to an application or outreach).
+- Payload schema: `{"alert_key": str, "message": str, "action": str}`.
+  - `alert_key` is a stable dedup key (e.g. `"gmail_auth_missing"` or `"gmail_auth_invalid"`).
+  - `message` describes the failure (e.g. `"Gmail credentials missing: gmail_refresh_token"`).
+  - `action` is the human-readable next step (e.g. `"Re-authenticate Gmail in Settings → Credentials"`).
+- **Dedup:** before inserting, check for an existing pending `system_alert` with the same
+  `alert_key` in `payload_original`. If one already exists, skip the insert — do not flood
+  the queue on every monitor cycle.
+- **Acknowledge = resolve:** `PUT /api/review/{id}/resolve` already exists. The dashboard
+  card for `system_alert` type shows only an "Acknowledge" button (no edit textarea, no
+  approve/reject split) that calls this endpoint.
+- `get_review_items()` in `_comms.py` already returns all pending non-`outreach_contact`
+  items, so `system_alert` items surface automatically in the existing badge count.
+- `ReviewView.vue` — add a branch for `type === 'system_alert'`: render `payload.message`
+  and `payload.action` as read-only text; replace the approve/reject/edit controls with a
+  single "Acknowledge" button.
+
+**Insertion point in `EmailMonitor`:**
+- `_build_gmail_client()` already catches `GmailClientError` and the missing-credential
+  path already returns `None`. Extend both paths to call `db.create_review_item(...)` if
+  no duplicate pending alert exists.
+- `db` must be threaded into `EmailMonitor.__init__` (it currently receives `config` and
+  `credentials_store`). `DatabaseTracker` is already available at the orchestrator call
+  site.
+
+**No LLM, no new tables, no migration required** — `review_queue` and the `resolved` status
+already exist. The only schema change is tolerating `NULL` for `entity_id` / `entity_table`
+(already nullable in the migration DDL).
+
+**Key files:** `envoy/email/monitor.py`, `envoy/database/_comms.py` (add dedup helper),
+`dashboard/api/routes/review.py`, `dashboard/frontend/src/views/ReviewView.vue`.
+
+---
+
 ### Phase 11 — Inbound Outreach Handling
 
 Handles recruiter-initiated contact — emails arriving with no linked application.
@@ -1959,6 +2143,57 @@ candidate:
 
 Listings whose `role_type` is not in `candidate.role_types` are filtered at
 the handler before scoring — same as other hard filters.
+
+### Role Type Unknown — Investigation & Fix (Phase 2.3f.1)
+
+A significant proportion of discovered jobs land with `role_type = 'unknown'`
+because the LLM classification at the handler level is not firing reliably, or
+the title/description signals are insufficient for many listings.
+
+**Investigation checklist:**
+1. Query the DB for `role_type` distribution across sources —
+   `SELECT source, role_type, COUNT(*) FROM jobs GROUP BY source, role_type`
+   to identify which adapters produce the most unknowns.
+2. Check whether the LLM classification call in `handler.py` is actually being
+   invoked for those jobs (logging, or add a counter to `HandlerResult`).
+3. Review what title + description content is being passed to the LLM for
+   unknown-classified jobs — truncation or empty fields may be the root cause.
+4. Check whether the LLM prompt/response parsing handles edge cases (empty
+   response, unexpected value, timeout fallback).
+5. Consider adding keyword pre-pass before LLM: if title contains "contract",
+   "freelance", "consultant", etc. → set `role_type` directly without LLM call.
+
+**Expected outcome:** unknown rate drops to < 10% across all sources, and any
+remaining unknowns are genuinely ambiguous listings (e.g. "Developer" with no
+contract/perm signal in description).
+
+### Company Domain Resolution at Discovery (Phase 2.3g)
+
+Most adapters don't supply a company website/domain, so `companies.domain`
+ends up NULL for the majority of rows. This matters because:
+- Enrichment (`WebSearchEnrichmentProvider`) uses domain as a dedup key and
+  as a seed URL for scraping — NULL domain means enrichment runs blind.
+- `get_company_by_domain()` can never match an existing row, risking duplicate
+  company records for the same employer across sources.
+- Dashboard company cards show no website link.
+
+**Investigation checklist:**
+1. Query DB for domain coverage:
+   `SELECT COUNT(*), COUNT(domain), ROUND(100.0*COUNT(domain)/COUNT(*),1) FROM companies`
+   and break down by which source(s) created the rows.
+2. For adapters that do return a `company_domain` on the `Job` model, verify it
+   is being passed through `resolve_company()` → `upsert_company()` correctly.
+3. For adapters that don't supply a domain, add a lightweight derivation step in
+   `resolve_company()`: attempt to infer domain from `job.apply_url` hostname
+   (strip `jobs.`, `careers.`, `boards.`, `apply.` prefixes) before falling back
+   to NULL.
+4. Consider a post-insert enrichment hook: when a company is created with no
+   domain, queue a DDG lookup for `"<company name>" site` to extract the
+   homepage and backfill `domain`.
+
+**Expected outcome:** domain coverage rises to > 60% for companies sourced from
+boards that include an apply URL, reducing duplicate company rows and improving
+enrichment hit rate.
 
 ### Contract role scoring (Phase 2.2b.2)
 Contract roles use a parallel `ContractScorer` rather than the existing

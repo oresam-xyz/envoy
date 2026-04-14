@@ -22,10 +22,12 @@ VALID_APPLICATION_STATES = {
     "rejected", "interview_scheduled", "assessment_sent", "offer_received",
     # No adapter matched apply_url — surfaced in dashboard for manual follow-up
     "unknown_ats",
+    # Bot-protection wall hit; review queue item created for manual retry/dismiss
+    "ats_blocked",
 }
 _STATE_TRANSITIONS: dict[str, set[str]] = {
     "pending":              {"form_fetched", "unknown_ats", "rejected"},
-    "form_fetched":         {"needs_input", "ready_to_submit"},
+    "form_fetched":         {"needs_input", "ready_to_submit", "rejected"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
     "awaiting_approval":    {"submitted", "rejected"},
@@ -33,6 +35,9 @@ _STATE_TRANSITIONS: dict[str, set[str]] = {
     "assessment_sent":      {"rejected", "interview_scheduled"},
     "interview_scheduled":  {"rejected", "offer_received"},
     "unknown_ats":          {"rejected"},
+    # Entry (any → ats_blocked) and retry reset use raw SQL in set/reset_application_blocked.
+    # Only exit declared here is the dismiss path via update_application_state().
+    "ats_blocked":          {"rejected"},
 }
 
 

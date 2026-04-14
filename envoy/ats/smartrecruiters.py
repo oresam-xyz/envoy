@@ -91,7 +91,7 @@ _STANDARD_QUESTIONS: list[FormQuestion] = [
     FormQuestion(name="resume",       label="Resume",      field_type="input_file", required=True),
 ]
 
-_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
+_LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/", "/session/expired")
 _LOGIN_TITLE_SIGNALS = ("log in", "sign in", "login")
 
 _SUBMIT_NAV_TIMEOUT  = 30_000
@@ -99,15 +99,251 @@ _SPA_HYDRATE_TIMEOUT = 15_000
 _CONFIRM_TIMEOUT     = 20_000
 
 _SUCCESS_URL_SIGNALS  = ("/confirmation", "/success", "/thank", "/submitted")
-_NEXT_BTN_SELECTORS   = (
-    "button[data-test='btn-next'], button:has-text('Next'), button:has-text('Continue'), "
-    "spl-button[aria-label*='Next'], spl-button:has-text('Next'), spl-button:has-text('Continue')"
-)
-_SUBMIT_BTN_SELECTORS = (
-    "button[data-test='btn-submit'], button[type='submit']:has-text('Submit'), "
-    "button:has-text('Submit Application'), "
-    "spl-button:has-text('Submit'), spl-button:has-text('Apply')"
-)
+_SCREENING_URL_SIGNAL = "/screening"
+
+# Personal info DOM IDs — SR oneclick-ui uses spl-input#{id} elements, not [name=...].
+# Confirmed via live DOM inspection of jobs.smartrecruiters.com oneclick-ui.
+# Confirm-email IDs tried in order (first match wins).
+_PERSONAL_INFO_ID_MAP: dict[str, str] = {
+    "firstName":     "first-name-input",
+    "lastName":      "last-name-input",
+    "email":         "email-input",
+    "phoneNumber":   "phone-number-input",
+    "web.linkedIn":  "linkedin-input",    # actual DOM id (not "web-linkedin-input")
+    "web.portfolio": "website-input",     # actual DOM id (not "web-portfolio-input")
+}
+_EMAIL_CONFIRM_IDS = ("confirm-email-input", "email-confirmation-input", "emailConfirmation-input")
+
+# ── JS shadow-DOM helpers (shared traversal functions inlined per template) ───
+# All use var/function syntax — arrow functions lack `arguments` in some engines.
+
+_FILL_BY_ID_JS = """(args) => {
+    var el_id = args[0], value = args[1];
+    function fb(root, id, d) {
+        if (!root || d > 15) return null;
+        if (root.id === id) return root;
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = fb(root.children[i], id, d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = fb(root.children[i].shadowRoot, id, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    function fi(root, d) {
+        if (!root || d > 12) return null;
+        if (root.tagName === 'INPUT') return root;
+        // Check this element's own shadow root (web component hosts like spl-input)
+        if (root.shadowRoot) { var sf = fi(root.shadowRoot, d+1); if (sf) return sf; }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = fi(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = fi(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var host = fb(document, el_id);
+    if (!host) return 'not_found:' + el_id;
+    var input = fi(host);
+    if (!input) return 'no_input:' + host.tagName + '#' + host.id;
+    var pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    if (pd && pd.set) pd.set.call(input, value);
+    input.dispatchEvent(new Event('input',  {bubbles:true}));
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+    input.dispatchEvent(new Event('blur',   {bubbles:true}));
+    return 'ok:' + String(input.value).substring(0, 40);
+}"""
+
+_CLICK_NEXT_BTN_JS = """() => {
+    // SR uses spl-button web components. The text "Next" lives in the spl-button's
+    // light DOM (slot), NOT in the shadow's inner <button> (which is empty).
+    // Strategy: match on spl-button outerText, then click the shadow's <button>.
+    var texts = ['next', 'continue'];
+    var splBtns = document.querySelectorAll('spl-button');
+    for (var i = 0; i < splBtns.length; i++) {
+        var t = (splBtns[i].textContent||'').trim().toLowerCase();
+        for (var j = 0; j < texts.length; j++) {
+            if (t.indexOf(texts[j]) >= 0) {
+                var shadow = splBtns[i].shadowRoot;
+                if (shadow) {
+                    var inner = shadow.querySelector('button');
+                    if (inner) { inner.click(); return 'clicked:' + splBtns[i].textContent.trim(); }
+                }
+                splBtns[i].click(); return 'clicked_outer:' + splBtns[i].textContent.trim();
+            }
+        }
+    }
+    // Fallback: deep search for regular <button> with matching text
+    function findBtn(root, d) {
+        if (!root || d > 15) return null;
+        if (root.tagName === 'BUTTON' && !root.disabled) {
+            var t = (root.textContent||'').trim().toLowerCase();
+            for (var i = 0; i < texts.length; i++) { if (t.indexOf(texts[i]) >= 0) return root; }
+        }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = findBtn(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findBtn(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var btn = findBtn(document, 0);
+    if (btn) { btn.click(); return 'clicked_fallback:' + btn.textContent.trim(); }
+    return 'not_found';
+}"""
+
+_CLICK_DIALOG_YES_JS = """() => {
+    function findBtn(root, text, d) {
+        if (!root || d > 15) return null;
+        if (root.tagName === 'BUTTON' && (root.textContent||'').trim().toLowerCase() === text) return root;
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = findBtn(root.children[i], text, d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findBtn(root.children[i].shadowRoot, text, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var btn = findBtn(document, 'yes', 0);
+    if (btn) { btn.click(); return 'yes_clicked'; }
+    return 'no_dialog';
+}"""
+
+_FIND_AND_CLICK_DELETE_JS = """() => {
+    var results = [];
+    function findAll(root, d) {
+        if (!root || d > 15) return;
+        var tag = (root.tagName||'').toLowerCase();
+        if (tag === 'button' || tag === 'spl-button') {
+            var label = (root.getAttribute('aria-label')||'').toLowerCase();
+            var test  = (root.getAttribute('data-test')||'').toLowerCase();
+            var text  = (root.textContent||'').trim().toLowerCase();
+            if (label.indexOf('delete') >= 0 || test.indexOf('delete') >= 0 ||
+                test.indexOf('remove') >= 0 || text === 'delete' || text === 'remove') {
+                results.push(root);
+            }
+        }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            findAll(root.children[i], d+1);
+            if (root.children[i].shadowRoot) findAll(root.children[i].shadowRoot, d+1);
+        }
+    }
+    findAll(document, 0);
+    results.forEach(function(btn) { btn.click(); });
+    return results.length;
+}"""
+
+_CLICK_RADIO_JS = """(args) => {
+    var q_id = args[0], label_text = args[1];
+    function fb(root, id, d) {
+        if (!root || d > 15) return null;
+        if (root.id === id) return root;
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = fb(root.children[i], id, d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = fb(root.children[i].shadowRoot, id, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    function findRadio(root, label, d) {
+        if (!root || d > 15) return null;
+        var tag = (root.tagName||'').toLowerCase();
+        if (tag === 'spl-radio' || tag === 'spl-radio-button') {
+            var lbl = (root.getAttribute('label') || root.getAttribute('value') || root.textContent||'').trim().toLowerCase();
+            if (lbl === label.toLowerCase()) return root;
+        }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = findRadio(root.children[i], label, d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findRadio(root.children[i].shadowRoot, label, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var host = fb(document, 'question_' + q_id);
+    if (!host) return 'not_found:' + q_id;
+    var radio = findRadio(host, label_text, 0);
+    if (!radio) return 'no_radio:' + label_text;
+    radio.click();
+    return 'clicked';
+}"""
+
+_FILL_AUTOCOMPLETE_JS = """(args) => {
+    var q_id = args[0], label_text = args[1];
+    function fb(root, id, d) {
+        if (!root || d > 15) return null;
+        if (root.id === id) return root;
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = fb(root.children[i], id, d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = fb(root.children[i].shadowRoot, id, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    function fi(root, d) {
+        if (!root || d > 12) return null;
+        if (root.tagName === 'INPUT') return root;
+        if (root.shadowRoot) { var sf = fi(root.shadowRoot, d+1); if (sf) return sf; }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = fi(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = fi(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var host = fb(document, 'question_' + q_id);
+    if (!host) return 'not_found:' + q_id;
+    var input = fi(host);
+    if (!input) return 'no_input';
+    input.focus();
+    var pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    if (pd && pd.set) pd.set.call(input, label_text);
+    input.dispatchEvent(new Event('input', {bubbles:true}));
+    input.dispatchEvent(new Event('keyup', {bubbles:true}));
+    return 'typed:' + label_text;
+}"""
+
+_CLICK_DROPDOWN_OPTION_JS = """(args) => {
+    var label_text = (args[0]||'').toLowerCase();
+    function findOpt(root, d) {
+        if (!root || d > 15) return null;
+        var tag = (root.tagName||'').toLowerCase();
+        if (tag === 'spl-dropdown-option' || tag === 'li') {
+            var t = (root.textContent||root.getAttribute('label')||'').trim().toLowerCase();
+            if (t === label_text || t.indexOf(label_text) === 0) return root;
+        }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = findOpt(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findOpt(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var opt = findOpt(document, 0);
+    if (opt) { opt.click(); return 'clicked:' + opt.textContent.trim(); }
+    return 'not_found:' + label_text;
+}"""
+
+_CLICK_SUBMIT_BTN_JS = """() => {
+    var texts = ['submit application', 'submit', 'apply'];
+    var splBtns = document.querySelectorAll('spl-button');
+    for (var i = 0; i < splBtns.length; i++) {
+        var t = (splBtns[i].textContent||'').trim().toLowerCase();
+        for (var j = 0; j < texts.length; j++) {
+            if (t === texts[j] || t.indexOf(texts[j]) === 0) {
+                var shadow = splBtns[i].shadowRoot;
+                if (shadow) {
+                    var inner = shadow.querySelector('button');
+                    if (inner) { inner.click(); return 'clicked:' + splBtns[i].textContent.trim(); }
+                }
+                splBtns[i].click(); return 'clicked_outer:' + splBtns[i].textContent.trim();
+            }
+        }
+    }
+    function findBtn(root, d) {
+        if (!root || d > 15) return null;
+        if (root.tagName === 'BUTTON' && !root.disabled) {
+            var t = (root.textContent||'').trim().toLowerCase();
+            for (var i = 0; i < texts.length; i++) { if (t === texts[i] || t.indexOf(texts[i]) === 0) return root; }
+        }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = findBtn(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findBtn(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var btn = findBtn(document, 0);
+    if (btn) { btn.click(); return 'clicked_fallback:' + btn.textContent.trim(); }
+    return 'not_found';
+}"""
 
 
 async def _check_sr_page_ok(page: object) -> None:
@@ -124,34 +360,47 @@ async def _check_sr_page_ok(page: object) -> None:
         )
 
 
-async def _fill_spl(page: object, name: str, value: str, *, confirm: bool = False) -> None:
-    """Fill a spl-input web component by its host ``name`` attribute.
+def _option_label(question: "FormQuestion", value: str) -> str:
+    """Return the display label for an option value.
 
-    Drops into the shadow root to set the value via the native HTMLInputElement
-    setter and dispatches bubbling input/change events to trigger Angular validation.
-
-    confirm=True targets the second match with the same name (confirm-email field).
-    Silently skips if the element is absent or value is empty.
+    The resolver may store either the value UUID or the label text, so both are
+    tried.  Falls back to value-as-is so we can still attempt a fill.
     """
-    if not value:
-        return
-    host = page.locator(f"spl-input[name='{name}']")  # type: ignore[attr-defined]
-    if not await host.count():
-        return
-    target = host.nth(1) if confirm else host.first
-    await target.evaluate(
-        """(el, v) => {
-            const input = el.shadowRoot && el.shadowRoot.querySelector('input');
-            if (!input) return;
-            const setter = Object.getOwnPropertyDescriptor(
-                HTMLInputElement.prototype, 'value'
-            )?.set;
-            if (setter) setter.call(input, v);
-            input.dispatchEvent(new Event('input',  { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-        }""",
-        value,
-    )
+    if not question.options:
+        return value
+    for opt in question.options:
+        if opt.value == value:
+            return opt.label
+    for opt in question.options:
+        if opt.label == value:
+            return opt.label
+    return value
+
+
+async def _fill_personal_info_async(page: object, answers: dict) -> None:
+    """Fill the SR personal info page using JS shadow-DOM traversal.
+
+    SR renders each field as ``spl-input#{dom-id}`` wrapping a native ``<input>``.
+    Playwright's ``locator.fill()`` writes the DOM value but bypasses Angular's
+    reactive form change detection — the framework never sees the change and the
+    field stays logically empty.  Using ``_FILL_BY_ID_JS`` (native property-
+    descriptor setter + bubbling events) is the only reliable approach.
+    """
+    for name, dom_id in _PERSONAL_INFO_ID_MAP.items():
+        val = str(answers.get(name, "") or "")
+        if not val:
+            continue
+        result = await page.evaluate(_FILL_BY_ID_JS, [dom_id, val])  # type: ignore[attr-defined]
+        logger.debug("SmartRecruiters: fill %r (%s) → %s", name, dom_id, result)
+
+    # Confirm-email field (try candidate IDs in order, first match wins)
+    email_val = str(answers.get("email", "") or "")
+    if email_val:
+        for confirm_id in _EMAIL_CONFIRM_IDS:
+            result = await page.evaluate(_FILL_BY_ID_JS, [confirm_id, email_val])  # type: ignore[attr-defined]
+            if not result.startswith("not_found"):
+                logger.debug("SmartRecruiters: fill confirm-email (%s) → %s", confirm_id, result)
+                break
 
 
 async def _upload_resume(page: object, resume_path: str, filename: str | None) -> None:
@@ -176,63 +425,112 @@ async def _upload_resume(page: object, resume_path: str, filename: str | None) -
         await page.wait_for_timeout(2_000)  # type: ignore[attr-defined]
 
 
-async def _click_next(page: object) -> None:
-    """Advance from personal info to the screening step.
+_CANCEL_OPEN_FORMS_JS = """() => {
+    // Cancel any open education edit forms (they block Angular validation for the main form).
+    // SR edit forms have a visible Cancel spl-button.  Close all of them before deleting.
+    var count = 0;
+    function findCancel(root, d) {
+        if (!root || d > 15) return;
+        var tag = (root.tagName||'').toLowerCase();
+        if ((tag === 'button' || tag === 'spl-button') &&
+            (root.textContent||'').trim().toLowerCase() === 'cancel') {
+            root.click(); count++;
+            return;
+        }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            findCancel(root.children[i], d+1);
+            if (root.children[i].shadowRoot) findCancel(root.children[i].shadowRoot, d+1);
+        }
+    }
+    findCancel(document, 0);
+    return count;
+}"""
 
-    No-op if no Next button is present (single-page form variant).
+
+async def _cleanup_education_async(page: object) -> None:
+    """Delete all auto-filled education entries that block the Next button.
+
+    When a resume is uploaded, SR auto-populates education entries.  Some entries
+    have an open edit form or invalid required fields that prevent Next from advancing.
+
+    Steps:
+      1. Cancel any open edit forms (they cause a form-level validation error that
+         blocks Next even when personal info is complete).
+      2. Delete all remaining education entries (each triggers a confirmation dialog).
     """
-    try:
-        btn = page.locator(_NEXT_BTN_SELECTORS).first  # type: ignore[attr-defined]
-        if await btn.count():
-            await btn.click(timeout=8_000)
-            await page.wait_for_timeout(1_500)  # type: ignore[attr-defined]
-    except Exception:
-        pass
+    # Step 1: cancel any open education edit forms
+    cancelled = await page.evaluate(_CANCEL_OPEN_FORMS_JS)  # type: ignore[attr-defined]
+    if cancelled:
+        await page.wait_for_timeout(600)
+        logger.debug("SmartRecruiters: cancelled %d open education edit form(s)", cancelled)
+
+    # Step 2: delete all entries
+    for _ in range(10):  # safety limit
+        count = await page.evaluate(_FIND_AND_CLICK_DELETE_JS)  # type: ignore[attr-defined]
+        if not count:
+            break
+        await page.wait_for_timeout(600)  # wait for dialog to appear
+        result = await page.evaluate(_CLICK_DIALOG_YES_JS)  # type: ignore[attr-defined]
+        await page.wait_for_timeout(600)  # wait for animation
+        logger.debug("SmartRecruiters: deleted education entry, dialog=%s", result)
+
+
+async def _click_next_async(page: object) -> str:
+    """Click the Next button using JS shadow-DOM traversal.
+
+    Playwright locator clicks sometimes miss because the button is outside the
+    viewport or partially obscured.  Direct JS click bypasses that limitation.
+    """
+    result = await page.evaluate(_CLICK_NEXT_BTN_JS)  # type: ignore[attr-defined]
+    logger.debug("SmartRecruiters: click Next → %s", result)
+    await page.wait_for_timeout(2_000)  # Angular route settle
+    return result  # type: ignore[return-value]
 
 
 async def _fill_screening_question(page: object, question: "FormQuestion", value: object) -> None:
-    """Fill a single screening question by field type.
+    """Fill a single screening question using JS shadow-DOM helpers.
 
-    SR renders screening components as spl-* web components with the question's
-    __OC_CONTEXT__ ID as the ``name`` attribute.  Selectors are validated on first
-    live run — add a body outerHTML debug log if any type fails to fill.
+    SR renders screening as nested web components:
+    - TEXT:   SR-QUESTION-FIELD-TEXT  → SPL-INPUT#question_{uuid}
+    - SELECT: SR-QUESTION-FIELD-SELECT → SPL-AUTOCOMPLETE#question_{uuid}
+    - RADIO:  SR-QUESTION-FIELD-RADIO  → spl-radio-group → spl-radio[label]
+
+    The question ``name`` attribute is the bare UUID from __OC_CONTEXT__; the
+    DOM element ID is ``question_{uuid}``.
     """
     q_id = question.name
     ft   = question.field_type
 
     if ft in ("input_text", "textarea"):
-        await _fill_spl(page, q_id, str(value))
-        # Fallback: plain <textarea>
-        if not await page.locator(f"spl-input[name='{q_id}']").count():  # type: ignore[attr-defined]
+        result = await page.evaluate(_FILL_BY_ID_JS, [f"question_{q_id}", str(value)])  # type: ignore[attr-defined]
+        logger.debug("SmartRecruiters: fill text %r → %s", q_id, result)
+        if result.startswith("not_found"):
+            # Plain textarea fallback
             ta = page.locator(f"textarea[name='{q_id}']")  # type: ignore[attr-defined]
             if await ta.count():
                 await ta.fill(str(value))
 
     elif ft == "multi_value_single_select":
-        target, clicked = str(value), False
-        for sel in (
-            f"spl-radio-group[name='{q_id}'] spl-radio-button[value='{target}']",
-            f"[name='{q_id}'] [value='{target}']",
-            f"label:has-text('{target}')",
-        ):
-            el = page.locator(sel).first  # type: ignore[attr-defined]
-            if await el.count():
-                await el.click(timeout=4_000)
-                clicked = True
-                break
-        if not clicked:
-            sel_el = page.locator(f"select[name='{q_id}']")  # type: ignore[attr-defined]
-            if await sel_el.count():
-                await sel_el.select_option(value=target)
+        label = _option_label(question, str(value))
+        # Try radio first (Yes/No and explicit radio groups)
+        result = await page.evaluate(_CLICK_RADIO_JS, [q_id, label])  # type: ignore[attr-defined]
+        logger.debug("SmartRecruiters: radio %r label=%r → %s", q_id, label, result)
+        if result.startswith("not_found") or result.startswith("no_radio"):
+            # Autocomplete/select dropdown
+            r2 = await page.evaluate(_FILL_AUTOCOMPLETE_JS, [q_id, label])  # type: ignore[attr-defined]
+            await page.wait_for_timeout(900)
+            r3 = await page.evaluate(_CLICK_DROPDOWN_OPTION_JS, [label])  # type: ignore[attr-defined]
+            logger.debug("SmartRecruiters: autocomplete %r → fill=%s click=%s", q_id, r2, r3)
 
     elif ft == "multi_value_multi_select":
         vals = value if isinstance(value, list) else [value]
         for v in vals:
-            for sel in (f"[name='{q_id}'] [value='{v}']", f"label:has-text('{v}')"):
-                el = page.locator(sel).first  # type: ignore[attr-defined]
-                if await el.count():
-                    await el.click(timeout=4_000)
-                    break
+            label = _option_label(question, str(v))
+            result = await page.evaluate(_CLICK_RADIO_JS, [q_id, label])  # type: ignore[attr-defined]
+            if result.startswith("not_found") or result.startswith("no_radio"):
+                r2 = await page.evaluate(_FILL_AUTOCOMPLETE_JS, [q_id, label])  # type: ignore[attr-defined]
+                await page.wait_for_timeout(900)
+                await page.evaluate(_CLICK_DROPDOWN_OPTION_JS, [label])  # type: ignore[attr-defined]
 
 
 class SmartRecruitersATSAdapter(ATSAdapter):
@@ -256,7 +554,11 @@ class SmartRecruitersATSAdapter(ATSAdapter):
 
     def get_form(self, job: dict) -> FormSpec:
         """Navigate to the apply URL and extract the form spec from __OC_CONTEXT__."""
-        return asyncio.run(self._async_get_form(job))
+        # Use get_event_loop().run_until_complete rather than asyncio.run() so that
+        # the Playwright Browser/Page objects (which have event-loop affinity) survive
+        # across multiple get_form/submit calls on the same adapter instance.
+        # asyncio.run() closes the event loop after each call, invalidating those objects.
+        return asyncio.get_event_loop().run_until_complete(self._async_get_form(job))
 
     # ------------------------------------------------------------------
     # Async implementation
@@ -354,7 +656,7 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         )
 
     def submit(self, job: dict, filled_form: "FilledForm") -> "ApplicationResult":
-        return asyncio.run(self._submit_async(job, filled_form))
+        return asyncio.get_event_loop().run_until_complete(self._submit_async(job, filled_form))
 
     async def _submit_async(self, job: dict, filled_form: "FilledForm") -> "ApplicationResult":
         from envoy.ats.schemas import ApplicationResult
@@ -364,17 +666,39 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         answers   = {fa.name: fa.value for fa in filled_form.answers}
         page      = await self._browser.get_page()
 
-        # Prefer a page that already has the SR form loaded (spl-input present).
+        # Prefer a page that already has the SR form loaded at step 1 (personal info).
         # Reloading via CDP causes a blank-page regression on the oneclick-ui SPA.
+        # We must NOT reuse a page that is already at /screening (step 2) because
+        # we need to fill personal info fields first.
         target_path = apply_url.split("?")[0]
         loaded_page = await _find_loaded_sr_page(self._browser, target_path)
         if loaded_page is not None:
             page = loaded_page
-            logger.info(
-                "SmartRecruitersATSAdapter.submit: reusing loaded SR page at %r",
-                page.url,  # type: ignore[attr-defined]
-                extra={"phase": "ats", "action": "reuse_page"},
-            )
+            loaded_url = getattr(loaded_page, "url", "")
+            if _SCREENING_URL_SIGNAL in loaded_url.lower():
+                # Page is at step 2 (/screening) — use history.back() to return to step 1.
+                # CDP goto() causes DataDome/Angular blank page on SPA re-navigation;
+                # history.back() is a SPA-internal route change and works correctly.
+                logger.info(
+                    "SmartRecruitersATSAdapter.submit: page at /screening — using history.back()",
+                    extra={"phase": "ats", "action": "navigate_step1"},
+                )
+                await page.evaluate("() => window.history.back()")  # type: ignore[attr-defined]
+                # Wait for Angular router to settle on step 1
+                try:
+                    await page.wait_for_url(  # type: ignore[attr-defined]
+                        lambda url: _SCREENING_URL_SIGNAL not in url.lower() and "smartrecruiters.com" in url.lower(),
+                        timeout=8_000,
+                    )
+                except Exception:
+                    pass  # If it didn't navigate, we'll attempt fill anyway
+                await page.wait_for_timeout(1_500)  # type: ignore[attr-defined]
+            else:
+                logger.info(
+                    "SmartRecruitersATSAdapter.submit: reusing loaded SR page at %r",
+                    page.url,  # type: ignore[attr-defined]
+                    extra={"phase": "ats", "action": "reuse_page"},
+                )
         else:
             await _navigate_to_sr_page(page, apply_url, timeout=_SUBMIT_NAV_TIMEOUT)
         await _BM.humanize(page)
@@ -385,40 +709,84 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         except Exception:
             raise ATSBlockedError(f"SmartRecruiters: SPA did not hydrate at {apply_url}")
 
-        # Personal info
-        await _fill_spl(page, "firstName",     answers.get("firstName", ""))
-        await _fill_spl(page, "lastName",      answers.get("lastName", ""))
-        await _fill_spl(page, "email",         answers.get("email", ""))
-        await _fill_spl(page, "email",         answers.get("email", ""), confirm=True)
-        await _fill_spl(page, "phoneNumber",   answers.get("phoneNumber", ""))
-        await _fill_spl(page, "web.linkedIn",  answers.get("web.linkedIn", ""))
-        await _fill_spl(page, "web.portfolio", answers.get("web.portfolio", ""))
+        # ── Step 1: Personal info ────────────────────────────────────────────
+        logger.info("SmartRecruitersATSAdapter.submit: filling personal info")
+        await _fill_personal_info_async(page, answers)
 
+        # ── Step 2: Resume upload ────────────────────────────────────────────
         if filled_form.resume_path:
+            logger.info("SmartRecruitersATSAdapter.submit: uploading resume")
             await _upload_resume(page, filled_form.resume_path, filled_form.attachment_filename)
 
-        await _click_next(page)
+        # ── Step 3: Clean up auto-filled education entries ───────────────────
+        # Resume upload prefills education rows; some have invalid required fields
+        # that disable the Next button.  Delete them all.
+        logger.info("SmartRecruitersATSAdapter.submit: cleaning up education entries")
+        await _cleanup_education_async(page)
+        await page.wait_for_timeout(800)  # type: ignore[attr-defined]
 
-        # Screening questions (all non-standard names)
-        standard_names = {q.name for q in _STANDARD_QUESTIONS}
-        for q in filled_form.form_spec.questions:
-            if q.name in standard_names:
-                continue
-            val = answers.get(q.name)
-            if val is not None:
-                await _fill_screening_question(page, q, val)
+        # ── Step 4: Navigate to screening page ──────────────────────────────
+        logger.info("SmartRecruitersATSAdapter.submit: clicking Next")
+        next_result = await _click_next_async(page)
+        if next_result == "not_found":
+            logger.warning("SmartRecruiters: Next button not found — may be single-page form")
 
-        # Submit
+        # Wait for screening route to load, watching for session-expired redirect too
         try:
-            await page.locator(_SUBMIT_BTN_SELECTORS).first.click(timeout=8_000)
+            await page.wait_for_url(  # type: ignore[attr-defined]
+                lambda url: (
+                    _SCREENING_URL_SIGNAL in url.lower()
+                    or "/session/expired" in url.lower()
+                    or any(s in url.lower() for s in _SUCCESS_URL_SIGNALS)
+                ),
+                timeout=12_000,
+            )
         except Exception:
+            pass  # Single-page form (no /screening route) — continue to submit
+
+        await _check_sr_page_ok(page)  # raises ATSSessionExpiredError if expired
+
+        current_url = getattr(page, "url", "")  # type: ignore[attr-defined]
+        on_screening = _SCREENING_URL_SIGNAL in current_url.lower()
+        logger.info(
+            "SmartRecruitersATSAdapter.submit: after Next — url=%r screening=%s",
+            current_url, on_screening,
+            extra={"phase": "ats", "action": "after_next"},
+        )
+
+        await page.wait_for_timeout(1_500)  # type: ignore[attr-defined]
+
+        # ── Step 5: Screening questions ──────────────────────────────────────
+        standard_names = {q.name for q in _STANDARD_QUESTIONS}
+        screening_qs = [q for q in filled_form.form_spec.questions if q.name not in standard_names]
+        if screening_qs and on_screening:
+            logger.info(
+                "SmartRecruitersATSAdapter.submit: filling %d screening questions",
+                len(screening_qs),
+            )
+            for q in screening_qs:
+                val = answers.get(q.name)
+                if val is not None:
+                    await _fill_screening_question(page, q, val)
+                    await page.wait_for_timeout(300)  # type: ignore[attr-defined]
+            # Verify session is still alive after filling
+            await _check_sr_page_ok(page)
+
+        # ── Step 6: Submit ───────────────────────────────────────────────────
+        logger.info("SmartRecruitersATSAdapter.submit: clicking Submit")
+        submit_result = await page.evaluate(_CLICK_SUBMIT_BTN_JS)  # type: ignore[attr-defined]
+        logger.info("SmartRecruitersATSAdapter.submit: submit_result=%r", submit_result)
+        if submit_result == "not_found":
+            current_url = getattr(page, "url", "")  # type: ignore[attr-defined]
             return ApplicationResult(
-                success=False, notes="Submit button not found", adapter="smartrecruiters"
+                success=False,
+                notes=f"Submit button not found — url={current_url}",
+                adapter="smartrecruiters",
             )
 
-        # Confirmation
+        # ── Step 7: Confirmation ─────────────────────────────────────────────
         try:
-            await page.wait_for_url(
+            await page.wait_for_url(  # type: ignore[attr-defined]
                 lambda url: any(s in url.lower() for s in _SUCCESS_URL_SIGNALS),
                 timeout=_CONFIRM_TIMEOUT,
             )
@@ -436,9 +804,10 @@ class SmartRecruitersATSAdapter(ATSAdapter):
                     extra={"phase": "ats", "action": "submit_success"},
                 )
                 return ApplicationResult(success=True, adapter="smartrecruiters")
+            current_url = getattr(page, "url", "")  # type: ignore[attr-defined]
             return ApplicationResult(
                 success=False,
-                notes="No confirmation detected after submit click",
+                notes=f"No confirmation detected after submit — url={current_url}",
                 adapter="smartrecruiters",
             )
 

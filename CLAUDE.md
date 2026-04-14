@@ -1,5 +1,10 @@
 # Job Agent — Claude Instructions
 
+## Skills
+
+- **standup** — daily standup: yesterday's commits, pipeline stats, phase priority by job count, today's priorities. Trigger: `/standup`
+  When the user types `/standup`, invoke the Skill tool with `skill: "standup"` before doing anything else.
+
 ## Project Overview
 
 Job application agent. Discovers listings, enriches company data, scores
@@ -26,6 +31,8 @@ Every new phase must have a design note added to PHASES.md (what, how, dependenc
 | Phase | Description | Priority |
 |-------|-------------|----------|
 | 2.2b.1| Ghosting Signal + Disqualifier | Normal |
+| 2.3f.1| Role Type Unknown — Investigation & Fix | Normal |
+| 2.3g  | Company Domain Resolution at Discovery | Normal |
 | 2.4   | RAG Search — Vector Embeddings | Normal |
 | 2.4a  | RAG — Daily Digest Report (Overview) | Normal |
 | 3c    | Interview Prep Kit (LLM) | Normal |
@@ -34,6 +41,7 @@ Every new phase must have a design note added to PHASES.md (what, how, dependenc
 | 4b    | Real-time Company Signals | Normal |
 | 4f    | Phone Number Format Normalisation | Normal |
 | 5d    | Interview Scheduling — Calendar Conflict Check | Low |
+| 5f    | Gmail Auth Status → Review Queue Alert | Normal |
 | 7c    | Monitoring — Answer Quality Analysis | Normal |
 | 7d    | Monitoring — Ghosting Analytics | Normal |
 | 7e    | Monitoring — Interview + Offer Conversion | Normal |
@@ -258,6 +266,7 @@ Both the alert adapter and discovery adapter for the same board must produce ide
 
 ## Constraints — Always Follow
 
+- **Commit messages must reflect actual code changes** — run `git diff --staged` and read the changed files before writing any commit message. Memory, conversation context, and prior assumptions are not a substitute for reading the diff. The source code is the truth.
 - Python 3.11+
 - Never introduce dependencies that require paid API tiers
 - Never implement ahead of the current phase

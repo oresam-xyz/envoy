@@ -911,13 +911,17 @@ class ApplicationRunner:
         return next((a for a in self._adapters if a.detect(apply_url)), None)
 
     def _get_pending_application_id(self, job_id: int) -> int | None:
-        """Return the most-recent application id in state 'pending' or 'needs_input' for job_id.
+        """Return the most-recent application id in a resumable state for job_id.
 
-        'needs_input' is included so the orchestrator can retry an existing application
-        after the user supplies answers — no new application row is created for retries.
+        States included:
+        - 'pending'        — normal start state
+        - 'needs_input'    — user supplied answers; retry without new row
+        - 'ready_to_submit' — runner crashed after state transition but before
+                              save_application_audit completed; no audit data was
+                              saved so a full re-run from the top is required
         """
         rows = self._db._conn.execute(
-            "SELECT id FROM applications WHERE job_id = ? AND state IN ('pending', 'needs_input')"
+            "SELECT id FROM applications WHERE job_id = ? AND state IN ('pending', 'needs_input', 'ready_to_submit')"
             " ORDER BY id DESC LIMIT 1",
             (job_id,),
         ).fetchone()

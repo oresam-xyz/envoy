@@ -131,6 +131,16 @@ async def reject_item(
     if row["entity_table"] == "outreach_log" and row["entity_id"]:
         db.update_outreach_status(row["entity_id"], "rejected")
 
+    # Dismissing an ats_blocked item must also reject the linked application so it
+    # doesn't remain stuck in ats_blocked state with no dashboard surface.
+    if row["type"] == "ats_blocked" and row["entity_table"] == "applications" and row["entity_id"]:
+        try:
+            db.update_application_state(int(row["entity_id"]), "rejected")
+        except Exception:
+            logger.warning(
+                "ats_blocked dismiss: could not reject app_id=%s", row["entity_id"]
+            )
+
     db.resolve_review_item(review_id, "rejected", notes=body.notes)
     return {"ok": True}
 
