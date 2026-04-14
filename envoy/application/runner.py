@@ -215,7 +215,11 @@ class ApplicationRunner:
         # 4. Fetch form → form_fetched
         logger.info("Fetching form for job_id=%s via %s", job_id, type(adapter).__name__)
         form_spec = adapter.get_form(job)
-        self._db.update_application_state(app_id, "form_fetched")
+        # Guard: if resuming from a stalled form_fetched app the state is already
+        # correct — trying to transition form_fetched → form_fetched raises ValueError.
+        _app_now = self._db.get_application(app_id)
+        if not _app_now or _app_now["state"] != "form_fetched":
+            self._db.update_application_state(app_id, "form_fetched")
 
         # 5. Resolve answers
         resolver = AnswerResolver(self._db, self._candidate, self._llm)
@@ -970,13 +974,14 @@ class ApplicationRunner:
 
         States included:
         - 'pending'        — normal start state
+        - 'form_fetched'   — stalled after get_form() before answers resolved
         - 'needs_input'    — user supplied answers; retry without new row
         - 'ready_to_submit' — runner crashed after state transition but before
                               save_application_audit completed; no audit data was
                               saved so a full re-run from the top is required
         """
         rows = self._db._conn.execute(
-            "SELECT id FROM applications WHERE job_id = ? AND state IN ('pending', 'needs_input', 'ready_to_submit')"
+            "SELECT id FROM applications WHERE job_id = ? AND state IN ('pending', 'form_fetched', 'needs_input', 'ready_to_submit')"
             " ORDER BY id DESC LIMIT 1",
             (job_id,),
         ).fetchone()

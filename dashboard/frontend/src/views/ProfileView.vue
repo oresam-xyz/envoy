@@ -83,87 +83,11 @@ interface ReviewResult {
 }
 
 const roleDescription = ref('')
-const reviewState = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
-const reviewError = ref('')
-const reviewResult = ref<ReviewResult | null>(null)
-const hasMissing = computed(() => (reviewResult.value?.missing?.length ?? 0) > 0)
 
 // Search term generation
-const searchTermState = ref<'idle' | 'loading' | 'done' | 'error'>('idle')
-const searchTermError = ref('')
 const newSearchTerm = ref('')
-const canGenerateSearchTerms = computed(() =>
-  reviewState.value === 'done' && !hasMissing.value && searchTermState.value !== 'loading'
-)
+const saveBlocked = computed(() => false)
 
-const saveBlocked = computed(() => {
-  if (!roleDescription.value.trim()) return false        // no description — allow save
-  if (reviewState.value !== 'done') return true           // description present but not reviewed
-  if (hasMissing.value) return true                       // reviewed but missing fields
-  if (searchTermState.value !== 'done') return true       // search terms not yet generated
-  return false
-})
-
-async function reviewDescription() {
-  if (!roleDescription.value.trim()) return
-  reviewState.value = 'loading'
-  reviewError.value = ''
-  reviewResult.value = null
-  // Invalidate search terms — must regenerate after re-review
-  searchTermState.value = 'idle'
-  searchTermError.value = ''
-  try {
-    const res = await fetch(`${API}/api/profile/role-description/review`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ description: roleDescription.value }),
-    })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      throw new Error((err as any).detail ?? `HTTP ${res.status}`)
-    }
-    const data: ReviewResult = await res.json()
-    reviewResult.value = data
-    reviewState.value = 'done'
-    // Apply extracted fields to profileForm (roles populated by Generate Search Terms step)
-    const ext = data.extracted
-    if (ext.locations?.length) profileForm.locations = [...ext.locations]
-    if (ext.remote_preference) profileForm.remote_ok = ext.remote_preference !== 'on_site'
-    if (ext.skills?.length) {
-      const existing = new Set(profileForm.skills as string[])
-      for (const s of ext.skills) if (!existing.has(s)) (profileForm.skills as string[]).push(s)
-    }
-    if (ext.salary_floor) profileForm.salary_floor = ext.salary_floor
-    if (ext.day_rate_min) profileForm.preferred_day_rate = ext.day_rate_min
-    if (ext.ir35_preference) profileForm.ir35_preference = ext.ir35_preference
-    if (ext.employment_types?.length) profileForm.role_types = [...ext.employment_types]
-  } catch (e: any) {
-    reviewError.value = e.message ?? 'Review failed'
-    reviewState.value = 'error'
-  }
-}
-
-async function generateSearchTerms() {
-  searchTermState.value = 'loading'
-  searchTermError.value = ''
-  try {
-    const res = await fetch(`${API}/api/profile/search-terms/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ description: roleDescription.value }),
-    })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      throw new Error((err as any).detail ?? `HTTP ${res.status}`)
-    }
-    const data = await res.json()
-    profileForm.roles = data.search_terms ?? []
-    searchTermState.value = 'done'
-  } catch (e: any) {
-    searchTermError.value = e.message ?? 'Generation failed'
-    searchTermState.value = 'error'
-  }
-}
 
 function addSearchTerm() {
   const term = newSearchTerm.value.trim()
@@ -722,90 +646,11 @@ onMounted(async () => {
             class="input w-full resize-y font-mono text-sm mb-3"
             placeholder="e.g. I'm a senior backend engineer with 8 years experience looking for remote-first or Cape Town-based roles. Open to permanent or outside-IR35 contract (6+ months). Prefer Python or Go, small team, real ownership — not enterprise ticket queues. Not interested in inside-IR35 or pure ops roles."
           />
-          <div class="flex items-center gap-3 flex-wrap">
-            <button
-              @click="reviewDescription"
-              :disabled="reviewState === 'loading' || !roleDescription.trim()"
-              class="btn-primary text-sm"
-            >
-              {{ reviewState === 'loading' ? 'Reviewing…' : 'Review' }}
-            </button>
-            <button
-              @click="generateSearchTerms"
-              :disabled="!canGenerateSearchTerms"
-              class="btn-primary text-sm"
-              :style="!canGenerateSearchTerms ? 'opacity: 0.4; cursor: not-allowed;' : ''"
-            >
-              {{ searchTermState === 'loading' ? 'Generating…' : 'Generate Search Terms' }}
-            </button>
-            <span v-if="reviewState === 'error'" class="text-sm font-mono" style="color: #e040fb;">{{ reviewError }}</span>
-            <span v-if="searchTermState === 'error'" class="text-sm font-mono" style="color: #e040fb;">{{ searchTermError }}</span>
-            <span v-if="reviewState === 'done' && !hasMissing && searchTermState === 'done'" class="text-sm font-mono" style="color: #39ff14;">All good — ready to save</span>
-            <span v-else-if="reviewState === 'done' && !hasMissing && searchTermState !== 'done'" class="text-sm font-mono" style="color: #ffab00;">Generate search terms to continue</span>
-          </div>
+          <p class="text-xs font-mono" style="color: rgba(0,229,255,0.5);">
+            Review &amp; search term generation run via MCP —
+            ask Claude to call <code style="color:#00e5ff;">setup_candidate_profile</code> after uploading a new CV.
+          </p>
 
-          <!-- Derived fields panel -->
-          <div
-            v-if="reviewResult"
-            class="mt-4 rounded border p-4"
-            style="background: rgba(0,229,255,0.04); border-color: rgba(0,229,255,0.2);"
-          >
-            <h3 class="text-xs font-cyber uppercase tracking-widest mb-3" style="color: #00e5ff;">Extracted Preferences</h3>
-
-            <div class="grid grid-cols-2 gap-x-6 gap-y-2 text-xs font-mono mb-3">
-              <div v-if="reviewResult.extracted.remote_preference">
-                <span class="text-gray-500">Remote</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.remote_preference }}</span>
-              </div>
-              <div v-if="reviewResult.extracted.locations?.length">
-                <span class="text-gray-500">Locations</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.locations.join(', ') }}</span>
-              </div>
-              <div v-if="reviewResult.extracted.seniority">
-                <span class="text-gray-500">Seniority</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.seniority }}</span>
-              </div>
-              <div v-if="reviewResult.extracted.employment_types?.length">
-                <span class="text-gray-500">Employment</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.employment_types.join(', ') }}</span>
-              </div>
-              <div v-if="reviewResult.extracted.ir35_preference">
-                <span class="text-gray-500">IR35</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.ir35_preference }}</span>
-              </div>
-              <div v-if="reviewResult.extracted.salary_floor">
-                <span class="text-gray-500">Salary floor</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.salary_floor.toLocaleString() }}</span>
-              </div>
-              <div v-if="reviewResult.extracted.day_rate_min">
-                <span class="text-gray-500">Day rate min</span>
-                <span class="ml-2 text-gray-200">{{ reviewResult.extracted.day_rate_min.toLocaleString() }}</span>
-              </div>
-            </div>
-
-            <!-- Ambiguous -->
-            <div v-if="reviewResult.ambiguous?.length" class="mt-3 pt-3 border-t" style="border-color: rgba(0,229,255,0.1);">
-              <p class="text-xs font-cyber uppercase tracking-widest text-gray-500 mb-2">Worth clarifying</p>
-              <div v-for="item in reviewResult.ambiguous" :key="item.field" class="mb-2 text-xs text-gray-400">
-                {{ item.question }}
-                <span class="text-gray-600 ml-1">(inferred: {{ item.inferred }})</span>
-              </div>
-            </div>
-
-            <!-- Missing -->
-            <div
-              v-if="reviewResult.missing?.length"
-              class="mt-3 pt-3 border-t"
-              style="border-color: rgba(224,64,251,0.2);"
-            >
-              <p class="text-xs font-cyber uppercase tracking-widest mb-3" style="color: #e040fb;">Missing Information</p>
-              <p class="text-xs text-gray-500 mb-3">Edit your description above to address these, then click Review again.</p>
-              <div v-for="item in reviewResult.missing" :key="item.field" class="mb-2 flex gap-2 items-start">
-                <span class="shrink-0 mt-0.5" style="color: #e040fb;">▸</span>
-                <span class="text-xs text-gray-300">{{ item.question }}</span>
-              </div>
-            </div>
-          </div>
         </section>
 
         <!-- Skills — display only, sourced from CV extraction + description review -->
@@ -858,15 +703,6 @@ onMounted(async () => {
           class="btn-primary w-full"
           :style="saveBlocked ? 'opacity: 0.4; cursor: not-allowed;' : ''"
         >Save Profile</button>
-        <p v-if="hasMissing" class="text-xs text-center mt-2" style="color: #e040fb;">
-          Address the missing information above before saving.
-        </p>
-        <p v-else-if="reviewState === 'done' && !hasMissing && searchTermState !== 'done'" class="text-xs text-center mt-2" style="color: #e040fb;">
-          Generate search terms before saving.
-        </p>
-        <p v-else-if="saveBlocked" class="text-xs text-center mt-2" style="color: #e040fb;">
-          Review your description before saving.
-        </p>
       </div>
 
       <!-- ============================================================ -->
@@ -1159,15 +995,9 @@ onMounted(async () => {
               <div class="flex gap-2">
                 <input v-model="profileForm.resume_path" class="input flex-1" placeholder="/home/user/resume.pdf" />
                 <button @click="browseResume" class="btn-secondary text-sm">Browse</button>
-                <button
-                  @click="extractResume"
-                  :disabled="!profileForm.resume_path || extracting"
-                  class="btn-secondary text-sm whitespace-nowrap"
-                  title="Extract structured data from the PDF via LLM"
-                >{{ extracting ? 'Extracting…' : 'Extract' }}</button>
               </div>
               <input id="resume-file-input" type="file" accept=".pdf" class="hidden" @change="onResumeSelected" />
-              <p class="text-xs text-gray-600 mt-1">After setting the path, click Extract to parse experience &amp; education for the tailored CV.</p>
+              <p class="text-xs text-gray-600 mt-1">After setting the path, run <code class="text-gray-400">extract_resume_structure</code> via MCP to parse experience &amp; education for the tailored CV.</p>
             </div>
             <div>
               <label class="block text-xs text-gray-400 mb-1">Photo <span class="text-gray-600">(headshot — embedded in tailored CV)</span></label>
@@ -1185,7 +1015,7 @@ onMounted(async () => {
         <!-- Empty state -->
         <div v-if="!resumeStructure && !resumeLoadError" class="py-12 text-center">
           <p class="text-gray-500 text-sm mb-3">No extracted resume data yet.</p>
-          <p class="text-gray-600 text-xs">Set your Resume PDF path above and click <strong class="text-gray-400">Extract</strong>.</p>
+          <p class="text-gray-600 text-xs">Set your Resume PDF path above, then ask Claude to run <code class="text-gray-400">extract_resume_structure</code> via MCP.</p>
         </div>
 
         <div v-if="resumeLoadError" class="py-8 text-center text-red-400 text-sm">{{ resumeLoadError }}</div>

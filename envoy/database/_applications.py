@@ -269,6 +269,23 @@ class _ApplicationsMixin:
             """
         ).fetchall()
 
+    def get_stalled_form_fetched_applications(self) -> list[sqlite3.Row]:
+        """Return applications stuck at 'form_fetched' state.
+
+        These arise when the runner crashes or is interrupted after get_form() but
+        before answer resolution completes.  get_applicable_jobs() filters the job
+        out (active application exists), so the retry loop must pick them up directly.
+        """
+        return self._conn.execute(
+            """
+            SELECT a.id, a.job_id, j.apply_url
+            FROM applications a
+            JOIN jobs j ON a.job_id = j.id
+            WHERE a.state = 'form_fetched'
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
+
     def update_application_state(
         self,
         application_id: int,

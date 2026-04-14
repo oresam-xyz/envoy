@@ -687,7 +687,11 @@ class SmartRecruitersATSAdapter(ATSAdapter):
             # Strategy: scan all open browser pages for one that already has
             # __OC_CONTEXT__ loaded for this publication URL.  If found, use it
             # directly.  Only fall back to goto() when no loaded page exists.
-            target_path = apply_url.split("?")[0]
+            # NOTE: apply_url is the job-listing URL (e.g. /Wise/744000...) but the
+            # form loads at the oneclick-ui URL (/oneclick-ui/company/Wise/publication/...).
+            # We must match against the oneclick-ui prefix, not the original URL.
+            _co_id, _ = _parse_sr_url(apply_url)
+            target_path = f"jobs.smartrecruiters.com/oneclick-ui/company/{_co_id}/publication"
             loaded_page = await _find_loaded_sr_page(
                 self._browser, target_path
             )
@@ -787,7 +791,8 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         # Reloading via CDP causes a blank-page regression on the oneclick-ui SPA.
         # We must NOT reuse a page that is already at /screening (step 2) because
         # we need to fill personal info fields first.
-        target_path = apply_url.split("?")[0]
+        _co_id_s, _ = _parse_sr_url(apply_url)
+        target_path = f"jobs.smartrecruiters.com/oneclick-ui/company/{_co_id_s}/publication"
         loaded_page = await _find_loaded_sr_page(self._browser, target_path)
         if loaded_page is not None:
             page = loaded_page

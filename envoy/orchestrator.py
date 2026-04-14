@@ -274,6 +274,45 @@ class Orchestrator:
             )
             return None
 
+    def force_submit_application(self, app_id: int) -> dict:
+        """Force-submit a single awaiting_approval application, bypassing per-source
+        auto_submit settings.  Intended for agent use when the sweep is being blocked
+        by a disabled per-source toggle or when debugging a specific application.
+
+        Returns {"result": "submitted" | "awaiting_approval" | "skipped", "app_id": app_id}
+        plus an optional "error" key if an unexpected exception occurred.
+        """
+        from envoy.candidate.profile import load_profile
+
+        candidate = load_profile(self._db)
+        if candidate is None:
+            return {"result": "error", "app_id": app_id, "error": "No candidate profile configured"}
+
+        # Patch the EmailATSAdapter with the candidate email before building the runner
+        _candidate_email = candidate.email
+        for a in self._adapters:
+            if hasattr(a, "_candidate_email"):
+                a._candidate_email = _candidate_email
+                break
+
+        runner = ApplicationRunner(
+            self._db,
+            candidate,
+            self._adapters,
+            None,
+            self._notifier,
+            config=self._config.limits,
+        )
+        try:
+            result = runner.submit_awaiting_approval(app_id, force=True)
+            return {"result": result, "app_id": app_id}
+        except Exception as exc:
+            logger.exception(
+                "force_submit_application failed for app_id=%s", app_id,
+                extra={"phase": "orchestrator", "action": "force_submit_error"},
+            )
+            return {"result": "error", "app_id": app_id, "error": str(exc)}
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -787,7 +826,32 @@ class Orchestrator:
                 )
                 failed += 1
 
-        # 2. pending — retry applications stalled by ATSMaintenanceError.
+        # 2. form_fetched — retry applications stalled after get_form() but before
+        # answer resolution. Same visibility problem as pending stalls.
+        for app_row in self._db.get_stalled_form_fetched_applications():
+            app_id = app_row["id"]
+            job_id = app_row["job_id"]
+            try:
+                logger.info(
+                    "Retrying stalled form_fetched application",
+                    extra={"phase": "orchestrator", "action": "retry_form_fetched", "app_id": app_id, "job_id": job_id},
+                )
+                result = runner.run(job_id)
+                logger.info(
+                    "Stalled form_fetched retry result",
+                    extra={"phase": "orchestrator", "action": "retry_form_fetched_result", "job_id": job_id, "result": result},
+                )
+                retried += 1
+            except Exception:
+                logger.exception(
+                    "Stalled form_fetched retry failed for app_id=%s job_id=%s",
+                    app_id,
+                    job_id,
+                    extra={"phase": "orchestrator", "action": "retry_form_fetched_error"},
+                )
+                failed += 1
+
+        # 3. pending — retry applications stalled by ATSMaintenanceError.
         # get_applicable_jobs() filters out jobs that already have an application row,
         # so these would never be retried by _apply_to_candidates().
         for app_row in self._db.get_stalled_pending_applications():

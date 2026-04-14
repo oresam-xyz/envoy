@@ -27,6 +27,13 @@ Query:
   approve_application   — advance awaiting_approval → submitted (manual-submit adapters)
   reject_application    — reject an application (duplicate removal, dismissal, etc.)
 
+Candidate profile:
+  setup_candidate_profile   — one-shot onboarding from CV: resume structure + role prefs + search terms
+
+Admin / recovery:
+  force_submit_application  — force-submit one awaiting_approval app (bypasses per-source toggle)
+  reset_stalled_application — reset a stuck app back to pending for retry
+
 Settings:
   get_settings          — read all settings
   set_setting           — update one setting
@@ -321,9 +328,13 @@ async def run_scoring(force: bool = False) -> dict:
 async def run_cycle(steps: list[str] | None = None) -> dict:
     """Run a full orchestrator cycle, or a subset of steps.
 
-    Valid steps: discovery, scoring, apply, pph_notify,
+    Valid steps: discovery, scoring, apply, retry, pph_notify,
                  hn_contact_lookup, hn_outreach_drafts.
     Omit steps to run everything.
+
+    - "apply"  → _apply_to_candidates (new jobs, subject to daily cap)
+    - "retry"  → _retry_needs_input (stalled pending/form_fetched/needs_input, NOT
+                  subject to daily cap) + sweep awaiting_approval
 
     Agent-mode workflow (set scoring.mode = "agent" via set_setting first):
       1. run_discovery()
@@ -338,7 +349,7 @@ async def run_cycle(steps: list[str] | None = None) -> dict:
     as it sets up browser automation and all ATS adapters.
     """
     # Translate public aliases to internal stage names.
-    _ALIASES = {"apply": "applying"}
+    _ALIASES = {"apply": "applying", "retry": "retry"}
     orch = get_orchestrator()
     step_set = {_ALIASES.get(s, s) for s in steps} if steps else None
     return await asyncio.to_thread(orch.run_once, step_set)
@@ -818,6 +829,219 @@ async def get_recent_runs(limit: int = 10) -> list[dict]:
 # ---------------------------------------------------------------------------
 # Settings tools
 # ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def force_submit_application(app_id: int) -> dict:
+    """Force-submit a single awaiting_approval application, bypassing per-source
+    auto_submit settings and the global auto_submit_enabled toggle.
+
+    Use this when the normal sweep is blocked (per-source toggle off, or you want
+    to debug why a specific application is not being submitted).
+
+    Returns {"result": "submitted" | "awaiting_approval" | "skipped" | "error",
+             "app_id": app_id} — "awaiting_approval" means get_form() or submit()
+    failed transiently; "skipped" means the adapter does not support auto-submit;
+    "error" means an unexpected exception occurred (see "error" key for message).
+    """
+    orch = get_orchestrator()
+    return await asyncio.to_thread(orch.force_submit_application, app_id)
+
+
+@mcp.tool()
+async def reset_stalled_application(app_id: int) -> dict:
+    """Reset a stalled application back to 'pending' so the retry loop can reprocess it.
+
+    Accepted source states: form_fetched, needs_input, unknown_ats, ats_blocked.
+    Rejects apps already in terminal states (submitted, rejected, offer_received) or
+    in pending/ready_to_submit/awaiting_approval (not stalled — use run_cycle instead).
+
+    Use this when an application is stuck and cannot be advanced by run_cycle alone,
+    e.g. after a browser crash left it at form_fetched, or after dismissing an ats_blocked
+    item that you want to retry fresh.
+    """
+    _RESETTABLE = frozenset({"form_fetched", "needs_input", "unknown_ats", "ats_blocked"})
+
+    def _reset():
+        _, db = get_config_and_db()
+        row = db.get_application(app_id)
+        if row is None:
+            return {"reset": False, "app_id": app_id, "error": f"Application {app_id} not found"}
+        current = row["state"] or "pending"
+        if current not in _RESETTABLE:
+            return {
+                "reset": False,
+                "app_id": app_id,
+                "error": f"Cannot reset from state {current!r} — only {sorted(_RESETTABLE)} are resettable",
+            }
+        db._conn.execute("UPDATE applications SET state = 'pending' WHERE id = ?", (app_id,))
+        db._conn.commit()
+        return {"reset": True, "app_id": app_id, "previous_state": current, "new_state": "pending"}
+
+    return await asyncio.to_thread(_reset)
+
+
+@mcp.tool()
+async def setup_candidate_profile(
+    structured: dict,
+    role_description: str,
+    extracted: dict,
+    search_terms: list[str],
+) -> dict:
+    """One-shot candidate onboarding from a CV — replaces all three Groq-powered steps.
+
+    In agent mode the LLM client is disabled.  Claude should call this tool after
+    reading the CV and synthesising all outputs in a single pass.
+
+    How to use
+    ----------
+    1. Fetch the resume PDF text:
+         - Read profile.resume_path from get_settings() or GET /api/profile
+         - Extract text with pdfplumber (or read the raw file bytes and parse)
+    2. From the text, produce all four arguments below and call this tool once.
+
+    Arguments
+    ---------
+    structured : dict
+        Parsed resume.  Schema:
+        {
+          "name": str, "title": str, "email": str,
+          "phone": str|null, "location": str|null,   # location = "City, Country"
+          "portfolio_url": str|null, "summary": str,
+          "experience": [
+            {"company": str, "role": str,
+             "start": str,           # month/year, e.g. "Mar 2023"
+             "end": str|null,        # null = current role
+             "context": str|null, "bullets": [str]}
+          ],
+          "education": [
+            {"degree": str, "institution": str, "year": str|null}
+          ]
+        }
+        Rules: copy text verbatim; start/end are month+year only; education = formal
+        qualifications only (degrees, diplomas, accredited certs).
+
+    role_description : str
+        2-5 sentence paragraph synthesised from the CV describing the candidate's
+        target roles, seniority, stack, remote preference, and what they want to avoid.
+        This is stored as profile.role_description and shown to the scoring system.
+
+    extracted : dict
+        Preferences parsed from role_description.  Schema:
+        {
+          "remote_preference": "remote_only"|"remote_first"|"hybrid"|"on_site"|"flexible"|null,
+          "locations":         [str],   # preferred cities/regions
+          "employment_types":  [str],   # "permanent"|"contract"|"contract_to_hire"|"freelance"
+          "skills":            [str],   # tech stack mentioned
+          "salary_floor":      int|null,
+          "ir35_preference":   "outside_only"|"either"|null,
+          "seniority":         str|null
+        }
+
+    search_terms : list[str]
+        10-25 job-board query titles (not technologies).  Cover the candidate's explicit
+        roles, resume titles, synonyms, specialist titles inferred from stack, and both
+        base and senior variants if 3+ years experience.
+
+    Returns
+    -------
+    {"saved": true, "profile_fields_updated": [...]}
+    """
+    return await asyncio.to_thread(
+        _setup_candidate_profile_sync, structured, role_description, extracted, search_terms
+    )
+
+
+def _setup_candidate_profile_sync(
+    structured: dict,
+    role_description: str,
+    extracted: dict,
+    search_terms: list[str],
+) -> dict:
+    from pydantic import ValidationError
+
+    from envoy.candidate.profile import CandidateProfile, load_profile, save_profile
+    from envoy.resume.extractor import map_to_profile_fields
+
+    _, db = get_config_and_db()
+    existing_raw = db.load_candidate_profile() or {}
+
+    # --- 1. Education filter (same rules as extract_structure()) ---
+    _QUAL_KEYWORDS = (
+        "certificate", "certification", "diploma", "degree", "bachelor", "master",
+        "honours", "phd", "doctorate", "matric", "bsc", "ba ", "bcom", "beng",
+    )
+    _INSTITUTION_KEYWORDS = (
+        "university", "college", "institute", "academy", "school",
+        "microsoft", "google", "aws", "coursera", "comptia", "think 360",
+    )
+    cleaned_education = []
+    for entry in structured.get("education") or []:
+        degree = (entry.get("degree") or "").strip()
+        institution = (entry.get("institution") or "").strip()
+        if not degree or degree.startswith("("):
+            continue
+        if institution and "." in institution and " " not in institution.split(".")[0]:
+            continue
+        has_qual = any(k in degree.lower() for k in _QUAL_KEYWORDS)
+        has_inst = any(k in institution.lower() for k in _INSTITUTION_KEYWORDS)
+        if not has_qual and not has_inst:
+            continue
+        cleaned_education.append(entry)
+    structured = {**structured, "education": cleaned_education}
+
+    # --- 2. Save resume structure ---
+    db.save_resume_structured(structured)
+
+    # --- 3. Build profile updates from resume via map_to_profile_fields ---
+    profile = load_profile(db)
+    resume_path = (profile.resume_path if profile else None) or existing_raw.get("resume_path")
+    profile_updates = map_to_profile_fields(
+        structured,
+        existing_profile=existing_raw,
+        resume_path=resume_path,
+    )
+
+    # --- 4. Overlay role_description ---
+    profile_updates["role_description"] = role_description.strip()
+
+    # --- 5. Overlay extracted preferences (always write — these come from the description) ---
+    remote_pref = extracted.get("remote_preference")
+    if remote_pref is not None:
+        profile_updates["remote_ok"] = remote_pref != "on_site"
+
+    if extracted.get("locations"):
+        profile_updates["locations"] = list(extracted["locations"])
+
+    if extracted.get("employment_types"):
+        profile_updates["role_types"] = list(extracted["employment_types"])
+
+    if extracted.get("salary_floor"):
+        profile_updates["salary_floor"] = int(extracted["salary_floor"])
+
+    if extracted.get("ir35_preference"):
+        profile_updates["ir35_preference"] = extracted["ir35_preference"]
+
+    # Merge skills (union with existing)
+    if extracted.get("skills"):
+        existing_skills = set(existing_raw.get("skills") or [])
+        merged_skills = list(existing_skills | set(extracted["skills"]))
+        profile_updates["skills"] = merged_skills
+
+    # --- 6. Search terms → roles (always override) ---
+    if search_terms:
+        profile_updates["roles"] = list(search_terms)
+
+    # --- 7. Save merged profile ---
+    merged = {**existing_raw, **profile_updates}
+    try:
+        merged_profile = CandidateProfile.model_validate(merged)
+        save_profile(db, merged_profile)
+    except ValidationError as exc:
+        logger.warning("setup_candidate_profile: profile merge failed: %s", exc)
+        profile_updates = {}
+
+    return {"saved": True, "profile_fields_updated": sorted(profile_updates.keys())}
+
 
 @mcp.tool()
 async def get_settings() -> dict:
