@@ -108,7 +108,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | UP    | Upwork Discovery + ATS Adapter         | Complete  | —        |
 | DC    | Data Controls — Backup + Delete      | Complete    | —        |
 | HM    | Hitmarker Discovery Adapter          | Complete    | —        |
-| 12    | MCP-first Pipeline — Groq Removal    | Pending     | Normal   |
+| 12    | MCP-first Pipeline — Groq Removal    | Complete    | —        |
 | META  | Migrate task tracking to Linear      | Pending     | Low      |
 
 Always check this table before starting work. Do not implement ahead of the

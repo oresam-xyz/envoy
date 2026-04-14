@@ -45,6 +45,15 @@ class _ApplicationsMixin:
     if TYPE_CHECKING:
         _conn: sqlite3.Connection
 
+    # States that are considered "active" — a second application must not be
+    # created for the same job while one of these is outstanding.
+    # Includes 'submitted' so a re-run after a successful submission doesn't
+    # create a phantom duplicate (mirrors the 4406 case).
+    _ACTIVE_STATES = frozenset({
+        "pending", "form_fetched", "needs_input", "ready_to_submit",
+        "awaiting_approval", "submitted",
+    })
+
     def create_application(
         self,
         job_id: int,
@@ -55,9 +64,27 @@ class _ApplicationsMixin:
         adapter_used: str | None = None,
         notes: str | None = None,
     ) -> int:
-        """Create a new application record. Returns the application id."""
+        """Create a new application record. Returns the application id.
+
+        Idempotent: if an active application (pending / form_fetched /
+        needs_input / ready_to_submit / awaiting_approval) already exists for
+        this job_id, its id is returned without creating a duplicate row.
+        This guards against concurrent orchestrator cycles both calling
+        create_application for the same job before either has committed.
+        """
         if status not in VALID_STATUSES:
             raise ValueError(f"Invalid status: {status!r}. Must be one of {VALID_STATUSES}")
+
+        # Safety net: return the existing active app rather than creating a duplicate.
+        placeholders = ",".join("?" * len(self._ACTIVE_STATES))
+        existing = self._conn.execute(
+            f"SELECT id FROM applications WHERE job_id = ? AND state IN ({placeholders})"
+            " ORDER BY id DESC LIMIT 1",
+            (job_id, *self._ACTIVE_STATES),
+        ).fetchone()
+        if existing:
+            return existing["id"]
+
         now = _now()
         cur = self._conn.execute(
             """

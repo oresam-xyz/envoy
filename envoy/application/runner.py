@@ -425,13 +425,13 @@ class ApplicationRunner:
             self._db.update_application_state(app_id, "ready_to_submit")
             self._db.save_application_audit(app_id, filled, _tailored_cv)
             self._db.update_application_state(app_id, "awaiting_approval")
+            # Mark as agent-approved so the sweep can pick it up for auto-submit.
+            self._db.set_agent_approved(app_id)
 
             # Auto-submit if the adapter supports it and the setting is on.
             # ATSBlockedError propagates to outer run() → ats_blocked handling.
             # Any other exception is caught here: application stays at awaiting_approval
             # and Discord already fired the awaiting_approval ping above.
-            # All submissions go through the sweep after Claude calls prepare_application().
-            # agent_approved_at is always NULL for freshly prepped apps.
             auto_submit_on = False
             if adapter.can_auto_submit and auto_submit_on:
                 try:
@@ -758,7 +758,7 @@ class ApplicationRunner:
 
         if not force:
             # Only sweep apps that Claude has explicitly prepared via prepare_application().
-            if app_row.get("agent_approved_at") is None:
+            if app_row["agent_approved_at"] is None:
                 return "skipped"
             source = job.get("source", "")
             settings = self._db.get_settings()

@@ -240,6 +240,11 @@ class Orchestrator:
         # Orchestrator run tracker — writes stage transitions to orchestrator_runs table
         self._tracker = _OrchestratorTracker(db.path)
 
+        # Mutex: only one cycle may run at a time. Prevents duplicate applications when
+        # the MCP run_cycle tool and the daemon (or two MCP calls) overlap and both call
+        # get_applicable_jobs before either has committed any create_application rows.
+        self._run_lock = threading.Lock()
+
     # ------------------------------------------------------------------
     # Initialisation helpers
     # ------------------------------------------------------------------
@@ -278,17 +283,32 @@ class Orchestrator:
 
         Pass ``steps`` to run only specific stages, e.g. ``{"scoring"}``.
         ``None`` (default) runs all stages.
+
+        Serialised by ``_run_lock``: if a cycle is already in progress (e.g.
+        the MCP run_cycle tool fires while the daemon is mid-cycle, or two MCP
+        calls overlap), the second caller blocks until the first finishes rather
+        than racing to create duplicate application rows.
         """
-        logger.info(
-            "Cycle start",
-            extra={"phase": "orchestrator", "action": "cycle_start", "steps": sorted(steps) if steps else "all"},
-        )
-        summary = self._run_cycle(steps=steps)
-        logger.info(
-            "Cycle complete",
-            extra={"phase": "orchestrator", "action": "cycle_complete", **summary},
-        )
-        return summary
+        acquired = self._run_lock.acquire(blocking=True, timeout=300)
+        if not acquired:
+            logger.warning(
+                "run_once: could not acquire run lock within 300 s — another cycle may be stuck",
+                extra={"phase": "orchestrator", "action": "lock_timeout"},
+            )
+            return {"error": "lock_timeout"}
+        try:
+            logger.info(
+                "Cycle start",
+                extra={"phase": "orchestrator", "action": "cycle_start", "steps": sorted(steps) if steps else "all"},
+            )
+            summary = self._run_cycle(steps=steps)
+            logger.info(
+                "Cycle complete",
+                extra={"phase": "orchestrator", "action": "cycle_complete", **summary},
+            )
+            return summary
+        finally:
+            self._run_lock.release()
 
     def run_daemon(self, steps: set[str] | None = None) -> None:
         """Loop continuously until SIGTERM or SIGINT."""

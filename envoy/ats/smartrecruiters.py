@@ -119,15 +119,6 @@ _EMAIL_CONFIRM_IDS = ("confirm-email-input", "email-confirmation-input", "emailC
 
 _FILL_BY_ID_JS = """(args) => {
     var el_id = args[0], value = args[1];
-    function fb(root, id, d) {
-        if (!root || d > 15) return null;
-        if (root.id === id) return root;
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            var f = fb(root.children[i], id, d+1); if (f) return f;
-            if (root.children[i].shadowRoot) { f = fb(root.children[i].shadowRoot, id, d+1); if (f) return f; }
-        }
-        return null;
-    }
     function fi(root, d) {
         if (!root || d > 12) return null;
         if (root.tagName === 'INPUT') return root;
@@ -139,10 +130,23 @@ _FILL_BY_ID_JS = """(args) => {
         }
         return null;
     }
-    var host = fb(document, el_id);
+    // getElementById bypasses depth limits — works for personal info IDs.
+    // Screening question IDs (question_{uuid}) live inside sr-screening-questions-form.shadowRoot
+    // and are invisible to document.getElementById(); fall back to querying the shadow root.
+    var host = document.getElementById(el_id);
+    if (!host) {
+        var srForm = document.querySelector('sr-screening-questions-form');
+        if (srForm && srForm.shadowRoot) {
+            host = srForm.shadowRoot.getElementById
+                ? srForm.shadowRoot.getElementById(el_id)
+                : srForm.shadowRoot.querySelector('#' + el_id);
+        }
+    }
     if (!host) return 'not_found:' + el_id;
     var input = fi(host);
     if (!input) return 'no_input:' + host.tagName + '#' + host.id;
+    // Scroll into view — inputs above the viewport may not receive Angular change events.
+    host.scrollIntoView({behavior: 'instant', block: 'nearest'});
     var pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
     if (pd && pd.set) pd.set.call(input, value);
     input.dispatchEvent(new Event('input',  {bubbles:true}));
@@ -189,87 +193,118 @@ _CLICK_NEXT_BTN_JS = """() => {
 }"""
 
 _CLICK_DIALOG_YES_JS = """() => {
-    function findBtn(root, text, d) {
-        if (!root || d > 15) return null;
-        if (root.tagName === 'BUTTON' && (root.textContent||'').trim().toLowerCase() === text) return root;
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            var f = findBtn(root.children[i], text, d+1); if (f) return f;
-            if (root.children[i].shadowRoot) { f = findBtn(root.children[i].shadowRoot, text, d+1); if (f) return f; }
+    // Confirm delete dialog — find the Yes/Delete/Confirm button.
+    // Use querySelectorAll to avoid depth limit on Angular component trees.
+    var found = null;
+    var targets = ['yes', 'delete', 'confirm', 'remove'];
+    document.querySelectorAll('spl-button, button').forEach(function(el) {
+        if (found) return;
+        var t = (el.textContent||'').trim().toLowerCase();
+        for (var i = 0; i < targets.length; i++) {
+            if (t === targets[i]) { found = el; return; }
         }
-        return null;
-    }
-    var btn = findBtn(document, 'yes', 0);
-    if (btn) { btn.click(); return 'yes_clicked'; }
-    return 'no_dialog';
+    });
+    if (!found) return 'no_dialog';
+    var shadow = found.shadowRoot;
+    var inner = shadow && shadow.querySelector('button');
+    if (inner) { inner.click(); } else { found.click(); }
+    return 'clicked:' + (found.textContent||'').trim();
 }"""
 
 _FIND_AND_CLICK_DELETE_JS = """() => {
-    var results = [];
-    function findAll(root, d) {
-        if (!root || d > 15) return;
-        var tag = (root.tagName||'').toLowerCase();
-        if (tag === 'button' || tag === 'spl-button') {
-            var label = (root.getAttribute('aria-label')||'').toLowerCase();
-            var test  = (root.getAttribute('data-test')||'').toLowerCase();
-            var text  = (root.textContent||'').trim().toLowerCase();
-            if (label.indexOf('delete') >= 0 || test.indexOf('delete') >= 0 ||
-                test.indexOf('remove') >= 0 || text === 'delete' || text === 'remove') {
-                results.push(root);
-            }
+    // Find and click ONE delete button (education or experience entry).
+    // data-test='education-entry-delete' / 'experience-entry-delete' confirmed via live DOM inspection.
+    // Clicks only the first match so each deletion can be confirmed before the next.
+    var found = null;
+    document.querySelectorAll('spl-button').forEach(function(el) {
+        if (found) return;
+        var dt   = (el.getAttribute('data-test')||'').toLowerCase();
+        var aria = (el.getAttribute('aria-label')||'').toLowerCase();
+        var text = (el.textContent||'').trim().toLowerCase();
+        if (dt.indexOf('delete') >= 0 || dt.indexOf('remove') >= 0 ||
+            aria.indexOf('delete') >= 0 || text === 'delete' || text === 'remove') {
+            found = el;
         }
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            findAll(root.children[i], d+1);
-            if (root.children[i].shadowRoot) findAll(root.children[i].shadowRoot, d+1);
-        }
-    }
-    findAll(document, 0);
-    results.forEach(function(btn) { btn.click(); });
-    return results.length;
+    });
+    if (!found) return 0;
+    var shadow = found.shadowRoot;
+    var inner = shadow && shadow.querySelector('button');
+    if (inner) { inner.click(); } else { found.click(); }
+    return 1;
 }"""
 
 _CLICK_RADIO_JS = """(args) => {
     var q_id = args[0], label_text = args[1];
-    function fb(root, id, d) {
-        if (!root || d > 15) return null;
-        if (root.id === id) return root;
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            var f = fb(root.children[i], id, d+1); if (f) return f;
-            if (root.children[i].shadowRoot) { f = fb(root.children[i].shadowRoot, id, d+1); if (f) return f; }
-        }
-        return null;
+    // SR radio questions: spl-radio elements are light-DOM children of spl-radio-group, which lives
+    // inside sr-question-field-radio (in sr-screening-questions-form.shadowRoot).
+    // Radio questions do NOT get id="question_{uuid}" on their container — only autocomplete/input
+    // questions do. Fallback: find the first sr-question-field-radio whose spl-radio-group is
+    // still unfilled (value='') and that contains a radio matching our target label.
+    var srForm = document.querySelector('sr-screening-questions-form');
+    var srRoot = srForm && srForm.shadowRoot;
+
+    // Step 1: try UUID-based lookup (works for autocomplete-rendered selects that have an ID)
+    var host = null;
+    if (srRoot) {
+        host = srRoot.getElementById
+            ? srRoot.getElementById('question_' + q_id)
+            : srRoot.querySelector('#question_' + q_id);
     }
-    function findRadio(root, label, d) {
-        if (!root || d > 15) return null;
-        var tag = (root.tagName||'').toLowerCase();
-        if (tag === 'spl-radio' || tag === 'spl-radio-button') {
-            var lbl = (root.getAttribute('label') || root.getAttribute('value') || root.textContent||'').trim().toLowerCase();
-            if (lbl === label.toLowerCase()) return root;
+    if (!host) host = document.getElementById('question_' + q_id);
+
+    var label_lower = label_text.toLowerCase();
+
+    // Step 2: if no UUID match, scan all sr-question-field-radio elements and find the one
+    // that (a) contains our target label AND (b) whose radio group isn't already filled.
+    // This avoids needing an external counter — each fill operation marks that group as done.
+    if (!host && srRoot) {
+        var containers = srRoot.querySelectorAll('sr-question-field-radio');
+        var foundUnfilled = false;
+        for (var ci = 0; ci < containers.length; ci++) {
+            var c = containers[ci];
+            // Check if this container has a radio option matching our label
+            var radioEls = c.querySelectorAll('spl-radio, spl-radio-button');
+            for (var ri = 0; ri < radioEls.length; ri++) {
+                var lbl = (radioEls[ri].getAttribute('label') || radioEls[ri].getAttribute('value') || '').trim().toLowerCase();
+                if (lbl === label_lower || lbl.indexOf(label_lower) === 0) {
+                    // Prefer unfilled groups (value='') over already-filled ones.
+                    var group = c.querySelector('spl-radio-group');
+                    var groupVal = group && group.getAttribute('value');
+                    if (!groupVal || groupVal === '') {
+                        host = c;
+                        foundUnfilled = true;
+                        break;  // stop searching in this container
+                    }
+                    // Group already has a value — keep as fallback but continue searching
+                    if (!host) host = c;
+                }
+            }
+            if (foundUnfilled) break;  // only exit outer loop when we found an unfilled group
         }
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            var f = findRadio(root.children[i], label, d+1); if (f) return f;
-            if (root.children[i].shadowRoot) { f = findRadio(root.children[i].shadowRoot, label, d+1); if (f) return f; }
-        }
-        return null;
     }
-    var host = fb(document, 'question_' + q_id);
     if (!host) return 'not_found:' + q_id;
-    var radio = findRadio(host, label_text, 0);
+
+    // Step 3: find and click the spl-radio matching label_text
+    var radioEls = host.querySelectorAll('spl-radio, spl-radio-button');
+    var radio = null;
+    for (var i = 0; i < radioEls.length; i++) {
+        var el = radioEls[i];
+        var lbl = (el.getAttribute('label') || el.getAttribute('value') || el.textContent||'').trim().toLowerCase();
+        if (lbl === label_lower || lbl.indexOf(label_lower) === 0) { radio = el; break; }
+    }
     if (!radio) return 'no_radio:' + label_text;
+    // Scroll into view — elements above the viewport ignore JS clicks (Angular event binding
+    // only fires when the element is in the composed document, which requires visibility).
+    radio.scrollIntoView({behavior: 'instant', block: 'center'});
     radio.click();
-    return 'clicked';
+    // Also dispatch change on the parent spl-radio-group to ensure Angular picks it up
+    var group = radio.closest('spl-radio-group');
+    if (group) group.dispatchEvent(new Event('change', {bubbles:true}));
+    return 'clicked:' + (radio.getAttribute('label') || radio.getAttribute('value') || '?');
 }"""
 
 _FILL_AUTOCOMPLETE_JS = """(args) => {
     var q_id = args[0], label_text = args[1];
-    function fb(root, id, d) {
-        if (!root || d > 15) return null;
-        if (root.id === id) return root;
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            var f = fb(root.children[i], id, d+1); if (f) return f;
-            if (root.children[i].shadowRoot) { f = fb(root.children[i].shadowRoot, id, d+1); if (f) return f; }
-        }
-        return null;
-    }
     function fi(root, d) {
         if (!root || d > 12) return null;
         if (root.tagName === 'INPUT') return root;
@@ -280,10 +315,22 @@ _FILL_AUTOCOMPLETE_JS = """(args) => {
         }
         return null;
     }
-    var host = fb(document, 'question_' + q_id);
+    // Screening question elements live inside sr-screening-questions-form.shadowRoot;
+    // document.getElementById() cannot pierce shadow roots — fall back to shadow root query.
+    var host = document.getElementById('question_' + q_id);
+    if (!host) {
+        var srForm = document.querySelector('sr-screening-questions-form');
+        if (srForm && srForm.shadowRoot) {
+            host = srForm.shadowRoot.getElementById
+                ? srForm.shadowRoot.getElementById('question_' + q_id)
+                : srForm.shadowRoot.querySelector('#question_' + q_id);
+        }
+    }
     if (!host) return 'not_found:' + q_id;
     var input = fi(host);
     if (!input) return 'no_input';
+    // Scroll into view — autocomplete inputs above viewport don't open their dropdowns properly.
+    host.scrollIntoView({behavior: 'instant', block: 'nearest'});
     input.focus();
     var pd = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
     if (pd && pd.set) pd.set.call(input, label_text);
@@ -294,21 +341,65 @@ _FILL_AUTOCOMPLETE_JS = """(args) => {
 
 _CLICK_DROPDOWN_OPTION_JS = """(args) => {
     var label_text = (args[0]||'').toLowerCase();
-    function findOpt(root, d) {
-        if (!root || d > 15) return null;
+    var q_id      = args[1] || null;  // optional: UUID of the question whose dropdown is open
+
+    function textMatches(el, lbl) {
+        var t = (el.textContent||el.getAttribute('label')||el.getAttribute('value')||'').trim().toLowerCase();
+        return t.indexOf(lbl) >= 0 || lbl.indexOf(t) >= 0 && t.length > 5;
+    }
+    function findOption(root, d) {
+        if (!root || d > 8) return null;
         var tag = (root.tagName||'').toLowerCase();
-        if (tag === 'spl-dropdown-option' || tag === 'li') {
-            var t = (root.textContent||root.getAttribute('label')||'').trim().toLowerCase();
-            if (t === label_text || t.indexOf(label_text) === 0) return root;
-        }
+        // spl-select-option: SR's primary option element (inside spl-autocomplete dropdown)
+        // spl-dropdown-option, li[role=option]: other SR variants
+        if ((tag === 'spl-select-option' || tag === 'spl-dropdown-option' || tag === 'li') && textMatches(root, label_text)) return root;
         for (var i = 0; i < (root.children||[]).length; i++) {
-            var f = findOpt(root.children[i], d+1); if (f) return f;
-            if (root.children[i].shadowRoot) { f = findOpt(root.children[i].shadowRoot, d+1); if (f) return f; }
+            var f = findOption(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findOption(root.children[i].shadowRoot, d+1); if (f) return f; }
         }
         return null;
     }
-    var opt = findOpt(document, 0);
-    if (opt) { opt.click(); return 'clicked:' + opt.textContent.trim(); }
+    function findFirstOption(root, d) {
+        // Fallback: return the first spl-select-option or spl-dropdown-option regardless of text
+        if (!root || d > 8) return null;
+        var tag = (root.tagName||'').toLowerCase();
+        if (tag === 'spl-select-option' || tag === 'spl-dropdown-option') return root;
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = findFirstOption(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = findFirstOption(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+
+    // Strategy 1: document light DOM (portals rendered to document.body)
+    var opt = findOption(document.body, 0);
+    if (opt) { opt.scrollIntoView({behavior:'instant',block:'nearest'}); opt.click(); return 'clicked_portal:' + opt.textContent.trim().substring(0,60); }
+
+    // Strategy 2: search inside the specific spl-autocomplete shadow root (q_id-based)
+    var targetShadow = null;
+    if (q_id) {
+        var srForm = document.querySelector('sr-screening-questions-form');
+        var srRoot = srForm && srForm.shadowRoot;
+        var host = srRoot && srRoot.querySelector('#question_' + q_id);
+        if (host && host.shadowRoot) targetShadow = host.shadowRoot;
+    }
+    if (targetShadow) {
+        var opt2 = findOption(targetShadow, 0) || findFirstOption(targetShadow, 0);
+        if (opt2) { opt2.scrollIntoView({behavior:'instant',block:'nearest'}); opt2.click(); return 'clicked_shadow:' + opt2.textContent.trim().substring(0,60); }
+    }
+
+    // Strategy 3: scan all open autocomplete shadows in the screening form
+    var srForm3 = document.querySelector('sr-screening-questions-form');
+    var srRoot3 = srForm3 && srForm3.shadowRoot;
+    if (srRoot3) {
+        var candidates = srRoot3.querySelectorAll('spl-autocomplete, spl-multiselect-autocomplete');
+        for (var i = 0; i < candidates.length; i++) {
+            if (candidates[i].shadowRoot) {
+                var opt3 = findOption(candidates[i].shadowRoot, 0) || findFirstOption(candidates[i].shadowRoot, 0);
+                if (opt3) { opt3.scrollIntoView({behavior:'instant',block:'nearest'}); opt3.click(); return 'clicked_scan:' + opt3.textContent.trim().substring(0,60); }
+            }
+        }
+    }
     return 'not_found:' + label_text;
 }"""
 
@@ -343,6 +434,15 @@ _CLICK_SUBMIT_BTN_JS = """() => {
     var btn = findBtn(document, 0);
     if (btn) { btn.click(); return 'clicked_fallback:' + btn.textContent.trim(); }
     return 'not_found';
+}"""
+
+
+_IS_PRIVACY_CHECKED_JS = """() => {
+    var el = document.querySelector('spl-checkbox');
+    if (!el) return null;
+    var shadow = el.shadowRoot;
+    var inp = shadow && shadow.querySelector('input[type=checkbox]');
+    return inp ? inp.checked : null;
 }"""
 
 
@@ -426,23 +526,19 @@ async def _upload_resume(page: object, resume_path: str, filename: str | None) -
 
 
 _CANCEL_OPEN_FORMS_JS = """() => {
-    // Cancel any open education edit forms (they block Angular validation for the main form).
-    // SR edit forms have a visible Cancel spl-button.  Close all of them before deleting.
+    // Cancel any open education/experience edit forms (they block Angular validation).
+    // Use querySelectorAll — recursive traversal misses elements deep in Angular trees.
     var count = 0;
-    function findCancel(root, d) {
-        if (!root || d > 15) return;
-        var tag = (root.tagName||'').toLowerCase();
-        if ((tag === 'button' || tag === 'spl-button') &&
-            (root.textContent||'').trim().toLowerCase() === 'cancel') {
-            root.click(); count++;
-            return;
+    document.querySelectorAll('spl-button').forEach(function(el) {
+        var text = (el.textContent||'').trim().toLowerCase();
+        var aria = (el.getAttribute('aria-label')||'').toLowerCase();
+        if (text === 'cancel' || aria.indexOf('cancel') >= 0) {
+            var shadow = el.shadowRoot;
+            var inner = shadow && shadow.querySelector('button');
+            if (inner) { inner.click(); count++; }
+            else { el.click(); count++; }
         }
-        for (var i = 0; i < (root.children||[]).length; i++) {
-            findCancel(root.children[i], d+1);
-            if (root.children[i].shadowRoot) findCancel(root.children[i].shadowRoot, d+1);
-        }
-    }
-    findCancel(document, 0);
+    });
     return count;
 }"""
 
@@ -496,7 +592,8 @@ async def _fill_screening_question(page: object, question: "FormQuestion", value
     - RADIO:  SR-QUESTION-FIELD-RADIO  → spl-radio-group → spl-radio[label]
 
     The question ``name`` attribute is the bare UUID from __OC_CONTEXT__; the
-    DOM element ID is ``question_{uuid}``.
+    DOM element ID is ``question_{uuid}`` (absent for radio questions, which use
+    auto-generated ``spl-form-element_NNN`` IDs instead).
     """
     q_id = question.name
     ft   = question.field_type
@@ -512,14 +609,16 @@ async def _fill_screening_question(page: object, question: "FormQuestion", value
 
     elif ft == "multi_value_single_select":
         label = _option_label(question, str(value))
-        # Try radio first (Yes/No and explicit radio groups)
+        # Try radio first (Yes/No radio groups and any other radio-rendered selects).
+        # _CLICK_RADIO_JS falls back to scanning sr-question-field-radio elements by
+        # matching label text when no question_{uuid} ID exists in the DOM.
         result = await page.evaluate(_CLICK_RADIO_JS, [q_id, label])  # type: ignore[attr-defined]
         logger.debug("SmartRecruiters: radio %r label=%r → %s", q_id, label, result)
         if result.startswith("not_found") or result.startswith("no_radio"):
-            # Autocomplete/select dropdown
+            # Autocomplete/select dropdown — pass q_id so the click searches the right shadow
             r2 = await page.evaluate(_FILL_AUTOCOMPLETE_JS, [q_id, label])  # type: ignore[attr-defined]
             await page.wait_for_timeout(900)
-            r3 = await page.evaluate(_CLICK_DROPDOWN_OPTION_JS, [label])  # type: ignore[attr-defined]
+            r3 = await page.evaluate(_CLICK_DROPDOWN_OPTION_JS, [label, q_id])  # type: ignore[attr-defined]
             logger.debug("SmartRecruiters: autocomplete %r → fill=%s click=%s", q_id, r2, r3)
 
     elif ft == "multi_value_multi_select":
@@ -530,7 +629,7 @@ async def _fill_screening_question(page: object, question: "FormQuestion", value
             if result.startswith("not_found") or result.startswith("no_radio"):
                 r2 = await page.evaluate(_FILL_AUTOCOMPLETE_JS, [q_id, label])  # type: ignore[attr-defined]
                 await page.wait_for_timeout(900)
-                await page.evaluate(_CLICK_DROPDOWN_OPTION_JS, [label])  # type: ignore[attr-defined]
+                await page.evaluate(_CLICK_DROPDOWN_OPTION_JS, [label, q_id])  # type: ignore[attr-defined]
 
 
 class SmartRecruitersATSAdapter(ATSAdapter):
@@ -554,11 +653,18 @@ class SmartRecruitersATSAdapter(ATSAdapter):
 
     def get_form(self, job: dict) -> FormSpec:
         """Navigate to the apply URL and extract the form spec from __OC_CONTEXT__."""
-        # Use get_event_loop().run_until_complete rather than asyncio.run() so that
-        # the Playwright Browser/Page objects (which have event-loop affinity) survive
-        # across multiple get_form/submit calls on the same adapter instance.
+        # Use a persistent event loop (get or create) rather than asyncio.run() so that
+        # Playwright Browser/Page objects (which have event-loop affinity) survive across
+        # multiple get_form/submit calls on the same adapter instance.
         # asyncio.run() closes the event loop after each call, invalidating those objects.
-        return asyncio.get_event_loop().run_until_complete(self._async_get_form(job))
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_closed():
+                raise RuntimeError("event loop is closed")
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        return loop.run_until_complete(self._async_get_form(job))
 
     # ------------------------------------------------------------------
     # Async implementation
@@ -656,7 +762,18 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         )
 
     def submit(self, job: dict, filled_form: "FilledForm") -> "ApplicationResult":
-        return asyncio.get_event_loop().run_until_complete(self._submit_async(job, filled_form))
+        # Python 3.10+: get_event_loop() raises RuntimeError when no loop exists.
+        # Fall back to creating a new loop so that synchronous callers (tests, scripts)
+        # work correctly.  Production calls go through BrowserManager which always has
+        # an active loop, so this path is only hit in tests.
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_closed():
+                raise RuntimeError("event loop is closed")
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        return loop.run_until_complete(self._submit_async(job, filled_form))
 
     async def _submit_async(self, job: dict, filled_form: "FilledForm") -> "ApplicationResult":
         from envoy.ats.schemas import ApplicationResult
@@ -709,21 +826,28 @@ class SmartRecruitersATSAdapter(ATSAdapter):
         except Exception:
             raise ATSBlockedError(f"SmartRecruiters: SPA did not hydrate at {apply_url}")
 
-        # ── Step 1: Personal info ────────────────────────────────────────────
-        logger.info("SmartRecruitersATSAdapter.submit: filling personal info")
-        await _fill_personal_info_async(page, answers)
-
-        # ── Step 2: Resume upload ────────────────────────────────────────────
+        # ── Step 1: Resume upload ────────────────────────────────────────────
+        # Must happen first: resume upload auto-fills education/experience and
+        # resets Angular's reactive form state.  Filling personal info before
+        # upload means Angular discards those values when processing the upload.
         if filled_form.resume_path:
             logger.info("SmartRecruitersATSAdapter.submit: uploading resume")
             await _upload_resume(page, filled_form.resume_path, filled_form.attachment_filename)
+            await page.wait_for_timeout(1_000)  # type: ignore[attr-defined]
 
-        # ── Step 3: Clean up auto-filled education entries ───────────────────
-        # Resume upload prefills education rows; some have invalid required fields
-        # that disable the Next button.  Delete them all.
+        # ── Step 2: Clean up auto-filled education entries ───────────────────
+        # Resume upload prefills education rows and may open an edit form.
+        # Delete all entries to avoid Angular validation blocking Next.
         logger.info("SmartRecruitersATSAdapter.submit: cleaning up education entries")
         await _cleanup_education_async(page)
         await page.wait_for_timeout(800)  # type: ignore[attr-defined]
+
+        # ── Step 3: Personal info ────────────────────────────────────────────
+        # Fill AFTER upload+cleanup: the upload resets Angular's FormControl
+        # state, so filling before upload has no lasting effect.
+        logger.info("SmartRecruitersATSAdapter.submit: filling personal info")
+        await _fill_personal_info_async(page, answers)
+        await page.wait_for_timeout(500)  # type: ignore[attr-defined]
 
         # ── Step 4: Navigate to screening page ──────────────────────────────
         logger.info("SmartRecruitersATSAdapter.submit: clicking Next")
@@ -756,7 +880,22 @@ class SmartRecruitersATSAdapter(ATSAdapter):
 
         await page.wait_for_timeout(1_500)  # type: ignore[attr-defined]
 
-        # ── Step 5: Screening questions ──────────────────────────────────────
+        # ── Step 5: Privacy notice + screening questions ────────────────────
+        if on_screening:
+            # Tick the GDPR/privacy notice spl-checkbox (required before submit).
+            # Use Playwright locator click — JS el.click() / inp.click() doesn't
+            # trigger Angular's ControlValueAccessor for this web component.
+            checked = await page.evaluate(_IS_PRIVACY_CHECKED_JS)  # type: ignore[attr-defined]
+            if checked is False:
+                try:
+                    cb = page.locator("spl-checkbox").first  # type: ignore[attr-defined]
+                    if await cb.count():
+                        await cb.click(timeout=4_000)
+                        await page.wait_for_timeout(300)  # type: ignore[attr-defined]
+                        logger.info("SmartRecruitersATSAdapter.submit: ticked privacy notice checkbox")
+                except Exception as exc:
+                    logger.warning("SmartRecruiters: privacy notice click failed: %s", exc)
+
         standard_names = {q.name for q in _STANDARD_QUESTIONS}
         screening_qs = [q for q in filled_form.form_spec.questions if q.name not in standard_names]
         if screening_qs and on_screening:
