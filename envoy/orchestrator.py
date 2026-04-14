@@ -466,11 +466,14 @@ class Orchestrator:
                 self._tracker.start_stage("outreach")
                 try:
                     from envoy.outreach.engine import OutreachEngine
+                    _outreach_candidate = load_profile(self._db)
+                    if _outreach_candidate is None:
+                        raise RuntimeError("No candidate profile configured — skipping outreach")
                     outreach_summary = OutreachEngine(
                         self._config,
                         self._db,
                         self._credentials_store,
-                        self._candidate,
+                        _outreach_candidate,
                         self._llm,
                         gmail_client=self._gmail,
                     ).run()
@@ -742,7 +745,7 @@ class Orchestrator:
 
         from envoy.enrichment.runner import EnrichmentRunner
         from envoy.discovery.company import _row_to_company
-        from envoy.discovery.dedup import normalise_company_name
+        from envoy.discovery.company import normalise_company_name
 
         runner = EnrichmentRunner(self._config, self._credentials_store)
         if not runner._providers:
