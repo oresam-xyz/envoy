@@ -50,6 +50,28 @@ _BOARD_URLS: dict[str, str] = {
     "lever":           "https://jobs.lever.co",
 }
 
+# Sources that are always pure-agency (recruiter posts on behalf of an unnamed client).
+# The company field for these jobs is the agency name, not the end employer.
+_PURE_AGENCY_SOURCES: frozenset[str] = frozenset({"emerge", "hire_resolve", "executive_placements"})
+
+# Keywords that identify an agency/recruiter when they appear in a company name on
+# mixed job-board sources (pnet, careerjunction, etc.).
+_AGENCY_NAME_KEYWORDS: tuple[str, ...] = (
+    "resourcing", "recruitment", "recruiter", "staffing", "placements",
+    "consulting", "outsourcing", "talent", "hr solutions", "personnel",
+    "manpower", "headhunting", "search & selection",
+)
+
+
+def _is_agency_company(source: str, company: str) -> bool:
+    """Return True when *company* is a recruiting agency rather than the direct employer."""
+    if source in _PURE_AGENCY_SOURCES:
+        return True
+    if company:
+        low = company.lower()
+        return any(kw in low for kw in _AGENCY_NAME_KEYWORDS)
+    return False
+
 
 class ApplicationRunner:
     """Orchestrates a single application end-to-end."""
@@ -337,12 +359,18 @@ class ApplicationRunner:
                 generate_freelance_proposal,
             )
 
+            # Strip the company name when the posting is from a recruiting agency so
+            # the cover letter doesn't address the recruiter as the direct employer.
+            _job_for_letter = dict(job)
+            if _is_agency_company(job.get("source", ""), job.get("company") or ""):
+                _job_for_letter["company"] = ""
+
             # CONTENT_GENERATORS: content_type → (callable, log_label)
             # Add new entries here when new content types are introduced.
             _CONTENT_GENERATORS = {
                 "cover_letter": (
                     lambda: generate_cover_letter(
-                        job, None, self._candidate, _selected_projects, _tailored_cv, self._llm,
+                        _job_for_letter, None, self._candidate, _selected_projects, _tailored_cv, self._llm,
                         grader_llm=self._grader_llm,
                         quality_log=_quality_log,
                     ),
