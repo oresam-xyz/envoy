@@ -101,6 +101,18 @@ class _ApplicationsMixin:
             "SELECT * FROM applications WHERE id = ?", (application_id,)
         ).fetchone()
 
+    def set_agent_approved(self, app_id: int) -> None:
+        """Record that Claude has generated and approved content for this application.
+
+        Sets agent_approved_at to the current UTC timestamp. The auto-submit sweep
+        checks this before proceeding — NULL means Claude has not yet prepared the app.
+        """
+        self._conn.execute(
+            "UPDATE applications SET agent_approved_at = ? WHERE id = ?",
+            (datetime.now(timezone.utc).isoformat(), app_id),
+        )
+        self._conn.commit()
+
     def save_quality_grades(self, app_id: int, grades: dict) -> None:
         """Persist application quality grades (summary + cover letter grader results)."""
         self._conn.execute(

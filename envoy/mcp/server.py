@@ -5,21 +5,25 @@ Exposes the job-agent pipeline to a Claude agent via the Model Context Protocol.
 
 Tools
 -----
-Grading (Option B — Claude grades):
-  get_job_for_grading   — raw job + candidate context + deterministic signals
-  save_grade            — persist Claude's grading result
-  list_unscored_jobs    — jobs that have never been scored
+Grading (Claude grades):
+  get_job_for_grading        — raw job + candidate context + deterministic signals
+  save_grade                 — persist Claude's grading result
+  list_unscored_jobs         — jobs that have never been scored (scored_at IS NULL)
 
-Pipeline triggers (Groq / existing pipeline):
+Application preparation (Claude prepares):
+  get_application_for_approval — full application context: job, form, answers, blocked Qs
+  prepare_application          — store Claude-generated cover letter + answers, gate auto-submit
+
+Pipeline triggers:
   run_discovery         — kick off job discovery
-  run_scoring           — Groq-based rescoring pipeline
+  run_scoring           — deterministic disqualifier pass (no LLM; leaves qualifying jobs unscored)
   run_cycle             — full orchestrator cycle (or a subset of steps)
 
 Query:
   list_jobs             — list jobs with optional filters
   get_job               — single job detail
   list_applications     — list applications
-  approve_application   — advance awaiting_approval → submitted
+  approve_application   — advance awaiting_approval → submitted (manual-submit adapters)
 
 Settings:
   get_settings          — read all settings
@@ -429,6 +433,171 @@ async def approve_application(app_id: int) -> dict:
             return {"approved": False, "application_id": app_id, "error": str(exc)}
 
     return await asyncio.to_thread(_approve)
+
+
+# ---------------------------------------------------------------------------
+# Application preparation tools — Phase 12 (MCP-first pipeline)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_application_for_approval(app_id: int) -> dict:
+    """Return everything needed to prepare a single awaiting_approval application.
+
+    Includes the full job + company data, the candidate profile subset relevant
+    to writing a cover letter and answering form questions, the form spec, the
+    deterministic answers already resolved, blocked questions still needing
+    answers, and any portfolio items.
+
+    After reading this, generate a cover letter and fill any blocked questions,
+    then call prepare_application() to store the content and gate auto-submit.
+    """
+    return await asyncio.to_thread(_get_application_for_approval_sync, app_id)
+
+
+def _get_application_for_approval_sync(app_id: int) -> dict:
+    import json as _json
+
+    _, db = get_config_and_db()
+
+    app_row = db.get_application(app_id)
+    if app_row is None:
+        raise ValueError(f"Application {app_id} not found")
+
+    job_row = db._conn.execute(_SCORING_JOIN_SQL, (app_row["job_id"],)).fetchone()
+    if job_row is None:
+        raise ValueError(f"Job {app_row['job_id']} not found for application {app_id}")
+
+    from envoy.candidate.profile import load_profile
+
+    profile = load_profile(db)
+    if profile is None:
+        raise RuntimeError("No candidate profile configured — set one via the dashboard first")
+
+    # Parse submitted_form_json to extract form spec + resolved answers
+    submitted_form_raw = app_row["submitted_form_json"] if "submitted_form_json" in app_row.keys() else None
+    form_spec = None
+    answers = []
+    if submitted_form_raw:
+        try:
+            form_data = _json.loads(submitted_form_raw) if isinstance(submitted_form_raw, str) else submitted_form_raw
+            form_spec = form_data.get("form_spec")
+            answers = form_data.get("answers", [])
+        except (TypeError, ValueError):
+            pass
+
+    # Blocked questions for this application
+    blocked_rows = db._conn.execute(
+        "SELECT name, label, field_type, required, options_json, suggested_answer "
+        "FROM blocked_questions WHERE application_id = ? AND resolved = 0",
+        (app_id,),
+    ).fetchall()
+    blocked_questions = [dict(r) for r in blocked_rows]
+
+    # Portfolio items
+    portfolio_rows = db._conn.execute(
+        "SELECT id, title, description, url, tech_stack, role, favorite "
+        "FROM portfolio_items ORDER BY favorite DESC",
+    ).fetchall()
+    portfolio_items = [dict(r) for r in portfolio_rows]
+
+    return {
+        "application": row_to_dict(app_row),
+        "job": row_to_dict(job_row),
+        "candidate": {
+            "first_name":          profile.first_name,
+            "last_name":           profile.last_name,
+            "preferred_name":      profile.preferred_name,
+            "email":               profile.email,
+            "phone":               profile.phone,
+            "current_title":       profile.current_title,
+            "current_company":     profile.current_company,
+            "years_of_experience": profile.years_of_experience,
+            "roles":               profile.roles,
+            "skills":              profile.skills,
+            "role_description":    profile.role_description,
+            "linkedin_url":        profile.linkedin_url,
+            "github_url":          profile.github_url,
+            "locations":           profile.locations,
+            "remote_ok":           profile.remote_ok,
+        },
+        "form_spec":          form_spec,
+        "answers":            answers,
+        "blocked_questions":  blocked_questions,
+        "cover_letter":       app_row["cover_letter"] if "cover_letter" in app_row.keys() else None,
+        "portfolio_items":    portfolio_items,
+    }
+
+
+@mcp.tool()
+async def prepare_application(
+    app_id: int,
+    cover_letter: str,
+    answer_overrides: dict | None = None,
+) -> dict:
+    """Store Claude-generated content for an application and gate auto-submit.
+
+    Sets cover_letter on the application record and marks agent_approved_at so
+    the background sweep can proceed.  Optionally resolves blocked questions
+    supplied in answer_overrides (mapping question name → answer text).
+
+    The application state stays at awaiting_approval.  On the next
+    run_cycle --steps applying, the sweep will pick up this application and
+    submit it (for auto-submit adapters where auto_submit_enabled is on).
+
+    For non-auto-submit adapters (Upwork, Indeed), use approve_application()
+    after manually submitting externally to mark the state as submitted.
+
+    Args:
+        app_id:           The application to prepare.
+        cover_letter:     The generated cover letter or freelance proposal text.
+        answer_overrides: Optional dict mapping form field name → answer text for
+                          previously-blocked questions Claude has now answered.
+
+    Returns {prepared, application_id} or {error} if the app is in a wrong state.
+    """
+    return await asyncio.to_thread(_prepare_application_sync, app_id, cover_letter, answer_overrides)
+
+
+def _prepare_application_sync(
+    app_id: int,
+    cover_letter: str,
+    answer_overrides: dict | None,
+) -> dict:
+    _, db = get_config_and_db()
+
+    app_row = db.get_application(app_id)
+    if app_row is None:
+        return {"prepared": False, "application_id": app_id, "error": "Application not found"}
+    if app_row["state"] != "awaiting_approval":
+        return {
+            "prepared": False,
+            "application_id": app_id,
+            "error": f"Application is in state '{app_row['state']}', expected awaiting_approval",
+        }
+
+    # Store the cover letter
+    db._conn.execute(
+        "UPDATE applications SET cover_letter = ? WHERE id = ?",
+        (cover_letter, app_id),
+    )
+
+    # Resolve any blocked questions Claude has answered
+    if answer_overrides:
+        from datetime import datetime, timezone as _tz
+        now = datetime.now(_tz.utc).isoformat()
+        for field_name, answer_text in answer_overrides.items():
+            db._conn.execute(
+                "UPDATE blocked_questions SET answer = ?, resolved = 1, resolved_at = ? "
+                "WHERE application_id = ? AND name = ?",
+                (str(answer_text), now, app_id, field_name),
+            )
+
+    db._conn.commit()
+
+    # Gate the auto-submit sweep
+    db.set_agent_approved(app_id)
+
+    return {"prepared": True, "application_id": app_id}
 
 
 # ---------------------------------------------------------------------------

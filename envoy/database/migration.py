@@ -1077,6 +1077,8 @@ def apply_llm_usage_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_phase12_migration(db_path)
+
 
 def apply_llm_queue_migration(db_path: Path) -> None:
     """Add llm_task_queue table for Claude API credits-exhaustion review queue.
@@ -1132,6 +1134,28 @@ def apply_quality_grades_migration(db_path: Path) -> None:
         conn.close()
 
     apply_target_companies_migration(db_path)
+
+
+def apply_phase12_migration(db_path: Path) -> None:
+    """Phase 12 — MCP-first pipeline: add agent_approved_at to applications.
+
+    agent_approved_at TIMESTAMP — set by prepare_application() MCP tool when
+    Claude has generated cover letter + answers.  NULL = not yet agent-approved.
+    The auto-submit sweep only proceeds when this is NOT NULL.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(applications)")
+        }
+        if "agent_approved_at" not in existing_cols:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN agent_approved_at TIMESTAMP"
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def apply_target_companies_migration(db_path: Path) -> None:
@@ -1194,3 +1218,5 @@ def apply_target_companies_migration(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+    apply_phase12_migration(db_path)

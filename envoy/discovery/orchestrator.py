@@ -54,8 +54,6 @@ class DiscoveryOrchestrator:
         self._db = db
         self._handler = handler
         self._browser = browser
-        from envoy.llm.client import build_llm_client
-        self._llm = build_llm_client()
 
     def run(self, limit: int | None = None) -> DiscoverySummary:
         """Run discovery and return an aggregated summary.
@@ -73,7 +71,7 @@ class DiscoveryOrchestrator:
         summary = DiscoverySummary()
         max_workers = getattr(self._config.discovery, "max_workers", 4)
         primaries, secondaries = get_enabled_adapters(
-            self._config, browser=self._browser, db=self._db, llm=self._llm
+            self._config, browser=self._browser, db=self._db, llm=None
         )
 
         logger.info(

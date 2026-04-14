@@ -65,7 +65,6 @@ class _SettingsMixin:
 
         # Scoring
         _add("scoring.company_job_blend",    config.scoring.company_job_blend)
-        _add("scoring.mode",                 config.scoring.mode)
         _add("scoring.weights.stability",    config.scoring.weights.stability)
         _add("scoring.weights.culture",      config.scoring.weights.culture)
         _add("scoring.weights.compensation", config.scoring.weights.compensation)

@@ -33,7 +33,6 @@ from envoy.discovery.dedup import (
     _source_rank,
 )
 from envoy.discovery.schemas import Job
-from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
 from envoy.scoring.disqualifiers import check_disqualifiers
 
 logger = logging.getLogger("envoy.discovery.handler")
@@ -71,9 +70,6 @@ class DiscoveryHandler:
             companies_created=0,
             companies_updated=0,
         )
-
-        from envoy.llm.client import build_llm_client
-        llm = build_llm_client()
 
         candidate = self._build_candidate_profile()
 
@@ -185,7 +181,7 @@ class DiscoveryHandler:
                 salary_converted_currency=_conv_currency,
             )
             self._db.update_job_dedup_hash(job_id, dedup_hash, company.id)
-            self._score_and_persist(job_id, job, company, candidate, llm)
+            self._score_and_persist(job_id, job, company, candidate)
             if job.source.endswith("_alert"):
                 self._db.mark_via_email_alert(job_id)
 
@@ -259,12 +255,15 @@ class DiscoveryHandler:
             salary_currency=self._config.candidate.salary_currency,
         )
 
-    def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile", llm) -> None:
-        """Single combined LLM call: classify role type, score fit, persist. Never raises."""
+    def _score_and_persist(self, job_id: int, job: "Job", company: "Company", candidate: "CandidateProfile") -> None:
+        """Run deterministic disqualifier checks and persist result. Never raises.
+
+        Disqualified jobs are marked immediately. Qualifying jobs are left with
+        scored_at=NULL — they surface in list_unscored_jobs() for Claude to grade
+        via the MCP grading tools (get_job_for_grading → save_grade).
+        """
         try:
             floor_cache = getattr(self, "_floor_cache", {})
-
-            # 1. Cheap disqualifier check — skip LLM if definitively unsuitable
             is_disq, reason = check_disqualifiers(job, company, candidate, floor_cache)
             if is_disq:
                 breakdown = {
@@ -278,55 +277,9 @@ class DiscoveryHandler:
                     job_id=job_id, score=0.0, score_breakdown=breakdown,
                     status="disqualified", disqualify_reason=reason,
                 )
-                return
-
-            # 2. Combined LLM call — role type + contract fields + fit score
-            result = analyse_job_llm(job, company, candidate, llm, weights=self._config.scoring.weights)
-
-            # Transient errors (rate limits, network failures) return a fallback
-            # score of 0.5. Leave scored_at NULL so the job is picked up by
-            # rescore_stale() on the next run.
-            if result.get("_transient_error"):
-                return
-
-            # 3. Persist role type + contract fields + extracted skill tags
-            self._db.update_job_role_type(
-                job_id,
-                result["role_type"],
-                day_rate=result.get("day_rate"),
-                contract_length=result.get("contract_length"),
-                inside_ir35=result.get("inside_ir35"),
-            )
-            if result.get("skills"):
-                self._db.update_job_tags(job_id, result["skills"])
-
-            # 4. Persist score
-            c_hash = candidate_fit_hash(candidate, weights=self._config.scoring.weights)
-            breakdown = {
-                "final_score":       result["score"],
-                "fit_score":         result.get("fit_score"),
-                "interview_score":   result.get("interview_score"),
-                "status":            "active",
-                "disqualify_reason": None,
-                "llm_reasoning":     result.get("interview_reasoning", result["reasoning"]),
-                "fit_reasoning":     result.get("fit_reasoning", ""),
-                "signals":           [],
-            }
-            self._db.update_job_score(
-                job_id=job_id,
-                score=result["score"],
-                score_breakdown=breakdown,
-                status="active",
-                disqualify_reason=None,
-                scored_at=True,
-                score_candidate_hash=c_hash,
-            )
-            if company.id is not None:
-                self._db.update_company_match_score(company.id, result["score"])
-
         except Exception:
             logger.exception(
-                "Scoring failed for job_id=%d — score left as NULL",
+                "Disqualifier check failed for job_id=%d — score left as NULL",
                 job_id,
                 extra={"phase": "scoring", "action": "score_error"},
             )

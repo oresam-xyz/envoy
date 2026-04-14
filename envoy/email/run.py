@@ -47,14 +47,12 @@ def poll_email(config: AppConfig, db: DatabaseTracker) -> list[dict]:
 
     try:
         from envoy.discovery.handler import DiscoveryHandler
-        from envoy.llm.client import build_llm_client
-        llm = build_llm_client()
         discovery_handler = DiscoveryHandler(config, db)
         monitor = EmailMonitor(
             db,
             credentials_store,
             profile.email,
-            llm_client=llm,
+            llm_client=None,
             discovery_handler=discovery_handler,
         )
     except EmailMonitorError as exc:

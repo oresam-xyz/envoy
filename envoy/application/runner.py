@@ -430,17 +430,9 @@ class ApplicationRunner:
             # ATSBlockedError propagates to outer run() → ats_blocked handling.
             # Any other exception is caught here: application stays at awaiting_approval
             # and Discord already fired the awaiting_approval ping above.
-            source = job.get("source", "")
-            _settings = self._db.get_settings()
-            _per_source_auto = _settings.get(f"discovery.sources.{source}.auto_submit")
-            if _settings.get("scoring.mode", "groq") == "agent":
-                # Agent mode: always hold at awaiting_approval so Claude can approve
-                auto_submit_on = False
-            else:
-                auto_submit_on = (
-                    _per_source_auto if _per_source_auto is not None
-                    else getattr(self._config, "auto_submit_enabled", False)
-                )
+            # All submissions go through the sweep after Claude calls prepare_application().
+            # agent_approved_at is always NULL for freshly prepped apps.
+            auto_submit_on = False
             if adapter.can_auto_submit and auto_submit_on:
                 try:
                     submit_result = adapter.submit(job, filled)
@@ -765,16 +757,16 @@ class ApplicationRunner:
             return "skipped"
 
         if not force:
+            # Only sweep apps that Claude has explicitly prepared via prepare_application().
+            if app_row.get("agent_approved_at") is None:
+                return "skipped"
             source = job.get("source", "")
             settings = self._db.get_settings()
             per_source_auto = settings.get(f"discovery.sources.{source}.auto_submit")
-            if settings.get("scoring.mode", "groq") == "agent":
-                auto_submit_on = False
-            else:
-                auto_submit_on = (
-                    per_source_auto if per_source_auto is not None
-                    else getattr(self._config, "auto_submit_enabled", False)
-                )
+            auto_submit_on = (
+                per_source_auto if per_source_auto is not None
+                else getattr(self._config, "auto_submit_enabled", False)
+            )
             if not auto_submit_on:
                 return "skipped"
 

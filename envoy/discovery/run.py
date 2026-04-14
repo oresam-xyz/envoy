@@ -34,7 +34,7 @@ def _ensure_search_terms(config: AppConfig, db: DatabaseTracker) -> None:
     No-ops if the profile already has roles or if there is insufficient context
     to generate them (no role_description and no resume structured data).
     """
-    from envoy.candidate.profile import load_profile, save_profile
+    from envoy.candidate.profile import load_profile
     profile = load_profile(db)
     if profile is None or profile.roles:
         return  # no profile yet, or terms already exist
@@ -45,32 +45,11 @@ def _ensure_search_terms(config: AppConfig, db: DatabaseTracker) -> None:
             extra={"phase": "discovery", "action": "search_terms_missing"},
         )
         return
-    try:
-        from envoy.candidate.search_terms import generate_search_terms
-        from envoy.llm.client import build_llm_client
-        llm = build_llm_client()
-        resume_structured = db.load_resume_structured()
-        terms = generate_search_terms(
-            role_description=profile.role_description or "",
-            resume_structured=resume_structured,
-            portfolio_items=[],
-            profile=profile,
-            llm=llm,
-        )
-        if terms:
-            profile.roles = terms
-            save_profile(db, profile)
-            logger.info(
-                "Auto-generated %d search terms from profile: %s",
-                len(terms), terms,
-                extra={"phase": "discovery", "action": "search_terms_generated"},
-            )
-    except Exception as exc:
-        logger.warning(
-            "Failed to auto-generate search terms: %s — set profile.roles manually via the dashboard",
-            exc,
-            extra={"phase": "discovery", "action": "search_terms_error"},
-        )
+    logger.warning(
+        "Profile has roles=[] and no search terms — set profile.roles via the dashboard "
+        "or use the MCP grading session to generate them",
+        extra={"phase": "discovery", "action": "search_terms_missing"},
+    )
 
 
 def run_discovery(config: AppConfig, db: DatabaseTracker, browser=None, limit: int | None = None) -> dict:

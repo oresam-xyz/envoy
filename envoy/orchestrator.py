@@ -475,10 +475,10 @@ class Orchestrator:
                         self._db,
                         candidate,
                         self._adapters,
-                        self._llm,
+                        None,   # llm_client: Phase 12 — LLM prep goes through MCP
                         self._notifier,
                         config=self._config.limits,
-                        grader_llm_client=self._grader_llm,
+                        grader_llm_client=None,
                     )
 
                     if _should("retry"):
@@ -560,10 +560,10 @@ class Orchestrator:
             self._db,
             candidate,
             self._adapters,
-            self._llm,
+            None,   # llm_client: Phase 12 — LLM prep goes through MCP
             self._notifier,
             config=self._config.limits,
-            grader_llm_client=self._grader_llm,
+            grader_llm_client=None,
         )
         submitted, failed = runner.sweep_awaiting_approval()
         logger.info(
@@ -602,10 +602,10 @@ class Orchestrator:
             self._db,
             candidate,
             self._adapters,
-            self._llm,
+            None,   # llm_client: Phase 12 — LLM prep goes through MCP
             self._notifier,
             config=self._config.limits,
-            grader_llm_client=self._grader_llm,
+            grader_llm_client=None,
         )
         # force=True: dashboard approve button is an explicit manual override —
         # per-source and global auto_submit toggles must not block it.
