@@ -4,8 +4,8 @@ AnswerResolver — Phase 4 core.
 Resolves each FormQuestion through a 3-level priority chain:
 
   Level 1 — CandidateProfile direct mapping (confidence 1.0)
-  Level 2 — LLM textarea generation (confidence 0.7)
-             (only when llm_client is provided, only for textarea fields)
+  Level 2 — LLM generation (confidence 0.7)
+             (only when llm_client is provided, textarea + open-ended input_text)
   Level 3  — BLOCKED (required with no answer) or SKIPPED (optional with no answer)
 
 Non-textarea fields not covered by Level 1 are blocked for manual completion.
@@ -255,7 +255,7 @@ class AnswerResolver:
         Priority:
           1. Direct profile mapping (deterministic)
           2. Learned answers — exact fingerprint match from DB
-          3. LLM generation (textarea fields only)
+          3. LLM generation (textarea + open-ended input_text)
           4. Blocked / skipped
         """
         # Level 1: direct profile mapping
@@ -269,8 +269,8 @@ class AnswerResolver:
         if row:
             return Resolution(answer=row["answer_value"], confidence=0.9, source="learned_exact")
 
-        # Level 3: LLM textarea generation
-        if self._llm is not None and question.field_type == "textarea":
+        # Level 3: LLM generation — textarea and open-ended input_text fields
+        if self._llm is not None and question.field_type in ("textarea", "input_text") and not question.options:
             r = self._level2_llm(question, job)
             if r is not None:
                 return r
