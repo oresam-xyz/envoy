@@ -66,8 +66,14 @@ _SILENT_SENDER_DOMAINS: frozenset[str] = frozenset(
 _KEYWORD_TABLE: list[tuple[str, float, list[str], list[str]]] = [
     (
         "automated_ack",
-        0.85,
-        ["application received", "thank you for applying", "we received your"],
+        0.92,
+        [
+            "application received",
+            "thank you for applying",
+            "thank you for your application",
+            "thanks for applying",
+            "we received your",
+        ],
         [
             "automated",
             "do not reply",
@@ -79,16 +85,27 @@ _KEYWORD_TABLE: list[tuple[str, float, list[str], list[str]]] = [
     (
         "rejection",
         0.9,
-        ["update on your application", "regarding your application"],
+        [
+            "update on your application",
+            "regarding your application",
+            "important info about your application",
+            "decision on your application",
+        ],
         [
             "unfortunately",
             "not moving forward",
+            "not to move forward",
+            "not move forward",
+            "decided not to move",
             "other candidates",
             "position has been filled",
             "regret to inform",
             "we will not",
             "won't be moving",
             "not selected",
+            "decided not to proceed",
+            "not proceed with your application",
+            "at this time we",
             # Freelance platform language (PPH, Freelancer, Upwork, etc.)
             "selected another freelancer",
             "awarded to another freelancer",
@@ -103,7 +120,7 @@ _KEYWORD_TABLE: list[tuple[str, float, list[str], list[str]]] = [
     (
         "interview_invite",
         0.9,
-        ["interview", "schedule", "next steps"],
+        ["interview", "schedule a", "next steps"],
         [
             "interview",
             "like to schedule",

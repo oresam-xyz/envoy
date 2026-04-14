@@ -598,7 +598,7 @@ _GREENHOUSE_VERIFICATION_SENDERS = (
     "no-reply@greenhouse.com",
 )
 _VERIFY_POLL_INTERVAL = 5   # seconds between Gmail polls
-_VERIFY_POLL_MAX = 6        # max polls (≈ 30 seconds total)
+_VERIFY_POLL_MAX = 18       # max polls (≈ 90 seconds total — Greenhouse emails often take 60-120 s)
 
 
 async def _handle_greenhouse_verification(
@@ -658,7 +658,7 @@ async def _handle_greenhouse_verification(
         if attempt > 0:
             await _asyncio.sleep(_VERIFY_POLL_INTERVAL)
         try:
-            query = "from:greenhouse newer_than:3m"
+            query = "from:greenhouse newer_than:5m"
             messages = gmail_client.search_messages(query, max_results=10)
             for msg in messages:
                 # Check the message's internal date (ms since epoch)

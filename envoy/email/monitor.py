@@ -473,12 +473,17 @@ class EmailMonitor:
 
     # Sender domain fragment → job source name (matches jobs.source values)
     _PLATFORM_SENDER_DOMAINS: dict[str, str] = {
-        "peopleperhour.com": "peopleperhour",
-        "freelancer.com":    "freelancer",
-        "truelancer.com":    "truelancer",
-        "twine.net":         "twine",
-        "twinehq.com":       "twine",
-        "upwork.com":        "upwork",
+        "peopleperhour.com":    "peopleperhour",
+        "freelancer.com":       "freelancer",
+        "truelancer.com":       "truelancer",
+        "twine.net":            "twine",
+        "twinehq.com":          "twine",
+        "upwork.com":           "upwork",
+        # SmartRecruiters sends from notification@smartrecruiters.com when the
+        # company hasn't configured a custom sender — and some companies (e.g. Wise)
+        # also send from their own domain (wise.jobs).  Both are caught here via the
+        # source=smartrecruiters lookup so the title-disambiguation step can match.
+        "smartrecruiters.com":  "smartrecruiters",
     }
 
     def _link_by_platform_sender(self, email: dict) -> int | None:

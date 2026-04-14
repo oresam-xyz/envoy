@@ -477,6 +477,24 @@ def _option_label(question: "FormQuestion", value: str) -> str:
     return value
 
 
+_READ_BY_ID_JS = """(el_id) => {
+    function fi(root, d) {
+        if (!root || d > 12) return null;
+        if (root.tagName === 'INPUT') return root;
+        if (root.shadowRoot) { var sf = fi(root.shadowRoot, d+1); if (sf) return sf; }
+        for (var i = 0; i < (root.children||[]).length; i++) {
+            var f = fi(root.children[i], d+1); if (f) return f;
+            if (root.children[i].shadowRoot) { f = fi(root.children[i].shadowRoot, d+1); if (f) return f; }
+        }
+        return null;
+    }
+    var host = document.getElementById(el_id);
+    if (!host) return null;
+    var input = fi(host);
+    return input ? input.value : null;
+}"""
+
+
 async def _fill_personal_info_async(page: object, answers: dict) -> None:
     """Fill the SR personal info page using JS shadow-DOM traversal.
 
@@ -485,6 +503,12 @@ async def _fill_personal_info_async(page: object, answers: dict) -> None:
     reactive form change detection — the framework never sees the change and the
     field stays logically empty.  Using ``_FILL_BY_ID_JS`` (native property-
     descriptor setter + bubbling events) is the only reliable approach.
+
+    The email field is filled twice and verified: SmartRecruiters re-hydrates the
+    form from any active account session after resume upload, which can silently
+    overwrite the tagged alias with the bare account email.  A read-back check
+    detects this and re-fills so that employer replies arrive at the tagged address
+    and can be linked back to the application by the email monitor.
     """
     for name, dom_id in _PERSONAL_INFO_ID_MAP.items():
         val = str(answers.get(name, "") or "")
@@ -493,8 +517,24 @@ async def _fill_personal_info_async(page: object, answers: dict) -> None:
         result = await page.evaluate(_FILL_BY_ID_JS, [dom_id, val])  # type: ignore[attr-defined]
         logger.debug("SmartRecruiters: fill %r (%s) → %s", name, dom_id, result)
 
-    # Confirm-email field (try candidate IDs in order, first match wins)
+    # Verify the email field still holds the tagged value — SmartRecruiters can
+    # re-hydrate it from an active account session after resume upload, silently
+    # replacing the alias with the bare account email.
     email_val = str(answers.get("email", "") or "")
+    if email_val:
+        await page.wait_for_timeout(400)  # type: ignore[attr-defined]
+        current = await page.evaluate(_READ_BY_ID_JS, "email-input")  # type: ignore[attr-defined]
+        if current is not None and current != email_val:
+            logger.warning(
+                "SmartRecruiters: email field overwritten by SR session (%r → %r) — re-filling",
+                current,
+                email_val,
+                extra={"phase": "ats", "action": "email_refill"},
+            )
+            await page.evaluate(_FILL_BY_ID_JS, ["email-input", email_val])  # type: ignore[attr-defined]
+            await page.wait_for_timeout(200)  # type: ignore[attr-defined]
+
+    # Confirm-email field (try candidate IDs in order, first match wins)
     if email_val:
         for confirm_id in _EMAIL_CONFIRM_IDS:
             result = await page.evaluate(_FILL_BY_ID_JS, [confirm_id, email_val])  # type: ignore[attr-defined]
