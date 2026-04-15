@@ -47,6 +47,16 @@ class LimitsConfig(BaseModel):
     submission_delay_min_seconds: Annotated[int, Field(ge=0, le=300)] = 45
     submission_delay_max_seconds: Annotated[int, Field(ge=0, le=600)] = 90
     auto_submit_enabled: bool = False
+    board_rate_limits: dict[str, float] = Field(
+        default_factory=lambda: {
+            "pnet": 1.5,
+            "careerjunction": 2.0,
+            "indeed": 3.0,
+            "upwork": 2.0,
+            "hire_resolve": 1.0,
+            "executive_placements": 1.0,
+        }
+    )
 
 
 class PollingConfig(BaseModel):

@@ -882,6 +882,26 @@ class Orchestrator:
 
         return retried, failed
 
+    @staticmethod
+    def _interleave_by_board(jobs: list) -> list:
+        """Round-robin jobs by ATS type so consecutive submissions hit different boards.
+
+        Preserves relative score order within each board (SQL ordering is kept
+        per-bucket). Jobs with no ats_type fall back to source as the bucket key.
+        """
+        from collections import defaultdict
+        buckets: dict[str, list] = defaultdict(list)
+        for job in jobs:
+            key = job["ats_type"] or job["source"] or ""
+            buckets[key].append(job)
+        keys = list(buckets.keys())
+        result: list = []
+        while any(buckets[k] for k in keys):
+            for k in keys:
+                if buckets[k]:
+                    result.append(buckets[k].pop(0))
+        return result
+
     def _apply_to_candidates(self, runner: ApplicationRunner) -> tuple[int, int, int]:
         """Apply to qualifying jobs up to the daily limit."""
         submitted_today = self._db.get_submitted_today()
@@ -905,7 +925,7 @@ class Orchestrator:
             )
             return 0, 0, 0
 
-        jobs = self._db.get_applicable_jobs(limit=remaining)
+        jobs = self._interleave_by_board(self._db.get_applicable_jobs(limit=remaining))
         logger.info(
             "Applying to candidates",
             extra={
@@ -952,7 +972,7 @@ class Orchestrator:
         if max_per_company > 0:
             try:
                 company_app_counts = self._db.get_recent_company_application_counts(
-                    _recruiter_sources
+                    _recruiter_sources, window_days=7
                 )
             except Exception:
                 logger.warning(

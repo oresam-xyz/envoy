@@ -13,6 +13,13 @@ candidate:
 limits:
   max_applications_per_day: 20
   min_match_score: 0.6
+  board_rate_limits:
+    pnet: 1.5
+    careerjunction: 2.0
+    indeed: 3.0
+    upwork: 2.0
+    hire_resolve: 1.0
+    executive_placements: 1.0
 
 polling:
   discovery_interval_seconds: 3600   # stub — Phase 6

@@ -261,3 +261,76 @@ def test_parallel_fetch_isolates_per_adapter_errors(migrated_db):
     assert "remotive" in summary.adapter_errors
     assert "pnet" in summary.adapter_errors
     mock_handler.process.assert_called_once()
+
+
+# ------------------------------------------------------------------
+# Rate limiter — 429/503 backoff
+# ------------------------------------------------------------------
+
+def test_http_429_triggers_backoff(migrated_db):
+    """An adapter that raises an httpx 429 response error should be marked backed-off."""
+    import httpx
+    from envoy.config import LimitsConfig
+
+    config = only_remotive_config()
+    config.limits = LimitsConfig(board_rate_limits={"remotive": 0.0})
+
+    mock_handler = MagicMock(spec=DiscoveryHandler)
+    mock_handler.process.return_value = zero_handler_result()
+
+    # Build a realistic httpx.HTTPStatusError with status_code=429
+    request = httpx.Request("GET", "https://remotive.com/api/remote-jobs")
+    response = httpx.Response(429, request=request)
+    exc_429 = httpx.HTTPStatusError("429 Too Many Requests", request=request, response=response)
+
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
+
+    with patch.object(RemotiveAdapter, "fetch", side_effect=exc_429):
+        orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
+        summary = orchestrator.run()
+
+    assert "remotive" in summary.adapter_errors
+    assert orchestrator._rate_limiter.is_backed_off("remotive")
+
+
+def test_backed_off_adapter_is_skipped(migrated_db):
+    """An adapter already in backoff must be skipped without being submitted to the pool."""
+    from envoy.config import LimitsConfig
+
+    config = only_remotive_config()
+    config.limits = LimitsConfig(board_rate_limits={"remotive": 0.0})
+
+    mock_handler = MagicMock(spec=DiscoveryHandler)
+    mock_handler.process.return_value = zero_handler_result()
+
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
+
+    with patch.object(RemotiveAdapter, "fetch", return_value=[make_job(0)]) as mock_fetch:
+        orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
+        # Pre-mark remotive as backed off
+        orchestrator._rate_limiter.back_off("remotive", 300)
+        summary = orchestrator.run()
+
+    mock_fetch.assert_not_called()
+    assert "remotive" in summary.adapter_errors
+    assert "backed off" in summary.adapter_errors["remotive"]
+
+
+def test_non_rate_limit_error_does_not_trigger_backoff(migrated_db):
+    """A generic RuntimeError must not set the rate-limit backoff."""
+    from envoy.config import LimitsConfig
+
+    config = only_remotive_config()
+    config.limits = LimitsConfig(board_rate_limits={"remotive": 0.0})
+
+    mock_handler = MagicMock(spec=DiscoveryHandler)
+    mock_handler.process.return_value = zero_handler_result()
+
+    from envoy.discovery.adapters.remotive import RemotiveAdapter
+
+    with patch.object(RemotiveAdapter, "fetch", side_effect=RuntimeError("network error")):
+        orchestrator = DiscoveryOrchestrator(config, migrated_db, mock_handler)
+        summary = orchestrator.run()
+
+    assert "remotive" in summary.adapter_errors
+    assert not orchestrator._rate_limiter.is_backed_off("remotive")

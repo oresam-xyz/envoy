@@ -16,6 +16,7 @@ BaseDiscoveryAdapter (fetch) and DiscoveryHandler (process).
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, get_enabled_adapters
 from envoy.discovery.handler import DiscoveryHandler
+from envoy.utils.rate_limiter import RateLimiter
 
 logger = logging.getLogger("envoy.discovery.orchestrator")
 
@@ -54,6 +56,9 @@ class DiscoveryOrchestrator:
         self._db = db
         self._handler = handler
         self._browser = browser
+        self._rate_limiter = RateLimiter(
+            getattr(getattr(config, "limits", None), "board_rate_limits", {}) or {}
+        )
 
     def run(self, limit: int | None = None) -> DiscoverySummary:
         """Run discovery and return an aggregated summary.
@@ -185,9 +190,26 @@ class DiscoveryOrchestrator:
         if not adapters:
             return results
 
+        _ADAPTER_TIMEOUT = 360  # seconds — hard ceiling per adapter; Upwork can be slow
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             future_to_meta: dict = {}
             for adapter in adapters:
+                # Skip adapters that are in a backoff period from a prior 429/503.
+                if self._rate_limiter.is_backed_off(adapter.name):
+                    logger.warning(
+                        "Adapter %r is backed off from a prior rate-limit error — skipping",
+                        adapter.name,
+                        extra={
+                            "phase": "discovery",
+                            "action": "adapter_backed_off",
+                            "adapter": adapter.name,
+                        },
+                    )
+                    summary.adapter_errors[adapter.name] = "backed off (429/503 from prior run)"
+                    continue
+                # Respect per-board minimum interval — sleeps in the main thread so
+                # adapter submissions are spaced out before they enter the pool.
+                self._rate_limiter.wait_for(adapter.name)
                 logger.info(
                     "Fetching from %s…",
                     adapter.name,
@@ -197,9 +219,35 @@ class DiscoveryOrchestrator:
             for future in as_completed(future_to_meta):
                 name, skip_enrichment = future_to_meta[future]
                 try:
-                    jobs = future.result()
+                    jobs = future.result(timeout=_ADAPTER_TIMEOUT)
                     results.append((name, jobs, skip_enrichment))
+                except concurrent.futures.TimeoutError:
+                    logger.error(
+                        "Adapter %r timed out after %ds — skipping",
+                        name,
+                        _ADAPTER_TIMEOUT,
+                        extra={"phase": "discovery", "action": "adapter_timeout", "adapter": name},
+                    )
+                    summary.adapter_errors[name] = f"timeout after {_ADAPTER_TIMEOUT}s"
                 except Exception as exc:
+                    # Detect HTTP 429/503 and apply a run-level backoff so the adapter
+                    # is skipped for subsequent cycles until the cooldown expires.
+                    status = getattr(getattr(exc, "response", None), "status_code", None)
+                    if status in (429, 503):
+                        _backoff_s = 300.0  # 5-minute cooldown
+                        logger.warning(
+                            "Adapter %r received HTTP %s — backing off for %.0fs",
+                            name,
+                            status,
+                            _backoff_s,
+                            extra={
+                                "phase": "discovery",
+                                "action": "adapter_rate_limited",
+                                "adapter": name,
+                                "status": status,
+                            },
+                        )
+                        self._rate_limiter.back_off(name, _backoff_s)
                     logger.error(
                         "Adapter %r raised an exception during fetch — skipping: %s",
                         name,
