@@ -28,7 +28,7 @@ from envoy.discovery.schemas import Job
 from envoy.email.adapters.base import BaseJobAlertAdapter, register_alert
 
 if TYPE_CHECKING:
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.email.adapters.fiverr")
 
@@ -102,9 +102,9 @@ class FiverrAlertAdapter(BaseJobAlertAdapter):
     name = "fiverr_alert"
 
     def __init__(self) -> None:
-        self._llm: GroqClient | None = None
+        self._llm: LLMClient | None = None
 
-    def set_llm_client(self, llm: "GroqClient | None") -> None:
+    def set_llm_client(self, llm: "LLMClient | None") -> None:
         """Inject the LLM client after instantiation (called by EmailMonitor)."""
         self._llm = llm
 

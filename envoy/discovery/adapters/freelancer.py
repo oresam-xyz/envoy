@@ -60,7 +60,7 @@ from envoy.discovery.base import BaseDiscoveryAdapter, register
 from envoy.discovery.precheck import safe_key
 
 if TYPE_CHECKING:
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 from envoy.discovery.schemas import Job
 
 logger = logging.getLogger("envoy.discovery.adapters.freelancer")
@@ -158,7 +158,7 @@ class FreelancerAdapter(BaseDiscoveryAdapter):
         self,
         config: AppConfig,
         db: "DatabaseTracker | None" = None,
-        llm: "GroqClient | None" = None,
+        llm: "LLMClient | None" = None,
     ) -> None:
         self._config = config
         self._db = db

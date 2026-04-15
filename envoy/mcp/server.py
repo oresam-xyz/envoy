@@ -176,7 +176,7 @@ async def save_grade(
 ) -> dict:
     """Persist a grading result for a job.
 
-    Builds the same score_breakdown format as the Groq scoring pipeline so the
+    Builds the same score_breakdown format as the LLM scoring pipeline so the
     dashboard renders it identically.
 
     For disqualified jobs set disqualified=True and provide a disqualify_reason.
@@ -313,7 +313,7 @@ async def run_discovery(limit: int | None = None) -> dict:
 
 @mcp.tool()
 async def run_scoring(force: bool = False) -> dict:
-    """Run the Groq-based rescoring pipeline.
+    """Run the deterministic rescoring pipeline.
 
     Returns {rescored, disqualified, prefiltered, suppressed, failed}.
     Set force=True to re-score all jobs regardless of TTL or candidate hash.
@@ -342,7 +342,7 @@ async def run_cycle(steps: list[str] | None = None) -> dict:
       3. run_cycle(["apply"])
       4. list_applications("awaiting_approval") → approve_application()  ← Claude approves
 
-    When scoring.mode = "groq" (default), Groq scores automatically and
+    When scoring.mode != "agent", the LLM client scores automatically and
     auto_submit_enabled controls whether applications skip the approval gate.
 
     The orchestrator is initialised lazily on first call — this is expensive
@@ -887,7 +887,7 @@ async def setup_candidate_profile(
     extracted: dict,
     search_terms: list[str],
 ) -> dict:
-    """One-shot candidate onboarding from a CV — replaces all three Groq-powered steps.
+    """One-shot candidate onboarding from a CV — replaces all three LLM-powered steps.
 
     In agent mode the LLM client is disabled.  Claude should call this tool after
     reading the CV and synthesising all outputs in a single pass.

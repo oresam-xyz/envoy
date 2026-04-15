@@ -51,7 +51,7 @@ from envoy.discovery.precheck import safe_key
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.discovery.adapters.truelancer")
 
@@ -155,7 +155,7 @@ class TruelancerAdapter(BaseDiscoveryAdapter):
         self,
         config: AppConfig,
         db: "DatabaseTracker | None" = None,
-        llm: "GroqClient | None" = None,
+        llm: "LLMClient | None" = None,
     ) -> None:
         self._config = config
         self._db = db

@@ -19,10 +19,7 @@ import pytest
 def test_token_audit():
     import httpx
     from tools.mock_board.fixtures import JOBS, COMPANIES
-    try:
-        from envoy.llm.client import LLMClient  # type: ignore[attr-defined]
-    except ImportError:
-        from envoy.llm.client import GroqClient as LLMClient  # type: ignore[assignment]
+    from envoy.llm.client import LLMClient
     from envoy.candidate.profile import CandidateProfile
     from envoy.ats.schemas import FormQuestion
 

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from envoy.database.tracker import DatabaseTracker
     from envoy.discovery.handler import DiscoveryHandler
     from envoy.email.adapters.base import BaseJobAlertAdapter
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.email.monitor")
 
@@ -141,7 +141,7 @@ class EmailMonitor:
         db: DatabaseTracker,
         credentials_store: CredentialsStore,
         candidate_email: str,
-        llm_client: "GroqClient | None" = None,
+        llm_client: "LLMClient | None" = None,
         discovery_handler: "DiscoveryHandler | None" = None,
         config: "AppConfig | None" = None,
     ) -> None:

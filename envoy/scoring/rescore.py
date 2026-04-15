@@ -3,7 +3,7 @@
 Provides rescore_stale() for use by the dashboard settings route and any
 other callers that need to trigger rescoring outside the orchestrator cycle.
 
-Phase 12: Groq removed. rescore_stale() is now a fast deterministic-only pass —
+rescore_stale() is a fast deterministic-only pass —
 it runs disqualifier checks and marks ineligible jobs; qualifying jobs are left
 with scored_at=NULL so list_unscored_jobs() surfaces them for Claude to grade
 via MCP (get_job_for_grading → save_grade).

@@ -10,17 +10,14 @@ All tests marked @pytest.mark.integration will NOT run in CI.
 
 import pytest
 
-try:
-    from envoy.llm.client import LLMClient  # type: ignore[attr-defined]
-except ImportError:
-    from envoy.llm.client import GroqClient as LLMClient  # type: ignore[assignment]
+from envoy.llm.client import LLMClient
 from envoy.ats.schemas import FormQuestion, FormSpec
 from envoy.candidate.profile import CandidateProfile
 
 
 @pytest.fixture(scope="module")
 def llm():
-    pytest.skip("LLMClient (Ollama) removed — integration tests require updating for GroqClient")
+    pytest.skip("LLMClient integration tests require a live claude binary")
 
 
 @pytest.fixture(scope="module")

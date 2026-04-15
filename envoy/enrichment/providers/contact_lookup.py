@@ -38,7 +38,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 if TYPE_CHECKING:
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.enrichment.providers.contact_lookup")
 
@@ -89,7 +89,7 @@ class ContactResult:
 class ContactLookupProvider:
     """Two-step contact lookup with LLM normalisation and scoring."""
 
-    def __init__(self, llm: "GroqClient") -> None:
+    def __init__(self, llm: "LLMClient") -> None:
         self._llm = llm
 
     def lookup(
@@ -284,7 +284,7 @@ def _scrape_website(domain: str) -> tuple[str, list[str]]:
 
 # ── HN entry point ─────────────────────────────────────────────────────────────
 
-def run_hn_contact_lookup(db, llm: "GroqClient") -> None:
+def run_hn_contact_lookup(db, llm: "LLMClient") -> None:
     """Find and store contacts for all HN-source companies that don't have one yet."""
     provider = ContactLookupProvider(llm)
     companies = db.get_companies_needing_contact(source="hn_who_is_hiring")

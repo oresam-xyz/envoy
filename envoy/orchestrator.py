@@ -195,9 +195,8 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # LLM — single shared GroqClient instance; None if no API key set.
-        # Shared instance means the per-instance rate limiter applies across
-        # all generation and grading calls.
+        # LLM — single shared ClaudeCliClient instance; None in agent mode
+        # or if the claude binary is not on PATH.
         self._llm = build_llm_client(self._credentials_store, db=db)
         self._grader_llm = self._llm
 

@@ -131,7 +131,7 @@ envoy/
   captcha/
     solver.py            ← CaptchaSolver — Turnstile (2captcha) + reCAPTCHA (vision LLM)
   llm/
-    client.py            ← GroqClient — Groq API wrapper (llama-3.3-70b-versatile) + build_llm_client()
+    client.py            ← ClaudeCliClient — `claude -p` subprocess wrapper + build_llm_client()
     answer.py            ← generate_answer(), normalize_answer(), is_same_question()
   email/
     monitor.py           ← EmailMonitor — History API polling, linking, classification, state advance

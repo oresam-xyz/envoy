@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 _SYSTEM_PROMPT = """You are reviewing a candidate's role description before it is saved to a job application agent.
 
@@ -124,7 +124,7 @@ _SCHEMA: dict = {
 }
 
 
-def review_role_description(description: str, llm: "GroqClient") -> dict:
+def review_role_description(description: str, llm: "LLMClient") -> dict:
     """Extract structured preferences from a free-text role description.
 
     Returns a dict with keys:

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.resume.cover_letter")
 
@@ -66,8 +66,8 @@ def generate_cover_letter(
     profile: "CandidateProfile",
     projects: list[dict],
     tailored_cv: dict | None,
-    llm: "GroqClient",
-    grader_llm: "GroqClient | None" = None,
+    llm: "LLMClient",
+    grader_llm: "LLMClient | None" = None,
     quality_log: "dict | None" = None,
 ) -> str:
     """Generate a tailored cover letter for a specific job application.
@@ -79,7 +79,7 @@ def generate_cover_letter(
         projects: Selected portfolio projects [{name, description, …}]
         tailored_cv: Already-tailored structured CV dict from tailor() — or None if
                      resume tailoring was skipped/failed. Contains summary + experience entries.
-        llm: GroqClient instance
+        llm: LLMClient instance
 
     Returns:
         Cover letter text (250–320 words, ready to paste into a form field).
@@ -89,7 +89,7 @@ def generate_cover_letter(
     """
     job_title = job.get("title", "")
     company_name = job.get("company") or job.get("company_name") or ""
-    job_desc_excerpt = (job.get("description") or "")[:800]
+    job_desc_excerpt = (job.get("description") or "")[:2500]
 
     # Use local grader when available; fall back to main llm
     _grader = grader_llm or llm
@@ -177,6 +177,15 @@ def generate_cover_letter(
         "CONSTRAINT 5 — NO OVERCLAIMING: Do not claim more years of experience than "
         "stated in WORK EXPERIENCE. Do not claim skills or tools not present in "
         "WORK EXPERIENCE or PORTFOLIO PROJECTS.\n\n"
+        "CONSTRAINT 6 — REQUIREMENT COVERAGE: Before writing the letter, identify "
+        "the top 5–8 explicit technical requirements or qualifications from the JD. "
+        "The letter MUST address each one — either by referencing directly relevant "
+        "experience from WORK EXPERIENCE or PORTFOLIO PROJECTS, or by honestly "
+        "acknowledging that your experience is adjacent (e.g. 'I have not worked "
+        "directly with X but have applied the same principles through Y'). Do NOT "
+        "silently omit requirements the JD explicitly calls out. Do NOT claim "
+        "experience with a tool or technique not present in WORK EXPERIENCE or "
+        "PORTFOLIO PROJECTS — acknowledge the gap honestly instead.\n\n"
         "---\n\n"
         f"Write a cover letter for the following job application.\n\n"
         f"JOB TITLE: {job_title}\n"
@@ -249,6 +258,12 @@ def generate_cover_letter(
             "— making it read as robotic rather than natural professional writing. Flag only if the "
             "uniformity is pervasive (at least 2 of the 3 body paragraphs affected). Check this "
             "last, after violations 1 and 2.\n\n"
+            "VIOLATION 4 — MISSING REQUIREMENTS: The JD explicitly calls out specific technical "
+            "requirements or qualifications (tools, languages, frameworks, certifications) that the "
+            "letter neither addresses with relevant experience NOR honestly acknowledges as a gap. "
+            "Only flag if at least 2 distinct JD requirements are completely absent from the letter "
+            "with no acknowledgement — a letter that covers most requirements and honestly flags "
+            "gaps should pass.\n\n"
             "If any violation is present, return "
             "{\"pass\": false, \"violation\": \"<specific description>\"}.\n"
             "If none are present, return {\"pass\": true, \"violation\": \"\"}.\n"
@@ -430,8 +445,8 @@ def generate_freelance_proposal(
     profile: "CandidateProfile",
     projects: list[dict],
     tailored_cv: dict | None,
-    llm: "GroqClient",
-    grader_llm: "GroqClient | None" = None,
+    llm: "LLMClient",
+    grader_llm: "LLMClient | None" = None,
     quality_log: "dict | None" = None,
 ) -> str:
     """Generate a freelance proposal for a project listing (PPH, Freelancer, Twine, Truelancer).
@@ -447,7 +462,7 @@ def generate_freelance_proposal(
         profile: CandidateProfile
         projects: Selected portfolio projects
         tailored_cv: Tailored structured CV dict, or None
-        llm: GroqClient instance
+        llm: LLMClient instance
 
     Returns:
         Proposal text (200–300 words), ready to paste into the platform.

@@ -21,11 +21,12 @@ _KNOWN_CREDENTIALS: list[dict[str, str]] = [
     {"key": "gmail_refresh_token",           "label": "Refresh Token",    "category": "Gmail"},
     {"key": "discord_webhook_url",           "label": "Webhook URL",      "category": "Notifications"},
     {"key": "twocaptcha_api_key",            "label": "API Key",          "category": "CAPTCHA (2captcha)"},
+    {"key": "executive_placements_username", "label": "Username",         "category": "Job Boards"},
+    {"key": "executive_placements_password", "label": "Password",         "category": "Job Boards"},
     {"key": "offerzen_email",                "label": "Email",            "category": "Job Boards"},
     {"key": "offerzen_password",             "label": "Password",         "category": "Job Boards"},
     {"key": "github_token",                  "label": "Personal Access Token", "category": "GitHub"},
     {"key": "gitlab_token",                  "label": "Personal Access Token", "category": "GitLab"},
-    {"key": "groq_api_key",                  "label": "API Key",               "category": "LLM (Groq)"},
 ]
 
 _KNOWN_KEYS: set[str] = {c["key"] for c in _KNOWN_CREDENTIALS}

@@ -20,14 +20,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
     from envoy.database.tracker import DatabaseTracker
-    from envoy.llm.client import GroqClient
+    from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.discovery.adapters.hn_drafter")
 
 
 def run_hn_outreach_drafts(
     db: "DatabaseTracker",
-    llm: "GroqClient",
+    llm: "LLMClient",
     profile: "CandidateProfile",
 ) -> None:
     """Draft cold outreach emails for HN companies that have a contact but no draft yet."""
@@ -120,7 +120,7 @@ def _get_companies_needing_draft(db: "DatabaseTracker"):
 
 
 def _draft_email(
-    llm: "GroqClient",
+    llm: "LLMClient",
     profile: "CandidateProfile",
     company_name: str,
     recruiter_name: str | None,
