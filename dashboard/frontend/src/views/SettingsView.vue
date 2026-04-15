@@ -63,6 +63,7 @@ const form = reactive<Omit<Settings, 'scoring'> & { scoring: { source_auto_disab
       careerjunction_alert: true,
       executiveplacements_alert: true,
       fiverr_alert: true,
+      freelancer_alert: true,
       twine_alert: true,
       generic_alert: true,
     } as EmailAlertAdapters,
@@ -344,6 +345,7 @@ const emailAlertAdapterList: { key: keyof EmailAlertAdapters; label: string }[] 
   { key: 'careerjunction_alert',      label: 'Career Junction Alerts' },
   { key: 'executiveplacements_alert', label: 'Executive Placements Alerts' },
   { key: 'fiverr_alert',              label: 'Fiverr Inquiries' },
+  { key: 'freelancer_alert',          label: 'Freelancer Notifications' },
   { key: 'twine_alert',               label: 'Twine Job Alerts' },
   { key: 'generic_alert',             label: 'Generic Job Alert (LLM catch-all)' },
 ]

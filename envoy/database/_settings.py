@@ -117,6 +117,7 @@ class _SettingsMixin:
         _add("email.alert_adapters.careerjunction_alert",    config.email.alert_adapters_careerjunction_alert)
         _add("email.alert_adapters.executiveplacements_alert", config.email.alert_adapters_executiveplacements_alert)
         _add("email.alert_adapters.fiverr_alert",            config.email.alert_adapters_fiverr_alert)
+        _add("email.alert_adapters.freelancer_alert",        config.email.alert_adapters_freelancer_alert)
         _add("email.alert_adapters.twine_alert",             config.email.alert_adapters_twine_alert)
         _add("email.alert_adapters.generic_alert",           config.email.alert_adapters_generic_alert)
         _add("email.classifier.confidence_threshold",        config.email.classifier_confidence_threshold)

@@ -291,6 +291,7 @@ export interface CandidateProfile {
   portfolio_url?: string | null
   resume_path?: string | null
   photo_path?: string | null
+  national_id?: string | null
   gender_identity?: string | null
   ethnicity?: string[] | null
   veteran_status?: string | null
@@ -425,6 +426,7 @@ export interface EmailAlertAdapters {
   careerjunction_alert: boolean
   executiveplacements_alert: boolean
   fiverr_alert: boolean
+  freelancer_alert: boolean
   twine_alert: boolean
   generic_alert: boolean
 }

@@ -70,7 +70,7 @@ def _build_auto_submit_sources() -> frozenset[str]:
     return frozenset(sources)
 
 _AUTO_SUBMIT_SOURCES = _build_auto_submit_sources()
-_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "twine_alert", "generic_alert")
+_ALERT_ADAPTER_KEYS = ("careerjunction_alert", "executiveplacements_alert", "fiverr_alert", "freelancer_alert", "twine_alert", "generic_alert")
 
 
 def _read_settings(db: DatabaseTracker) -> dict:

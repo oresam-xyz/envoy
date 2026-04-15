@@ -189,6 +189,7 @@ class EmailMonitor:
                 "careerjunction_alert":    config.email.alert_adapters_careerjunction_alert,
                 "executiveplacements_alert": config.email.alert_adapters_executiveplacements_alert,
                 "fiverr_alert":            config.email.alert_adapters_fiverr_alert,
+                "freelancer_alert":        config.email.alert_adapters_freelancer_alert,
                 "twine_alert":             config.email.alert_adapters_twine_alert,
                 "generic_alert":           config.email.alert_adapters_generic_alert,
             }
