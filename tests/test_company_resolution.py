@@ -6,8 +6,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import json
+import sqlite3
+
 from envoy.config import AppConfig, CandidateConfig, DiscoveryConfig
-from envoy.discovery.company import normalise_company_name, resolve_company
+from envoy.discovery.company import _row_to_company, normalise_company_name, resolve_company
 from envoy.discovery.schemas import Company
 
 
@@ -220,3 +223,72 @@ def test_resolve_company_none_last_refreshed_no_warning(migrated_db, config, cap
     # last_refreshed is None → treated as stale and enriched, but we mock enrichment
     # so last_refreshed stays None. The "stale" log is emitted at INFO level.
     assert result.last_refreshed is None
+
+
+# ---------------------------------------------------------------------------
+# _row_to_company — null-safe deserialisation (Phase 4.3)
+# ---------------------------------------------------------------------------
+
+
+def _make_company_row(overrides: dict):
+    """Build a real sqlite3.Row from an in-memory DB with sensible defaults."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        "CREATE TABLE c ("
+        "id INTEGER, name TEXT, normalised_name TEXT, domain TEXT, "
+        "aliases TEXT, investors TEXT, data_sources TEXT, "
+        "raw_json TEXT, risk_signals TEXT, "
+        "layoff_flag INTEGER, blacklisted INTEGER, previously_applied INTEGER)"
+    )
+    defaults = dict(
+        id=1, name="TestCo", normalised_name="testco", domain=None,
+        aliases=None, investors=None, data_sources=None,
+        raw_json=None, risk_signals=None,
+        layoff_flag=0, blacklisted=0, previously_applied=0,
+    )
+    defaults.update(overrides)
+    conn.execute(
+        "INSERT INTO c VALUES (:id,:name,:normalised_name,:domain,"
+        ":aliases,:investors,:data_sources,:raw_json,:risk_signals,"
+        ":layoff_flag,:blacklisted,:previously_applied)",
+        defaults,
+    )
+    return conn.execute("SELECT * FROM c").fetchone()
+
+
+def test_row_to_company_null_list_fields_default_to_empty():
+    """NULL aliases/investors/data_sources/raw_json must not raise and default to []/{}."""
+    company = _row_to_company(_make_company_row({}))
+    assert company.aliases == []
+    assert company.investors == []
+    assert company.data_sources == []
+    assert company.raw_json == {}
+
+
+def test_row_to_company_json_strings_deserialise_correctly():
+    """Stored JSON strings must round-trip back to Python lists/dicts."""
+    company = _row_to_company(_make_company_row({
+        "aliases": json.dumps(["stripe.com"]),
+        "investors": json.dumps(["Sequoia"]),
+        "data_sources": json.dumps(["web_search"]),
+        "raw_json": json.dumps({"key": 1}),
+    }))
+    assert company.aliases == ["stripe.com"]
+    assert company.investors == ["Sequoia"]
+    assert company.data_sources == ["web_search"]
+    assert company.raw_json == {"key": 1}
+
+
+def test_row_to_company_malformed_json_defaults_to_empty():
+    """Malformed JSON strings must not raise — they fall back to []/{}."""
+    company = _row_to_company(_make_company_row({
+        "aliases": "not-valid-json",
+        "investors": "{broken",
+        "data_sources": "",
+        "raw_json": "???",
+    }))
+    assert company.aliases == []
+    assert company.investors == []
+    assert company.data_sources == []
+    assert company.raw_json == {}
