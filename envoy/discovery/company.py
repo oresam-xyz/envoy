@@ -166,17 +166,24 @@ def _row_to_company(row: object) -> Company:
 
     # Deserialise JSON array columns
     for key in ("aliases", "investors", "data_sources"):
-        if isinstance(data.get(key), str):
+        val = data.get(key)
+        if isinstance(val, str):
             try:
-                data[key] = json.loads(data[key])
+                data[key] = json.loads(val)
             except (ValueError, TypeError):
                 data[key] = []
+        elif not isinstance(val, list):
+            # Covers NULL (None from SQLite) and any other unexpected type
+            data[key] = []
 
-    if isinstance(data.get("raw_json"), str):
+    raw = data.get("raw_json")
+    if isinstance(raw, str):
         try:
-            data["raw_json"] = json.loads(data["raw_json"])
+            data["raw_json"] = json.loads(raw)
         except (ValueError, TypeError):
             data["raw_json"] = {}
+    elif not isinstance(raw, dict):
+        data["raw_json"] = {}
 
     # risk_signals is stored as a JSON string (list[dict] | null)
     if isinstance(data.get("risk_signals"), str):
