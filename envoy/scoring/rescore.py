@@ -59,28 +59,26 @@ def rescore_stale(config, db, force: bool = False) -> dict:
 
     floor_cache = {k: v[0] for k, v in db.get_salary_floor_conversions().items()}
 
-    # Build suppressed source set (only when auto-disable is enabled)
-    suppressed_sources: set[str] = set()
+    # Auto-disable discovery sources with zero qualifying jobs (source_auto_disable).
+    # This only affects future discovery — existing unscored jobs in DB are always scored
+    # regardless of source health, so good jobs already fetched are not silently dropped.
     if getattr(config.scoring, "source_auto_disable", False):
         min_score = config.limits.min_match_score
         health = db.get_source_health(min_score, min_sample=100)
-        suppressed_sources = {
-            h["source"] for h in health
-            if h["qualifying_count"] == 0
-        }
-        if suppressed_sources:
+        dead_sources = {h["source"] for h in health if h["qualifying_count"] == 0}
+        if dead_sources:
             logger.info(
-                "Source suppression active (zero qualifying jobs): %s",
-                sorted(suppressed_sources),
+                "Source auto-disable: zero qualifying jobs in %s — disabling discovery only",
+                sorted(dead_sources),
             )
             all_settings = db.get_settings()
-            for src in suppressed_sources:
+            for src in dead_sources:
                 key = f"discovery.sources.{src}"
                 if all_settings.get(key, True) is not False:
                     db.set_setting(key, False)
                     logger.info("Auto-disabled discovery source: %s", src)
 
-    disqualified = suppressed = prefiltered = failed = 0
+    disqualified = prefiltered = failed = 0
 
     total = len(rows)
     from envoy.events import emit
@@ -89,14 +87,6 @@ def rescore_stale(config, db, force: bool = False) -> dict:
         try:
             job = row_to_job(row)
             company = row_to_company(row)
-
-            if job.source in suppressed_sources:
-                logger.debug(
-                    "Skipping for suppressed source=%s job_id=%d",
-                    job.source, row["id"],
-                )
-                suppressed += 1
-                continue
 
             is_disq, reason = check_disqualifiers(job, company, profile, floor_cache)
             if is_disq:
@@ -129,13 +119,13 @@ def rescore_stale(config, db, force: bool = False) -> dict:
             failed += 1
 
     logger.info(
-        "rescore_stale: disqualified=%d suppressed=%d failed=%d (qualifying jobs left unscored for MCP grading)",
-        disqualified, suppressed, failed,
+        "rescore_stale: disqualified=%d failed=%d (qualifying jobs left unscored for MCP grading)",
+        disqualified, failed,
     )
     return {
         "rescored": 0,
         "disqualified": disqualified,
         "prefiltered": prefiltered,
-        "suppressed": suppressed,
+        "suppressed": 0,
         "failed": failed,
     }
