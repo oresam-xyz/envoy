@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.schemas import Company
@@ -209,6 +209,17 @@ def _row_to_company(row: object) -> Company:
                     dt = dt.replace(tzinfo=timezone.utc)
                 data[key] = dt
             except ValueError:
+                data[key] = None
+
+    # Parse date-only fields — Pydantic accepts ISO strings but rejects non-ISO
+    # formats (e.g. "Q3 2023"). Parse defensively so a bad value in the DB doesn't
+    # crash the caller with a ValidationError.
+    for key in ("last_funding_date", "layoff_date"):
+        val = data.get(key)
+        if isinstance(val, str):
+            try:
+                data[key] = date.fromisoformat(val[:10])
+            except (ValueError, TypeError):
                 data[key] = None
 
     return Company(**data)

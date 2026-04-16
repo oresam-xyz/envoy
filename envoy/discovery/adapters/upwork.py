@@ -113,6 +113,8 @@ class UpworkAdapter(BaseDiscoveryAdapter):
         # Uses persistent Chrome profile — no separate credential entry needed
         return False
 
+    _FETCH_TIMEOUT = 300.0  # seconds — overall cap so a frozen Chrome can't block forever
+
     def fetch(self) -> list[Job]:
         if self._browser is None:
             logger.warning(
@@ -121,7 +123,14 @@ class UpworkAdapter(BaseDiscoveryAdapter):
             )
             return []
         try:
-            return asyncio.run(self._async_fetch())
+            return asyncio.run(asyncio.wait_for(self._async_fetch(), timeout=self._FETCH_TIMEOUT))
+        except asyncio.TimeoutError:
+            logger.error(
+                "Upwork: fetch timed out after %.0fs — Chrome may be frozen",
+                self._FETCH_TIMEOUT,
+                extra={"phase": "discovery", "action": "fetch_timeout"},
+            )
+            return []
         except Exception as exc:
             logger.error(
                 "Upwork fetch failed: %s",
@@ -333,7 +342,10 @@ class UpworkAdapter(BaseDiscoveryAdapter):
         """Wait up to _CF_WAIT_TIMEOUT seconds for Cloudflare to auto-resolve."""
         deadline = asyncio.get_event_loop().time() + _CF_WAIT_TIMEOUT
         while asyncio.get_event_loop().time() < deadline:
-            title = (await page.title()).lower()
+            try:
+                title = (await asyncio.wait_for(page.title(), timeout=5.0)).lower()
+            except asyncio.TimeoutError:
+                raise ATSBlockedError("Upwork: page.title() timed out — Chrome may be frozen")
             if "just a moment" in title or "challenge" in title:
                 await asyncio.sleep(1.0)
                 continue
@@ -341,7 +353,10 @@ class UpworkAdapter(BaseDiscoveryAdapter):
                 raise ATSBlockedError(f"Upwork blocked this session: {page.url}")
             return  # cleared or never challenged
         # Timed out — check one last time
-        title = (await page.title()).lower()
+        try:
+            title = (await asyncio.wait_for(page.title(), timeout=5.0)).lower()
+        except asyncio.TimeoutError:
+            raise ATSBlockedError("Upwork: page.title() timed out — Chrome may be frozen")
         if "just a moment" in title or "challenge" in title:
             raise ATSBlockedError("Upwork Cloudflare challenge did not resolve in time")
 

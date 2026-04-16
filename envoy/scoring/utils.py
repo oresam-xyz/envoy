@@ -149,7 +149,11 @@ def row_to_company(row: sqlite3.Row) -> Company:
         elif field == "raw_json":
             if isinstance(val, str):
                 try:
-                    d[field] = json.loads(val)
+                    parsed = json.loads(val)
+                    # Guard against double-encoded values (parse produces a string,
+                    # not a dict) — leave unset so the model default {} applies.
+                    if isinstance(parsed, dict):
+                        d[field] = parsed
                 except (json.JSONDecodeError, TypeError):
                     d[field] = {}
             elif isinstance(val, dict):
@@ -173,4 +177,8 @@ def row_to_company(row: sqlite3.Row) -> Company:
             if val is not None:
                 d[field] = val
 
+    # Jobs with no matched company record (company_id IS NULL) produce all-NULL
+    # company columns from the LEFT JOIN — name is required on Company so we
+    # fall back to "unknown" rather than raising a ValidationError.
+    d.setdefault("name", "unknown")
     return Company(**d)
