@@ -97,6 +97,30 @@ _STANDARD_QUESTIONS: list[FormQuestion] = [
         field_type="input_file",
         required=True,
     ),
+    FormQuestion(
+        name="ApplicationForm.SaIdNumber",
+        label="SA ID Number",
+        field_type="input_text",
+        required=False,  # required for SA citizens; optional for non-citizens with passport
+    ),
+    FormQuestion(
+        name="ApplicationForm.Ethnicity",
+        label="Ethnicity",
+        field_type="multi_value_single_select",
+        required=False,
+        options=[
+            QuestionOption(label="African", value="1"),
+            QuestionOption(label="Coloured", value="2"),
+            QuestionOption(label="Indian/Asian", value="3"),
+            QuestionOption(label="White", value="4"),
+        ],
+    ),
+    FormQuestion(
+        name="ApplicationForm.ExperienceSummary",
+        label="Experience Summary",
+        field_type="input_textarea",
+        required=True,
+    ),
 ]
 
 
@@ -158,8 +182,9 @@ class HireResolveATSAdapter(ATSAdapter):
                 f"for {apply_page_url!r}"
             )
 
-        if "apply for" not in resp.text.lower():
-            # Likely expired or redirected to home page
+        if "apply for" not in resp.text.lower() or "applicationform" not in resp.text.lower():
+            # Likely expired or redirected to home page (home page contains "apply for"
+            # in generic content but lacks the ApplicationForm element)
             raise ATSBlockedError(
                 f"HireResolve: apply page does not look like an application form "
                 f"(URL: {apply_page_url!r})"
@@ -265,6 +290,7 @@ class HireResolveATSAdapter(ATSAdapter):
                     csrf_value=csrf_value,
                     file_id=str(file_id),
                     file_name=file_name,
+                    cover_letter=filled_form.cover_letter or "",
                 )
 
                 # httpx 0.28+ does not accept a list of tuples for `data`;
@@ -314,12 +340,35 @@ class HireResolveATSAdapter(ATSAdapter):
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
+def _resolve_ethnicity(value: str) -> str:
+    """Map a profile ethnicity label or HireResolve option ID to the correct option value.
+
+    HireResolve options: 1=African, 2=Coloured, 3=Indian/Asian, 4=White.
+    Returns empty string if the value cannot be mapped (leaves select blank).
+    """
+    v = (value or "").strip().lower()
+    if v in ("1", "2", "3", "4"):
+        return v
+    _map = {
+        "african": "1",
+        "coloured": "2",
+        "indian": "3",
+        "asian": "3",
+        "white": "4",
+    }
+    for key, code in _map.items():
+        if key in v:
+            return code
+    return ""  # unknown / "Prefer not to say" → leave blank
+
+
 def _build_form_payload(
     html: str,
     answers: dict,
     csrf_value: str,
     file_id: str,
     file_name: str,
+    cover_letter: str = "",
 ) -> list[tuple[str, str]]:
     """Build the multipart form payload for a Simplify HR apply submission.
 
@@ -364,6 +413,11 @@ def _build_form_payload(
                 continue
             # Default to empty (no selection); overridden later by answers
             fields.append((name, ""))
+        for ta in form.find_all("textarea"):
+            name = ta.get("name")
+            if not name:
+                continue
+            fields.append((name, ta.string or ""))
             # file inputs are handled separately; checkboxes handled below
 
     # Override / fill standard fields
@@ -380,15 +434,41 @@ def _build_form_payload(
     _set("ApplicationForm.Phone",      answers.get("ApplicationForm.Phone", ""))
     _set("ApplicationForm.GenderId",   _resolve_gender(answers.get("ApplicationForm.GenderId", "1")))
 
-    # NationalityId and WorkEligibilityId are optional (not always on every form)
+    # NationalityId, WorkEligibilityId and CountryId are optional (not always on every form)
     if any(n == "ApplicationForm.NationalityId" for n, _ in fields) or answers.get("ApplicationForm.NationalityId"):
         _set("ApplicationForm.NationalityId", _resolve_nationality(answers.get("ApplicationForm.NationalityId", "")))
     if any(n == "ApplicationForm.WorkEligibilityId" for n, _ in fields) or answers.get("ApplicationForm.WorkEligibilityId"):
         _set("ApplicationForm.WorkEligibilityId", _resolve_work_eligibility(answers.get("ApplicationForm.WorkEligibilityId", "")))
+    if any(n == "ApplicationForm.CountryId" for n, _ in fields):
+        _set("ApplicationForm.CountryId", "1")  # 1 = South Africa
 
     _set("ApplicationForm.UploadedCvFileId", file_id)
     _set("ApplicationForm.CvTempFileName",   file_name)
     _set("ApplicationForm.AcceptTermsConditions", "true")
+    _set("ApplicationForm.SaIdNumber", answers.get("ApplicationForm.SaIdNumber", ""))
+    _set("ApplicationForm.Ethnicity", _resolve_ethnicity(answers.get("ApplicationForm.Ethnicity", "")))
+    # ExperienceSummary: use the explicitly resolved answer, or fall back to the cover letter
+    _set(
+        "ApplicationForm.ExperienceSummary",
+        answers.get("ApplicationForm.ExperienceSummary") or cover_letter,
+    )
+    # Address fields (Province/State, City, Post Code) — present on some forms
+    if any(n == "ApplicationForm.Address2" for n, _ in fields):
+        _set("ApplicationForm.Address2", answers.get("ApplicationForm.Address2") or "Western Cape")
+    if any(n == "ApplicationForm.CityName" for n, _ in fields):
+        _set("ApplicationForm.CityName", answers.get("ApplicationForm.CityName") or "Cape Town")
+    if any(n == "ApplicationForm.Address3" for n, _ in fields):
+        _set("ApplicationForm.Address3", answers.get("ApplicationForm.Address3") or "8001")
+
+    # Custom open-text questions ([N].Answer where type=text) — use cover letter as fallback
+    # so the required field is not left blank. The radio-button "Yes" path is already
+    # handled by the form-walker above; this handles the text-input variant.
+    for i in range(10):
+        key = f"[{i}].Answer"
+        if any(n == key for n, _ in fields):
+            existing = next((v for n, v in fields if n == key), "")
+            if not existing.strip():
+                _set(key, cover_letter[:500] if cover_letter else "N/A")
 
     return fields
 
