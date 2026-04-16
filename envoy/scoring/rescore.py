@@ -78,7 +78,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                     db.set_setting(key, False)
                     logger.info("Auto-disabled discovery source: %s", src)
 
-    disqualified = prefiltered = failed = 0
+    disqualified = pending_grading = prefiltered = failed = 0
 
     total = len(rows)
     from envoy.events import emit
@@ -103,14 +103,15 @@ def rescore_stale(config, db, force: bool = False) -> dict:
                 )
                 disqualified += 1
             else:
-                # Leave scored_at=NULL — Claude grades via get_job_for_grading + save_grade
-                continue
+                # Leave scored_at=NULL — queued for LLM grading via get_job_for_grading + save_grade
+                pending_grading += 1
 
-            done = disqualified
+            done = disqualified + pending_grading
             if done % 25 == 0:
                 emit("scoring_progress", {
                     "rescored": 0,
                     "disqualified": disqualified,
+                    "pending_grading": pending_grading,
                     "total": total,
                 })
 
@@ -119,12 +120,13 @@ def rescore_stale(config, db, force: bool = False) -> dict:
             failed += 1
 
     logger.info(
-        "rescore_stale: disqualified=%d failed=%d (qualifying jobs left unscored for MCP grading)",
-        disqualified, failed,
+        "rescore_stale: disqualified=%d pending_grading=%d failed=%d",
+        disqualified, pending_grading, failed,
     )
     return {
         "rescored": 0,
         "disqualified": disqualified,
+        "pending_grading": pending_grading,
         "prefiltered": prefiltered,
         "suppressed": 0,
         "failed": failed,

@@ -388,7 +388,7 @@ class Orchestrator:
         # Initialise all summary buckets so the final dict is always complete
         # regardless of which stages actually ran.
         discovery_summary: dict = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 0}
-        scoring_summary: dict = {"rescored": 0, "disqualified": 0}
+        scoring_summary: dict = {"rescored": 0, "disqualified": 0, "pending_grading": 0}
         retried = retry_failed = applied = needs_input = apply_failed = 0
         sweep_submitted = sweep_failed = 0
 

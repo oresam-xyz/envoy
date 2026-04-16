@@ -18,6 +18,7 @@ interface RunSummary {
   errors?: number
   rescored?: number
   disqualified?: number
+  pending_grading?: number
   retried?: number
   retry_failed?: number
   applied?: number
@@ -64,8 +65,8 @@ const STAGES = [
     label: 'SCORING',
     icon: '◈',
     desc: 'LLM-score new and stale jobs against candidate profile',
-    statKeys: ['rescored', 'disqualified'],
-    statLabels: ['scored', 'disqualified'],
+    statKeys: ['pending_grading', 'disqualified'],
+    statLabels: ['pending grading', 'disqualified'],
     triggerable: true,
   },
   {
@@ -223,7 +224,7 @@ function eventToLine(event: RunEvent): TerminalLine {
       ...base,
       prefix: '◈',
       prefixClass: 'text-gray-500',
-      text: `scored ${p.rescored} · disqualified ${p.disqualified}${p.total ? ` of ${p.total}` : ''}`,
+      text: `pending ${p.pending_grading ?? 0} · disqualified ${p.disqualified}${p.total ? ` of ${p.total}` : ''}`,
       textClass: 'text-gray-400',
     }
   }
@@ -865,7 +866,7 @@ function logTimestamp(iso: string): string {
               <span class="font-bold" :class="statusColor(run.status)">{{ run.status.toUpperCase() }}</span>
             </td>
             <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.new ?? '—' }}</td>
-            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.rescored ?? '—' }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.pending_grading ?? run.summary?.rescored ?? '—' }}</td>
             <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.applied ?? '—' }}</td>
             <td class="px-5 py-2.5 text-right">
               <span v-if="run.errors?.length" class="text-cyber-magenta font-bold">{{ run.errors.length }}</span>
