@@ -13,12 +13,13 @@ import hashlib
 import json
 import logging
 import re
-from email.utils import parsedate_to_datetime
+from email.utils import parseaddr, parsedate_to_datetime
 from datetime import timezone
 from typing import TYPE_CHECKING
 
 from envoy.email.classifier import EmailClassifier
 from envoy.email.gmail_client import GmailClient, GmailClientError
+from envoy.email.inbound_parser import InboundOutreachParser, extract_document_text
 from envoy.email.notifier import DiscordNotifier
 
 if TYPE_CHECKING:
@@ -179,6 +180,7 @@ class EmailMonitor:
         )
         self._notifier = DiscordNotifier(credentials_store.get("discord_webhook_url"))
         self._discovery_handler = discovery_handler
+        self._inbound_parser = InboundOutreachParser(llm_client)
 
         # Trigger @register_alert side-effects and load registered adapters
         import envoy.email.adapters  # noqa: F401
@@ -284,7 +286,7 @@ class EmailMonitor:
         parsed = _parse_message(raw)
         app_id = self._link_application(parsed)
 
-        self._db.log_email(
+        email_log_id = self._db.log_email(
             message_id=message_id,
             app_id=app_id,
             received_at=parsed["received_at"],
@@ -334,8 +336,25 @@ class EmailMonitor:
                 )
                 break  # one adapter owns this email; don't try others after a detect() hit
 
-        # --- Phase 5b: classify and write back category ---
-        category, confidence = self._classifier.classify(parsed)
+        # --- Phase 11a + 5b: classify email ---
+        # For unlinked emails (no matching application), run the inbound outreach
+        # check FIRST — the main classifier is designed for application responses
+        # and will misfit recruiter outreach into follow_up_needed/interview_invite.
+        # Only fall through to the main classifier if inbound check says it's not
+        # outreach (spam / unknown).
+        if app_id is None:
+            inbound_category = self._check_inbound_outreach(
+                parsed, raw, email_log_id
+            )
+            if inbound_category == "inbound_outreach":
+                self._db.update_email_log_category(message_id, "inbound_outreach")
+                return {**parsed, "application_id": None}
+            # Not inbound outreach — fall through to main classifier
+            category, confidence = self._classifier.classify(parsed)
+        else:
+            # Linked email: main application-response classifier only
+            category, confidence = self._classifier.classify(parsed)
+
         self._db.update_email_log_category(message_id, category)
 
         threshold = self._classifier._confidence_threshold
@@ -367,6 +386,198 @@ class EmailMonitor:
             self._notifier.notify(category, parsed["subject"], title, company)
 
         return {**parsed, "application_id": app_id}
+
+    # ------------------------------------------------------------------
+    # Phase 11a: inbound outreach handling
+    # ------------------------------------------------------------------
+
+    def _check_inbound_outreach(
+        self,
+        parsed: dict,
+        raw_message: dict,
+        email_log_id: int,
+    ) -> str:
+        """Determine whether an unlinked unknown email is recruiter outreach.
+
+        Returns ``"inbound_outreach"`` if confirmed and handled, otherwise
+        ``"unknown"``.
+
+        Flow:
+        1. LLM Call 1 — classify_inbound() → category + tier (classifier.py)
+        2. PDF attachment extraction (safe, text-only, 500 KB cap)
+        3. LLM Call 2 — extract_job() → structured job fields
+        4. LLM Call 3 — generate_reply() → draft subject + body
+        5. upsert_job(source="inbound_email", via_inbound_email=True, ...)
+        6. create_review_item(type="inbound_reply") — pending or auto-sent
+        7. Discord notification at tier priority
+        """
+        # --- Step 1: classify ---
+        category, confidence, tier = self._classifier.classify_inbound(parsed)
+        if category != "inbound_outreach" or confidence < 0.7:
+            return "unknown"
+
+        logger.info(
+            "Inbound outreach detected from %s (tier=%s, confidence=%.2f)",
+            parsed.get("sender", ""),
+            tier,
+            confidence,
+            extra={"phase": "email_monitor", "action": "inbound_outreach", "tier": tier},
+        )
+
+        # --- Step 2: attachment extraction + intent classification ---
+        doc_text, doc_mime = extract_document_text(raw_message, gmail_client=self._client)
+        attachment_text: str | None = None
+        if doc_text:
+            if self._inbound_parser.classify_document_intent(doc_text):
+                attachment_text = doc_text
+                logger.info(
+                    "Attachment classified as job document (mime=%s, %d chars) — including in extraction",
+                    doc_mime, len(doc_text),
+                    extra={"phase": "email_monitor", "action": "inbound_outreach"},
+                )
+            else:
+                logger.info(
+                    "Attachment is not a job document (mime=%s) — dropped from extraction",
+                    doc_mime,
+                    extra={"phase": "email_monitor", "action": "inbound_outreach"},
+                )
+
+        # --- Step 3: job extraction ---
+        extracted = self._inbound_parser.extract_job(parsed, attachment_text)
+
+        # --- Step 4: draft reply ---
+        draft = self._inbound_parser.generate_reply(parsed, extracted, tier)
+
+        # --- Step 5: create job record ---
+        _, sender_email = parseaddr(parsed.get("sender") or "")
+        sender_email = sender_email.lower() or (parsed.get("sender") or "")[:200]
+
+        role_title = extracted.get("role_title") or "Inbound Opportunity"
+        company = extracted.get("company")
+
+        try:
+            job_id = self._db.upsert_job(
+                source="inbound_email",
+                external_id=f"inbound_{parsed['message_id']}",
+                title=role_title,
+                company=company,
+                location=extracted.get("location"),
+                remote=bool(extracted.get("remote")),
+                ats_type="inbound_email",
+                salary_min=extracted.get("salary_min"),
+                salary_max=extracted.get("salary_max"),
+                salary_currency=extracted.get("currency"),
+                description=parsed.get("body", "")[:5000],
+                raw_json={
+                    "inbound": True,
+                    "sender": parsed.get("sender"),
+                    "message_id": parsed["message_id"],
+                    "tier": tier,
+                    "tech_stack": extracted.get("tech_stack", []),
+                    "notes": extracted.get("notes", ""),
+                },
+                via_inbound_email=True,
+                inbound_sender=sender_email,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to upsert inbound job: %s",
+                exc,
+                extra={"phase": "email_monitor", "action": "inbound_outreach"},
+            )
+            return "unknown"
+
+        # --- Step 6: review queue item ---
+        original_subject = (parsed.get("subject") or "").strip()
+        reply_subject = (
+            draft["subject"]
+            if draft["subject"].lower().startswith("re:")
+            else f"Re: {original_subject}"
+        )
+
+        payload = {
+            "to": sender_email,
+            "subject": reply_subject,
+            "body": draft["body"],
+            "in_reply_to_message_id": parsed["message_id"],
+            "thread_id": parsed.get("thread_id") or "",
+            "job_id": job_id,
+            "tier": tier,
+            "extracted": extracted,
+            "email_log_id": email_log_id,
+            "auto_sent": False,
+        }
+
+        settings = self._db.get_settings()
+        auto_submit = bool(settings.get("limits.auto_submit_enabled", False))
+
+        if auto_submit and tier != "speculative":
+            # Auto-send the draft and record it as already resolved
+            try:
+                self._client.send_reply(
+                    to=sender_email,
+                    subject=reply_subject,
+                    body=draft["body"],
+                    thread_id=parsed.get("thread_id") or "",
+                    in_reply_to_message_id=parsed["message_id"],
+                )
+                payload["auto_sent"] = True
+                review_id = self._db.create_review_item(
+                    "inbound_reply",
+                    payload,
+                    entity_id=job_id,
+                    entity_table="jobs",
+                    reason=f"Auto-sent inbound reply (tier={tier})",
+                    confidence=confidence,
+                )
+                self._db.resolve_review_item(review_id, "approved", notes="auto-sent")
+                logger.info(
+                    "Inbound reply auto-sent to %s (job_id=%d, tier=%s)",
+                    sender_email, job_id, tier,
+                    extra={
+                        "phase": "email_monitor",
+                        "action": "inbound_auto_sent",
+                        "job_id": job_id,
+                        "tier": tier,
+                    },
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Auto-send failed for inbound reply to %s: %s — queuing for manual review",
+                    sender_email,
+                    exc,
+                    extra={"phase": "email_monitor", "action": "inbound_auto_sent"},
+                )
+                payload["auto_sent"] = False
+                self._db.create_review_item(
+                    "inbound_reply",
+                    payload,
+                    entity_id=job_id,
+                    entity_table="jobs",
+                    reason=f"Inbound recruiter outreach (tier={tier}) — auto-send failed",
+                    confidence=confidence,
+                )
+        else:
+            # Queue for manual review — "APPROVE & SEND" in dashboard
+            self._db.create_review_item(
+                "inbound_reply",
+                payload,
+                entity_id=job_id,
+                entity_table="jobs",
+                reason=f"Inbound recruiter outreach (tier={tier})",
+                confidence=confidence,
+            )
+
+        # --- Step 7: Discord notification ---
+        notify_category = f"inbound_{tier}" if tier else "inbound_outreach"
+        self._notifier.notify(
+            notify_category,
+            parsed.get("subject", ""),
+            role_title,
+            company or "",
+        )
+
+        return "inbound_outreach"
 
     # Category → application state mapping
     _CATEGORY_TO_STATE: dict[str, str] = {

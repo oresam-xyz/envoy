@@ -80,8 +80,8 @@ and the design decision notes for every implemented feature. Consult it when:
 | 7f.7  | Scoring — Disqualifier Hit Rate      | Complete    | —        |
 | 7f.8  | Scoring — Score Band vs. Application Rate | Complete | —      |
 | 8     | Proactive Outreach                   | Complete    | —        |
-| 11a   | Inbound Outreach — Detection + Classification | Pending | Normal |
-| 11b   | Inbound Outreach — Draft Reply Generation | Pending | Normal  |
+| 11a   | Inbound Outreach — Detection + Classification | Complete | —     |
+| 11b   | Inbound Outreach — Draft Reply Generation | Complete | —  |
 | 11c   | Inbound Outreach — Agency Entity + Enrichment | Pending | Normal |
 | 11d   | Inbound Outreach — Agency Intelligence | Pending   | Low      |
 | 9     | Self-Improvement (LLM Feedback Loop) | Pending     | Low      |
@@ -1884,28 +1884,81 @@ Higher intent signal than outbound applications since the recruiter found you.
 Depends on Phase 5a (email infrastructure) and 5b (classification).
 
 #### 11a — Inbound Outreach Detection + Classification
-Extends the Phase 5b email classifier with a new `inbound_outreach` category.
-Signals: no matching application in DB for sender's company, subject/body
-patterns ("opportunity", "reaching out", "your background"), sender domain is
-a known agency or unrecognised company. Sub-classifies by intent tier:
 
-| Tier | Signals | Priority |
+**Classification flow:** emails that fall through the keyword classifier as
+`unknown` with no linked application are passed to a dedicated LLM call
+(`EmailClassifier.classify_inbound()`). If confirmed as `inbound_outreach`
+(confidence ≥ 0.7), the full 11a pipeline runs; otherwise they stay `unknown`.
+
+**Three-call LLM chain** (all calls injection-hardened: body in `<email>` tags,
+2000-char cap, no credentials in context):
+- **Call 1** (`classify_inbound`) — category + tier; classification only
+- **Call 2** (`extract_job`) — role_title, company, salary, remote, tech_stack; extraction only
+- **Call 3** (`generate_reply`) — draft reply subject + body; tier-aware prompt
+
+**Intent tiers:**
+
+| Tier | Signals | Discord |
 |---|---|---|
-| `high_intent` | Named company, specific role, personalised body | High |
-| `low_intent` | Agency, vague company, template feel | Normal |
-| `referred` | Referral mention in body | Highest |
-| `speculative` | "Are you open?" with no role details | Low |
+| `referred` | Body mentions referral / "X suggested I reach out" | @here |
+| `high_intent` | Named company, specific role, salary or personalised body | notification |
+| `low_intent` | Agency sender, vague company, template-feel | notification |
+| `speculative` | "Are you open?" with no role or company details | silent |
 
-Intent tier drives notification priority in Discord and dashboard.
+**Job record:** created with `source="inbound_email"`, `via_inbound_email=1`,
+`inbound_sender=<sender email>`. The `via_inbound_email` flag triggers a +0.10
+score bump in `analyse_job_llm()` at scoring time.
+
+**Document attachments (document-agnostic):** `extract_document_text()` in
+`inbound_parser.py` walks the Gmail MIME tree for supported attachment types
+(PDF via pdfplumber, DOCX/DOC via python-docx, RTF via striprtf, plain-text
+.txt). Parts with Gmail's `attachmentId` (server-side storage) are fetched via
+`GmailClient.fetch_attachment_bytes()`. Two-pass MIME search: binary document
+types (PDF/DOCX/RTF) take priority over text/plain — text/plain is only treated
+as an attachment when it has an explicit `filename`. Raw bytes capped at 500 KB;
+extracted text capped at 2000 chars (text-only, never executed).
+
+**Document intent classification (Call 1b):** a separate LLM call
+(`InboundOutreachParser.classify_document_intent()`) runs after extraction and
+before the extraction prompt. Only documents classified as a job description /
+role brief (confidence ≥ 0.7) are passed to `extract_job()`. Company brochures,
+NDAs, newsletters, and other non-JD content are silently dropped — preventing
+injection and noise from irrelevant documents.
+
+**Reply path:** a `review_queue` item of type `inbound_reply` is created with
+`{to, subject, body, in_reply_to_message_id, thread_id, ...}`. The dashboard
+shows an "APPROVE & SEND" button (already wired for `inbound_reply` type).
+`_send_email()` in `review.py` calls `gmail.send_reply()` (new method) when
+`in_reply_to_message_id` is present, inserting the reply into the existing
+Gmail thread.
+
+**Auto-send:** if `limits.auto_submit_enabled = true` and tier ≠ `speculative`,
+the draft is sent immediately via `GmailClient.send_reply()` and the review item
+is created already resolved (`status=approved, notes="auto-sent"`). On auto-send
+failure the item falls back to pending for manual review.
+
+**New DB columns** (`jobs` table, `job-app` delete category):
+- `via_inbound_email INTEGER DEFAULT 0`
+- `inbound_sender TEXT`
+
+**Key files:** `envoy/email/classifier.py`, `envoy/email/inbound_parser.py` (new),
+`envoy/email/monitor.py`, `envoy/email/gmail_client.py`, `envoy/email/notifier.py`,
+`envoy/scoring/llm_fit.py`, `envoy/database/migration.py`, `envoy/database/_jobs.py`,
+`dashboard/api/routes/review.py`.
 
 #### 11b — Inbound Outreach Draft Reply Generation
-For agency inbound (`inbound_outreach`, sender domain ≠ hiring company), LLM
-drafts a short natural reply requesting: company name, salary range, tech stack.
-Reads like a human wrote it — not a form, not a list. Candidate reviews and
-sends from job inbox. Email monitor picks up the recruiter's response, LLM
-extracts company/role/salary details, triggers company enrichment + job record
-creation automatically. For in-house inbound (sender domain = hiring company),
-draft expresses interest and asks for next steps instead.
+
+Folded into Phase 11a. The `generate_reply()` call (LLM Call 3) is tier-aware:
+`low_intent` and `speculative` ask for company name / salary / stack; `high_intent`
+and `referred` express interest and request next steps. Reads like a human wrote
+it. Auto-send if `limits.auto_submit_enabled = true` and tier ≠ `speculative`;
+otherwise queued as `inbound_reply` in the review queue for candidate approval.
+
+The original 11b scope also included agency-vs-in-house domain detection
+(sender domain ≠ hiring company → agency path). That distinction has not been
+implemented — the tier signal (`low_intent` = likely agency) serves as a
+sufficient proxy for now. The domain-based split can be added in 11c alongside
+the `RecruitmentAgency` entity.
 
 #### 11c — Agency Entity + Enrichment
 `RecruitmentAgency` is a first-class DB entity, similar to `Company`.

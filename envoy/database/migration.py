@@ -1157,6 +1157,35 @@ def apply_phase12_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_inbound_email_migration(db_path)
+
+
+def apply_inbound_email_migration(db_path: Path) -> None:
+    """Add inbound email signal columns to jobs — Phase 11a.
+
+    via_inbound_email  INTEGER DEFAULT 0  — 1 when job was created from a
+                                            recruiter-initiated email (not a
+                                            job board listing).  Triggers a
+                                            +0.10 score bump at scoring time.
+    inbound_sender     TEXT               — raw From: header of the source email,
+                                            stored for dedup and dashboard display.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "via_inbound_email" not in existing:
+            conn.execute(
+                "ALTER TABLE jobs ADD COLUMN via_inbound_email INTEGER NOT NULL DEFAULT 0"
+            )
+        if "inbound_sender" not in existing:
+            conn.execute("ALTER TABLE jobs ADD COLUMN inbound_sender TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def apply_target_companies_migration(db_path: Path) -> None:
     """Add target_companies table and rename orphaned jobs from removed adapters.

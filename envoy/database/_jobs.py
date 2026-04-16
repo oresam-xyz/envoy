@@ -46,6 +46,8 @@ class _JobsMixin:
         salary_min_converted: int | None = None,
         salary_max_converted: int | None = None,
         salary_converted_currency: str | None = None,
+        via_inbound_email: bool = False,
+        inbound_sender: str | None = None,
     ) -> int:
         """Insert or update a job listing. Returns the job id."""
         now = _now()
@@ -58,8 +60,9 @@ class _JobsMixin:
                  ats_type, salary_min, salary_max, salary_currency,
                  description, raw_json, discovered_at, score, posted_at,
                  role_type, day_rate, contract_length, inside_ir35, salary_period,
-                 salary_min_converted, salary_max_converted, salary_converted_currency)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 salary_min_converted, salary_max_converted, salary_converted_currency,
+                 via_inbound_email, inbound_sender)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (source, external_id) DO UPDATE SET
                 title                    = excluded.title,
                 company                  = excluded.company,
@@ -82,13 +85,16 @@ class _JobsMixin:
                 salary_period            = excluded.salary_period,
                 salary_min_converted     = COALESCE(excluded.salary_min_converted, jobs.salary_min_converted),
                 salary_max_converted     = COALESCE(excluded.salary_max_converted, jobs.salary_max_converted),
-                salary_converted_currency = COALESCE(excluded.salary_converted_currency, jobs.salary_converted_currency)
+                salary_converted_currency = COALESCE(excluded.salary_converted_currency, jobs.salary_converted_currency),
+                via_inbound_email        = excluded.via_inbound_email,
+                inbound_sender           = excluded.inbound_sender
             """,
             (source, external_id, title, company, location, int(remote), url, apply_url,
              ats_type, salary_min, salary_max, salary_currency,
              description, raw, now, score, posted_at,
              role_type, day_rate, contract_length, _inside_ir35, salary_period,
-             salary_min_converted, salary_max_converted, salary_converted_currency),
+             salary_min_converted, salary_max_converted, salary_converted_currency,
+             int(via_inbound_email), inbound_sender),
         )
         self._conn.commit()
         # Always SELECT — lastrowid is unreliable for upserts that hit the

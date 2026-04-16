@@ -40,6 +40,11 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "submitted":          ("✈️", "Application Submitted", False),
     # Application runner — ATS blocked during submission
     "ats_blocked":        ("🚫", "ATS Blocked",           False),
+    # Phase 11a — inbound recruiter outreach tiers
+    "inbound_referred":    ("🎯", "Inbound — Referred",     True),
+    "inbound_high_intent": ("📨", "Inbound — High Intent",  False),
+    "inbound_low_intent":  ("📬", "Inbound — Low Intent",   False),
+    # inbound_speculative is intentionally omitted — silent (too noisy)
 }
 
 # Silent categories — never post

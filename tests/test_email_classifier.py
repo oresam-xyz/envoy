@@ -248,5 +248,6 @@ def test_all_valid_categories_present():
         "follow_up_needed",
         "unknown",
         "job_alert",
+        "inbound_outreach",  # Phase 11a
     }
     assert VALID_CATEGORIES == expected

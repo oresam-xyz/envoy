@@ -172,12 +172,17 @@ class GmailClient:
         if attach_file:
             msg: MIMEMultipart | MIMEText = MIMEMultipart("mixed")
             msg.attach(MIMEText(body, "plain", "utf-8"))
-            pdf_bytes = Path(resume_path).read_bytes()
-            part = MIMEApplication(pdf_bytes, _subtype="pdf")
+            attach_path = Path(resume_path)
+            file_bytes = attach_path.read_bytes()
+            # Determine subtype from extension; fall back to octet-stream
+            ext = attach_path.suffix.lower().lstrip(".")
+            _EXT_SUBTYPE = {"pdf": "pdf", "docx": "vnd.openxmlformats-officedocument.wordprocessingml.document", "doc": "msword", "rtf": "rtf"}
+            subtype = _EXT_SUBTYPE.get(ext, "octet-stream")
+            part = MIMEApplication(file_bytes, _subtype=subtype)
             part.add_header(
                 "Content-Disposition",
                 "attachment",
-                filename=attachment_filename or Path(resume_path).name,
+                filename=attachment_filename or attach_path.name,
             )
             msg.attach(part)
         else:
@@ -201,3 +206,77 @@ class GmailClient:
             extra={"phase": "email", "action": "send"},
         )
         return result["id"]
+
+    def send_reply(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        thread_id: str,
+        in_reply_to_message_id: str,
+    ) -> str:
+        """Send a reply that threads into an existing Gmail conversation.
+
+        Sets In-Reply-To and References headers so Gmail places the message in
+        the correct thread rather than starting a new one.
+
+        Args:
+            to:                      Recipient address.
+            subject:                 Subject line (should start with "Re: ").
+            body:                    Plain-text reply body.
+            thread_id:               Gmail threadId of the conversation.
+            in_reply_to_message_id:  Gmail message ID (``id`` field) of the
+                                     message being replied to.
+
+        Returns:
+            The Gmail message ID of the sent reply.
+
+        Raises:
+            GmailClientError: If the API call fails.
+        """
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["To"] = to
+        msg["Subject"] = subject
+        msg["In-Reply-To"] = in_reply_to_message_id
+        msg["References"] = in_reply_to_message_id
+
+        raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+        try:
+            result = self._service.users().messages().send(
+                userId="me",
+                body={"raw": raw, "threadId": thread_id},
+            ).execute()
+        except Exception as exc:
+            raise GmailClientError(f"send_reply failed: {exc}") from exc
+
+        logger.info(
+            "Reply sent to %s (thread_id=%s, message_id=%s)",
+            to, thread_id, result.get("id"),
+            extra={"phase": "email", "action": "send_reply"},
+        )
+        return result["id"]
+
+    def fetch_attachment_bytes(self, message_id: str, attachment_id: str) -> bytes | None:
+        """Fetch an attachment stored server-side by attachmentId.
+
+        Gmail stores attachments > ~10 KB as separate resources rather than
+        inline base64 in the message payload. This fetches the raw bytes.
+
+        Returns:
+            Raw bytes of the attachment, or None if the fetch fails.
+        """
+        try:
+            result = self._service.users().messages().attachments().get(
+                userId="me",
+                messageId=message_id,
+                id=attachment_id,
+            ).execute()
+            data = result.get("data", "")
+            return base64.urlsafe_b64decode(data + "==") if data else None
+        except Exception as exc:
+            logger.warning(
+                "Failed to fetch attachment (message_id=%s, attachment_id=%s): %s",
+                message_id, attachment_id, exc,
+                extra={"phase": "email", "action": "fetch_attachment"},
+            )
+            return None

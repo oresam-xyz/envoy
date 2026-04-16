@@ -643,6 +643,14 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         iw = max(0.0, min(1.0, iw))
         final_score = round(fit_score * (1.0 - iw) + interview_score * iw, 2)
 
+        # Phase 11a: inbound signal bump — recruiter found us, not the reverse.
+        inbound_note = ""
+        if getattr(job, "via_inbound_email", None) or (
+            isinstance(job, dict) and job.get("via_inbound_email")
+        ):
+            final_score = round(min(1.0, final_score + 0.10), 2)
+            inbound_note = " [+0.10 inbound signal]"
+
         # Freelancer/Twine/Truelancer/Upwork are always contract — don't let LLM override.
         inferred_role_type = (
             "contract"
@@ -657,7 +665,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
             "fit_score":           fit_score,
             "interview_score":     interview_score,
             "score":               final_score,
-            "reasoning":           result.get("interview_reasoning", ""),
+            "reasoning":           result.get("interview_reasoning", "") + inbound_note,
             "fit_reasoning":       result.get("fit_reasoning", ""),
             "interview_reasoning": result.get("interview_reasoning", ""),
             "skills":              skills,
