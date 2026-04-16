@@ -407,6 +407,14 @@ class Orchestrator:
                 self._tracker.start_stage("scoring")
                 try:
                     scoring_summary = self._rescore_stale()
+                    if self._llm is not None:
+                        from envoy.scoring.rescore import score_unscored_jobs
+                        llm_result = score_unscored_jobs(self._config, self._db, self._llm)
+                        scoring_summary["rescored"] = llm_result["rescored"]
+                        scoring_summary["pending_grading"] = max(
+                            0, scoring_summary.get("pending_grading", 0) - llm_result["rescored"]
+                        )
+                        scoring_summary["failed"] = scoring_summary.get("failed", 0) + llm_result["failed"]
                 except Exception as exc:
                     self._tracker.add_error("scoring", str(exc))
                     scoring_summary = {"rescored": 0, "disqualified": 0}

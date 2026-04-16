@@ -269,3 +269,46 @@ def build_llm_client(credentials_store=None, db=None) -> "ClaudeCliClient | None
         extra={"phase": "llm", "action": "client_init", "backend": "none"},
     )
     return None
+
+
+def build_scoring_client(db=None) -> "ClaudeCliClient | None":
+    """Build a ClaudeCliClient for explicit scoring calls.
+
+    Same as build_llm_client() but skips the interactive-session guard —
+    when scoring is explicitly triggered (MCP run_scoring, FE orchestrator)
+    the caller wants the ClaudeCliClient regardless of whether a Claude Code
+    session is active.  Business hours suppression still applies.
+    """
+    bh_suppress      = True
+    bh_start         = 8
+    bh_end           = 18
+    bh_weekdays_only = True
+    if db is not None:
+        flat = db.get_settings()
+        bh_suppress      = flat.get("llm.business_hours_suppress",      bh_suppress)
+        bh_start         = int(flat.get("llm.business_hours_start",     bh_start))
+        bh_end           = int(flat.get("llm.business_hours_end",       bh_end))
+        bh_weekdays_only = flat.get("llm.business_hours_weekdays_only", bh_weekdays_only)
+
+    if bh_suppress and _in_business_hours(bh_start, bh_end, bh_weekdays_only):
+        now = datetime.now(_SAST)
+        logger.info(
+            "LLM scoring: business hours (%s SAST) — suppressed until %02d:00",
+            now.strftime("%H:%M"), bh_end,
+            extra={"phase": "llm", "action": "client_init", "backend": "none", "reason": "business_hours"},
+        )
+        return None
+
+    if shutil.which("claude") is not None:
+        logger.info(
+            "LLM scoring: using Claude CLI (%s)",
+            _CLAUDE_MODEL,
+            extra={"phase": "llm", "action": "client_init", "backend": "claude_cli", "model": _CLAUDE_MODEL},
+        )
+        return ClaudeCliClient()
+
+    logger.warning(
+        "LLM scoring: `claude` binary not found — scoring disabled.",
+        extra={"phase": "llm", "action": "client_init", "backend": "none"},
+    )
+    return None

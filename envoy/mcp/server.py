@@ -313,15 +313,29 @@ async def run_discovery(limit: int | None = None) -> dict:
 
 @mcp.tool()
 async def run_scoring(force: bool = False) -> dict:
-    """Run the deterministic rescoring pipeline.
+    """Run the full two-pass scoring pipeline.
 
-    Returns {rescored, disqualified, prefiltered, suppressed, failed}.
+    Pass 1 (deterministic): disqualifier checks — disqualified jobs are persisted,
+    qualifying jobs left with scored_at=NULL.
+    Pass 2 (LLM): ClaudeCliClient scores all unscored jobs (up to 50 per call).
+    Business hours suppression still applies to the LLM pass.
+
+    Returns {rescored, disqualified, pending_grading, prefiltered, suppressed, failed}.
     Set force=True to re-score all jobs regardless of TTL or candidate hash.
     """
-    from envoy.scoring.rescore import rescore_stale
+    from envoy.scoring.rescore import rescore_stale, score_unscored_jobs
+    from envoy.llm.client import build_scoring_client
 
     config, db = get_config_and_db()
-    return await asyncio.to_thread(rescore_stale, config, db, force)
+    result = await asyncio.to_thread(rescore_stale, config, db, force)
+
+    llm_client = build_scoring_client(db=db)
+    if llm_client is not None:
+        llm_result = await asyncio.to_thread(score_unscored_jobs, config, db, llm_client)
+        result["rescored"] = llm_result["rescored"]
+        result["failed"] = result.get("failed", 0) + llm_result["failed"]
+
+    return result
 
 
 @mcp.tool()

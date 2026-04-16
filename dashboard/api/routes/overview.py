@@ -213,8 +213,10 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         f"""
         SELECT COUNT(*) FROM applications a
         JOIN jobs j ON a.job_id = j.id
-        WHERE a.state IN ('submitted', 'interview_scheduled', 'assessment_sent',
-                          'offer_received', 'rejected')
+        WHERE (
+            a.state IN ('submitted', 'interview_scheduled', 'assessment_sent', 'offer_received')
+            OR (a.state = 'rejected' AND a.applied_at IS NOT NULL)
+        )
         {_xs_j}
         """,
         _xp,
@@ -283,8 +285,10 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
             SELECT strftime('%Y-W%W', a.applied_at) as week, COUNT(*) as applied
             FROM applications a
             JOIN jobs j ON a.job_id = j.id
-            WHERE a.state IN ('submitted', 'interview_scheduled', 'assessment_sent',
-                              'offer_received', 'rejected')
+            WHERE (
+                a.state IN ('submitted', 'interview_scheduled', 'assessment_sent', 'offer_received')
+                OR (a.state = 'rejected' AND a.applied_at IS NOT NULL)
+            )
             {_xs_j}
             GROUP BY week
             ORDER BY week DESC
@@ -431,8 +435,10 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
                    SUM(CASE WHEN a.state IN ('interview_scheduled', 'offer_received') THEN 1 ELSE 0 END) as responses
             FROM jobs j
             LEFT JOIN applications a ON a.job_id = j.id
-                AND a.state IN ('submitted', 'interview_scheduled', 'assessment_sent',
-                                'offer_received', 'rejected')
+                AND (
+                    a.state IN ('submitted', 'interview_scheduled', 'assessment_sent', 'offer_received')
+                    OR (a.state = 'rejected' AND a.applied_at IS NOT NULL)
+                )
             WHERE j.score IS NOT NULL {_xs_j}
             GROUP BY j.id
             """,

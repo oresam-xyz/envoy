@@ -1,12 +1,16 @@
 """Standalone rescore entry point.
 
-Provides rescore_stale() for use by the dashboard settings route and any
-other callers that need to trigger rescoring outside the orchestrator cycle.
+Two-pass scoring pipeline:
 
-rescore_stale() is a fast deterministic-only pass —
-it runs disqualifier checks and marks ineligible jobs; qualifying jobs are left
-with scored_at=NULL so list_unscored_jobs() surfaces them for Claude to grade
-via MCP (get_job_for_grading → save_grade).
+1. rescore_stale()        — deterministic disqualifier pass (always runs).
+                            Qualifying jobs are left with scored_at=NULL.
+
+2. score_unscored_jobs()  — LLM scoring pass (runs when a ClaudeCliClient is
+                            available, i.e. unattended systemd/FE context).
+                            When triggered from an interactive Claude Code
+                            session the LLM client is None and this step is
+                            skipped; Claude grades via MCP tools instead
+                            (get_job_for_grading → save_grade).
 """
 
 from __future__ import annotations
@@ -131,3 +135,107 @@ def rescore_stale(config, db, force: bool = False) -> dict:
         "suppressed": 0,
         "failed": failed,
     }
+
+
+def score_unscored_jobs(config, db, llm_client, batch_size: int = 50) -> dict:
+    """LLM-score jobs that passed the deterministic disqualifier (scored_at IS NULL).
+
+    Called by the orchestrator when self._llm is a live ClaudeCliClient
+    (unattended systemd/FE context). Skipped entirely in interactive Claude
+    Code sessions — Claude grades via get_job_for_grading + save_grade instead.
+
+    Args:
+        config:     AppConfig
+        db:         DatabaseTracker
+        llm_client: ClaudeCliClient instance (never None — callers guard this)
+        batch_size: max jobs per invocation (default 50, prevents runaway runs)
+
+    Returns:
+        {"rescored": int, "failed": int}
+    """
+    from envoy.candidate.profile import load_profile
+    from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
+    from envoy.scoring.utils import row_to_job, row_to_company
+    from envoy.events import emit
+
+    profile = load_profile(db)
+    if profile is None:
+        logger.warning("score_unscored_jobs: no candidate profile — skipping")
+        return {"rescored": 0, "failed": 0}
+
+    c_hash = candidate_fit_hash(profile, weights=config.scoring.weights)
+    iw = float(getattr(config.scoring.weights, "interview_weight", 0.7))
+
+    rows = db._conn.execute(
+        "SELECT j.*, c.glassdoor_rating, c.glassdoor_review_count, c.layoff_flag, "
+        "c.layoff_date, c.layoff_size, c.headcount_trend, c.funding_stage, "
+        "c.last_funding_date, c.eng_salary_p50, c.blacklisted, c.blacklist_reason, "
+        "c.previously_applied, c.previous_application_outcome, c.data_sources, "
+        "c.risk_signals, c.id AS company_obj_id, c.name AS company_obj_name, "
+        "c.domain AS company_obj_domain "
+        "FROM jobs j LEFT JOIN companies c ON j.company_id = c.id "
+        "WHERE j.scored_at IS NULL AND j.status != 'disqualified' "
+        "ORDER BY j.discovered_at DESC LIMIT ?",
+        (batch_size,),
+    ).fetchall()
+    if not rows:
+        logger.info("score_unscored_jobs: no unscored jobs")
+        return {"rescored": 0, "failed": 0}
+
+    logger.info("score_unscored_jobs: LLM-grading %d job(s)", len(rows))
+    rescored = failed = 0
+
+    for row in rows:
+        job_id = row["id"]
+        try:
+            job     = row_to_job(row)
+            company = row_to_company(row)
+
+            result = analyse_job_llm(job, company, profile, llm_client, weights=config.scoring.weights)
+
+            if result.get("_transient_error"):
+                logger.warning("score_unscored_jobs: transient LLM error for job_id=%d — skipping", job_id)
+                failed += 1
+                continue
+
+            fit_score       = max(0.0, min(1.0, float(result.get("fit_score", 0.5))))
+            interview_score = max(0.0, min(1.0, float(result.get("interview_score", 0.5))))
+            final_score     = round(fit_score * (1.0 - iw) + interview_score * iw, 4)
+            role_type       = result.get("role_type", "unknown")
+
+            breakdown = {
+                "final_score":       final_score,
+                "fit_score":         fit_score,
+                "interview_score":   interview_score,
+                "interview_weight":  round(iw, 2),
+                "status":            "active",
+                "disqualify_reason": None,
+                "llm_reasoning":     result.get("interview_reasoning", ""),
+                "fit_reasoning":     result.get("fit_reasoning", ""),
+                "signals": [
+                    {"name": "fit_score",       "value": round(fit_score, 2),       "weight": round(1.0 - iw, 2), "contributed": True, "note": result.get("fit_reasoning", "")},
+                    {"name": "interview_score", "value": round(interview_score, 2), "weight": round(iw, 2),       "contributed": True, "note": result.get("interview_reasoning", "")},
+                ],
+            }
+
+            db.update_job_score(
+                job_id, final_score, breakdown, "active", None,
+                scored_at=True, score_candidate_hash=c_hash,
+            )
+            db.update_job_role_type(
+                job_id, role_type,
+                result.get("day_rate"),
+                result.get("contract_length"),
+                result.get("inside_ir35"),
+            )
+            rescored += 1
+
+            if rescored % 10 == 0:
+                emit("scoring_progress", {"rescored": rescored, "pending_grading": len(rows) - rescored - failed, "total": len(rows)})
+
+        except Exception:
+            logger.exception("score_unscored_jobs: failed for job_id=%d", job_id)
+            failed += 1
+
+    logger.info("score_unscored_jobs: rescored=%d failed=%d", rescored, failed)
+    return {"rescored": rescored, "failed": failed}
