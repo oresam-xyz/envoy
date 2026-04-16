@@ -141,6 +141,12 @@ def _read_settings(db: DatabaseTracker) -> dict:
         "outreach": {
             "enabled": get("outreach.enabled", False),
         },
+        "llm": {
+            "business_hours_suppress":      get("llm.business_hours_suppress",      True),
+            "business_hours_start":         get("llm.business_hours_start",         8),
+            "business_hours_end":           get("llm.business_hours_end",           18),
+            "business_hours_weekdays_only": get("llm.business_hours_weekdays_only", True),
+        },
     }
 
 
@@ -237,6 +243,17 @@ def _validate_settings(body: dict) -> list[str]:
     oa = body.get("outreach", {})
     if "enabled" in oa and not isinstance(oa["enabled"], bool):
         errors.append("outreach.enabled must be a boolean")
+
+    llm = body.get("llm", {})
+    if "business_hours_suppress" in llm and not isinstance(llm["business_hours_suppress"], bool):
+        errors.append("llm.business_hours_suppress must be a boolean")
+    if "business_hours_weekdays_only" in llm and not isinstance(llm["business_hours_weekdays_only"], bool):
+        errors.append("llm.business_hours_weekdays_only must be a boolean")
+    for field in ("business_hours_start", "business_hours_end"):
+        if field in llm:
+            val = llm[field]
+            if not isinstance(val, int) or not (0 <= val <= 23):
+                errors.append(f"llm.{field} must be an integer between 0 and 23")
 
     return errors
 
@@ -394,6 +411,16 @@ async def put_settings(
     oa = body.get("outreach", {})
     if "enabled" in oa:
         db.set_setting("outreach.enabled", bool(oa["enabled"]))
+
+    llm = body.get("llm", {})
+    if "business_hours_suppress" in llm:
+        db.set_setting("llm.business_hours_suppress", bool(llm["business_hours_suppress"]))
+    if "business_hours_start" in llm:
+        db.set_setting("llm.business_hours_start", int(llm["business_hours_start"]))
+    if "business_hours_end" in llm:
+        db.set_setting("llm.business_hours_end", int(llm["business_hours_end"]))
+    if "business_hours_weekdays_only" in llm:
+        db.set_setting("llm.business_hours_weekdays_only", bool(llm["business_hours_weekdays_only"]))
 
     # Keep app-level config in sync so future in-process scoring uses new weights
     request.app.state.config = load_config_from_db(db)

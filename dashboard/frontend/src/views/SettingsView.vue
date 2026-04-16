@@ -82,6 +82,12 @@ const form = reactive<Omit<Settings, 'scoring'> & { scoring: { source_auto_disab
   outreach: {
     enabled: false,
   },
+  llm: {
+    business_hours_suppress: true,
+    business_hours_start: 8,
+    business_hours_end: 18,
+    business_hours_weekdays_only: true,
+  },
 })
 
 const errors = ref<Record<string, string>>({})
@@ -405,6 +411,9 @@ async function loadSettings() {
   if (data.outreach && form.outreach) {
     Object.assign(form.outreach, data.outreach)
   }
+  if (data.llm && form.llm) {
+    Object.assign(form.llm, data.llm)
+  }
 }
 
 async function saveSettings() {
@@ -652,6 +661,62 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
             </div>
           </div>
           <p class="text-xs text-gray-700 font-mono text-right">Haiku · $0.80/M in · $4.00/M out</p>
+        </div>
+
+        <!-- LLM Schedule -->
+        <div>
+          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">LLM Schedule</h3>
+          <p class="text-xs text-gray-600 mb-4 font-mono">
+            Suppress automated LLM calls (scoring, cover letters, answers) during business hours to avoid competing with interactive use.
+          </p>
+          <div class="space-y-4">
+            <div class="flex items-center justify-between">
+              <div>
+                <span class="text-sm text-gray-300 font-cyber tracking-wide">Suppress During Business Hours</span>
+                <p class="text-xs text-gray-600 mt-0.5 font-mono">Pause background LLM tasks during the configured window.</p>
+              </div>
+              <button
+                type="button"
+                class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none ml-4"
+                :class="form.llm!.business_hours_suppress ? 'bg-cyber-cyan' : 'bg-gray-700'"
+                @click="form.llm!.business_hours_suppress = !form.llm!.business_hours_suppress"
+              >
+                <span
+                  class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                  :class="form.llm!.business_hours_suppress ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+                />
+              </button>
+            </div>
+            <div v-if="form.llm!.business_hours_suppress" class="space-y-3 pl-0">
+              <div class="flex items-center gap-4">
+                <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Window Start (hour)</label>
+                <input v-model.number="form.llm!.business_hours_start" type="number" min="0" max="23" class="input w-20" />
+                <span class="text-xs text-gray-600 font-mono">0–23, SAST</span>
+              </div>
+              <div class="flex items-center gap-4">
+                <label class="w-48 text-sm text-gray-300 font-cyber tracking-wide">Window End (hour)</label>
+                <input v-model.number="form.llm!.business_hours_end" type="number" min="0" max="23" class="input w-20" />
+                <span class="text-xs text-gray-600 font-mono">exclusive</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <div>
+                  <span class="text-sm text-gray-300 font-cyber tracking-wide">Weekdays Only</span>
+                  <p class="text-xs text-gray-600 mt-0.5 font-mono">Always run on weekends regardless of the window.</p>
+                </div>
+                <button
+                  type="button"
+                  class="relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors focus:outline-none ml-4"
+                  :class="form.llm!.business_hours_weekdays_only ? 'bg-cyber-cyan' : 'bg-gray-700'"
+                  @click="form.llm!.business_hours_weekdays_only = !form.llm!.business_hours_weekdays_only"
+                >
+                  <span
+                    class="inline-block h-4 w-4 transform rounded-full transition-transform"
+                    :class="form.llm!.business_hours_weekdays_only ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-400'"
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
         <button @click="saveSettings" class="btn-primary w-full">Save Settings</button>

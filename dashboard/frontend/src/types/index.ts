@@ -473,4 +473,10 @@ export interface Settings {
   outreach?: {
     enabled: boolean
   }
+  llm?: {
+    business_hours_suppress: boolean
+    business_hours_start: number
+    business_hours_end: number
+    business_hours_weekdays_only: boolean
+  }
 }
