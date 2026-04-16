@@ -68,7 +68,7 @@ _PAGE_LOAD_TIMEOUT = 25_000   # ms — Cloudflare can take a moment
 _SELECTOR_TIMEOUT = 15_000    # ms
 _PAGE_DELAY = 2.0             # seconds between search pages
 _DETAIL_DELAY = 1.0           # seconds between detail page fetches
-_CF_WAIT_TIMEOUT = 20.0       # seconds to wait for Cloudflare auto-resolution
+_CF_WAIT_TIMEOUT = 90.0       # seconds to wait for Cloudflare auto-resolution
 
 # Job URL: /jobs/{title-slug}_~{hex-job-id}/
 _JOB_ID_RE = re.compile(r"_~([0-9a-f]+)", re.IGNORECASE)
@@ -114,6 +114,8 @@ class UpworkAdapter(BaseDiscoveryAdapter):
         return False
 
     _FETCH_TIMEOUT = 300.0  # seconds — overall cap so a frozen Chrome can't block forever
+    # Pre-flight against the search base URL — same CF zone as actual search pages
+    _CF_PREFLIGHT_URL = _SEARCH_URL
 
     def fetch(self) -> list[Job]:
         if self._browser is None:
@@ -150,6 +152,27 @@ class UpworkAdapter(BaseDiscoveryAdapter):
 
         cfg = self._config.discovery.upwork
         page = await self._browser.get_page()  # type: ignore[union-attr]
+
+        # Pre-flight: establish cf_clearance cookie before entering the search loop.
+        # Without this, every page.goto() in a fresh Chrome session can trigger CF,
+        # and the 45s wait fires per page instead of once up front.
+        try:
+            await page.goto(
+                self._CF_PREFLIGHT_URL,
+                timeout=_PAGE_LOAD_TIMEOUT,
+                wait_until="domcontentloaded",
+            )
+            await self._wait_for_cf_clearance(page)
+            logger.info(
+                "Upwork: pre-flight CF check passed",
+                extra={"phase": "discovery", "action": "preflight_ok"},
+            )
+        except Exception as exc:
+            logger.warning(
+                "Upwork: pre-flight failed (%s) — proceeding anyway",
+                exc,
+                extra={"phase": "discovery", "action": "preflight_failed"},
+            )
 
         # Load known Upwork IDs once for the whole run (used for early-exit check)
         known_ids: set[str] = set()
