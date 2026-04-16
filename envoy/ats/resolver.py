@@ -108,6 +108,9 @@ _L1_MAPPINGS: list[tuple[str, str, object]] = [
     ("university",      "school",           None),
     ("college",         "school",           None),
     ("degree",          "degree",           None),
+    ("national id",    "national_id",      None),
+    ("sa id",          "national_id",      None),
+    ("id number",      "national_id",      None),
     # Language fluency — "Do you speak X?" / "Are you fluent in X?"
     ("speak",           "languages",        _transform_language_check),
     ("fluent in",       "languages",        _transform_language_check),
@@ -324,12 +327,15 @@ class AnswerResolver:
         )):
             return Resolution(answer="No", confidence=1.0, source="profile")
 
-        # Special case: EEO / diversity fields — decline to state by default.
+        # Special case: EEO / diversity fields — use profile value if set, else decline.
         # Workday surfaces these in Step 4 (Self Identify). The profile fields
         # gender_identity, veteran_status, disability_status are checked by the
         # general _L1_MAPPINGS above, but if they are unset we return a safe
         # "Decline to state" rather than blocking the application.
         if any(kw in label_lower for kw in ("race", "ethnicity", "self identify", "self-identify")):
+            _eth = getattr(self._candidate, "ethnicity", None) or []
+            if _eth:
+                return Resolution(answer=str(_eth[0]), confidence=1.0, source="profile")
             return Resolution(answer="Prefer not to say", confidence=1.0, source="profile")
 
         # Special case: work authorisation (jurisdiction-aware)

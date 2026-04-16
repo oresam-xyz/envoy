@@ -843,6 +843,43 @@ class ApplicationRunner:
             ):
                 answers.append(FilledAnswer(name="proposal_text", value=cl_val))
 
+            # For HireResolve, inject fields added to _STANDARD_QUESTIONS after some
+            # apps were already prepared. These fields are missing from their stored
+            # submitted_form_json but required by the current form.
+            if job.get("ats_type") == "hire_resolve":
+                if cl_val and not any(a.name == "ApplicationForm.ExperienceSummary" for a in answers):
+                    answers.append(FilledAnswer(
+                        name="ApplicationForm.ExperienceSummary",
+                        value=cl_val,
+                        source="profile",
+                        confidence=1.0,
+                    ))
+                _nat_id = getattr(self._candidate, "national_id", None)
+                if _nat_id and not any(a.name == "ApplicationForm.SaIdNumber" for a in answers):
+                    answers.append(FilledAnswer(
+                        name="ApplicationForm.SaIdNumber",
+                        value=_nat_id,
+                        source="profile",
+                        confidence=1.0,
+                    ))
+                _eth_list = getattr(self._candidate, "ethnicity", None) or []
+                if _eth_list and not any(a.name == "ApplicationForm.Ethnicity" for a in answers):
+                    answers.append(FilledAnswer(
+                        name="ApplicationForm.Ethnicity",
+                        value=str(_eth_list[0]),
+                        source="profile",
+                        confidence=1.0,
+                    ))
+                # CountryId is not stored in form answers (added to the adapter after prep);
+                # inject it so _build_form_payload's presence-check fires correctly.
+                if not any(a.name == "ApplicationForm.CountryId" for a in answers):
+                    answers.append(FilledAnswer(
+                        name="ApplicationForm.CountryId",
+                        value="1",
+                        source="profile",
+                        confidence=1.0,
+                    ))
+
             # Re-render tailored PDF from saved JSON (avoids re-running LLM tailor).
             resume_path = self._candidate.resume_path or ""
             tailored_cv_raw = app_row["tailored_cv_json"]

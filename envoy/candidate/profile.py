@@ -82,6 +82,7 @@ class CandidateProfile(BaseModel):
     linkedin_url: str | None = None
     github_url: str | None = None
     portfolio_url: str | None = None
+    national_id: str | None = None          # SA ID number (required by some local ATS forms)
     resume_path: str | None = None          # absolute or relative path to PDF
     photo_path: str | None = None           # absolute path to headshot image (for PDF render)
     # Extracted resume text — populated at load time, never persisted to DB or API.

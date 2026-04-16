@@ -53,6 +53,7 @@ const profileForm = reactive<Omit<Partial<CandidateProfile>, 'referral_source'> 
   portfolio_url: '',
   resume_path: '',
   photo_path: '',
+  national_id: '',
   gender_identity: '',
   ethnicity: [],
   veteran_status: '',
@@ -138,6 +139,7 @@ async function loadProfile() {
     skills: data.skills ?? [],
     languages: data.languages ?? [],
     ethnicity: data.ethnicity ?? [],
+    national_id: data.national_id ?? '',
   })
   roleDescription.value = data.role_description ?? ''
   unemployed.value = data.currently_employed === false ? true : !data.current_company
@@ -611,6 +613,45 @@ onMounted(async () => {
               placeholder="Add a search term…"
             />
             <button @click="addSearchTerm" class="btn-primary text-xs px-3" :disabled="!newSearchTerm.trim()">Add</button>
+          </div>
+        </section>
+
+        <!-- SA application form details — required by local ATS platforms -->
+        <section>
+          <h2 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-4">Application Form Details</h2>
+          <p class="text-xs text-gray-600 mb-3">Required by South African ATS platforms (HireResolve, PNet, CareerJunction).</p>
+          <div class="space-y-3">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">SA ID Number</label>
+              <input
+                v-model="profileForm.national_id"
+                class="input w-full font-mono"
+                placeholder="13-digit SA ID number"
+                maxlength="13"
+              />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Gender</label>
+              <select v-model="profileForm.gender_identity" class="input w-full">
+                <option value="">Prefer not to say</option>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Ethnicity (EE compliance)</label>
+              <select
+                :value="(profileForm.ethnicity as string[])[0] ?? ''"
+                @change="profileForm.ethnicity = [($event.target as HTMLSelectElement).value].filter(Boolean)"
+                class="input w-full"
+              >
+                <option value="">Prefer not to say</option>
+                <option value="African">African</option>
+                <option value="Coloured">Coloured</option>
+                <option value="Indian/Asian">Indian/Asian</option>
+                <option value="White">White</option>
+              </select>
+            </div>
           </div>
         </section>
 
