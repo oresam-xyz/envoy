@@ -24,16 +24,13 @@ def _make_row(**kwargs) -> sqlite3.Row:
 
 
 def _make_orchestrator(max_per_day: int = 5) -> tuple[Orchestrator, MagicMock]:
-    """Return a (Orchestrator, db_mock) pair with LLM disabled.
-
-    The mock DB returns scoring.mode='agent' so build_llm_client() returns None
-    without needing to patch any network layer.
-    """
+    """Return a (Orchestrator, db_mock) pair with LLM disabled."""
     config = AppConfig(limits=LimitsConfig(max_applications_per_day=max_per_day))
     db = MagicMock()
-    db.get_settings.return_value = {"scoring.mode": "agent"}
+    db.get_settings.return_value = {}
 
-    orch = Orchestrator(config, db)
+    with patch("envoy.orchestrator.build_llm_client", return_value=None):
+        orch = Orchestrator(config, db)
     return orch, db
 
 

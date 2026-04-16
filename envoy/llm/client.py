@@ -201,39 +201,20 @@ def build_llm_client(credentials_store=None, db=None) -> "ClaudeCliClient | None
     """Build a ClaudeCliClient for unattended automation, or None to suppress LLM.
 
     Returns None (LLM disabled) when ANY of the following are true:
-    1. ``scoring.mode == "agent"`` in DB — explicit agent-mode override.
-    2. Running inside a Claude Code interactive session
+    1. Running inside a Claude Code interactive session
        (CLAUDE_CODE_ENTRYPOINT env var is set) — Claude handles intelligent
        steps via MCP tools; automated calls would be redundant.
-    3. Current time is 08:00–18:00 SAST — user is assumed present and
+    2. Current time is 08:00–18:00 SAST — user is assumed present and
        supervising; automated LLM is suppressed in favour of MCP review.
-    4. ``claude`` binary not found on PATH.
+    3. ``claude`` binary not found on PATH.
 
     Outside business hours, in an unattended process (systemd/cron), with the
-    binary available and agent mode off → returns a ClaudeCliClient.
+    binary available → returns a ClaudeCliClient.
 
-    ``db`` is accepted and used to check agent mode when provided; otherwise
-    the DB is opened ephemerally for the setting check.
+    Whether to use the LLM for a given task (e.g. scoring vs outreach) is the
+    caller's responsibility — the factory does not inspect pipeline mode flags.
     """
-    # ── 1. Explicit agent-mode guard (DB setting) ────────────────────────────
-    _mode: str | None = None
-    try:
-        if db is not None:
-            _mode = db.get_settings().get("scoring.mode")
-        else:
-            from envoy.database.tracker import DatabaseTracker
-            _mode = DatabaseTracker().get_settings().get("scoring.mode")
-    except Exception:
-        pass  # DB unavailable — fall through to context checks
-
-    if _mode == "agent":
-        logger.info(
-            "LLM: agent mode (DB setting) — automated LLM disabled",
-            extra={"phase": "llm", "action": "client_init", "backend": "none", "reason": "agent_mode"},
-        )
-        return None
-
-    # ── 2. Interactive Claude Code session ───────────────────────────────────
+    # ── 1. Interactive Claude Code session ───────────────────────────────────
     if _in_interactive_session():
         logger.info(
             "LLM: interactive Claude Code session detected (CLAUDE_CODE_ENTRYPOINT=%s) — "
@@ -243,7 +224,7 @@ def build_llm_client(credentials_store=None, db=None) -> "ClaudeCliClient | None
         )
         return None
 
-    # ── 3. Business hours guard (08:00–18:00 SAST) ───────────────────────────
+    # ── 2. Business hours guard (08:00–18:00 SAST) ───────────────────────────
     if _in_business_hours():
         from datetime import datetime
         now = datetime.now(_SAST)
@@ -254,7 +235,7 @@ def build_llm_client(credentials_store=None, db=None) -> "ClaudeCliClient | None
         )
         return None
 
-    # ── 4. Binary check ──────────────────────────────────────────────────────
+    # ── 3. Binary check ──────────────────────────────────────────────────────
     if shutil.which("claude") is not None:
         logger.info(
             "LLM: unattended mode — using Claude CLI (%s)",

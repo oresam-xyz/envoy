@@ -195,10 +195,10 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # LLM — single shared ClaudeCliClient instance; None in agent mode
-        # or if the claude binary is not on PATH.
+        # LLM — single shared ClaudeCliClient instance; None if running inside
+        # an interactive Claude Code session, during business hours, or if the
+        # claude binary is not on PATH.
         self._llm = build_llm_client(self._credentials_store, db=db)
-        self._grader_llm = self._llm
 
         # Browser + CAPTCHA infrastructure
         self._browser = BrowserManager(config)
