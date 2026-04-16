@@ -45,7 +45,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     profile = load_profile(db)
     if profile is None:
         logger.warning("rescore_stale: no candidate profile — skipping")
-        return {"rescored": 0, "disqualified": 0, "prefiltered": 0, "suppressed": 0, "failed": 0}
+        return {"rescored": 0, "disqualified": 0, "pending_grading": 0, "prefiltered": 0, "suppressed": 0, "failed": 0}
 
     if refresh_due(db):
         compute_and_store_floor_conversions(profile, db)
@@ -57,7 +57,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     rows = db.get_stale_jobs(c_hash, ttl, force=force)
     if not rows:
         logger.info("rescore_stale: no stale jobs")
-        return {"rescored": 0, "disqualified": 0, "prefiltered": 0, "suppressed": 0, "failed": 0}
+        return {"rescored": 0, "disqualified": 0, "pending_grading": 0, "prefiltered": 0, "suppressed": 0, "failed": 0}
 
     logger.info("rescore_stale: %d stale job(s) to process", len(rows))
 
