@@ -508,7 +508,7 @@ class EmailMonitor:
 
         rows = self._db._conn.execute(
             """
-            SELECT a.id, j.title
+            SELECT a.id, j.title, j.url, j.apply_url
             FROM applications a
             JOIN jobs j ON a.job_id = j.id
             WHERE j.source = ?
@@ -555,6 +555,36 @@ class EmailMonitor:
                     extra={"phase": "email_monitor", "action": "link_platform_sender", "app_id": row["id"]},
                 )
                 return row["id"]
+
+        # Title match failed — fall back to URL overlap.
+        # PPH and Freelancer both include a "View Project" link in notification emails
+        # whose path matches the URL stored on the job.  Strip query-strings and trailing
+        # slashes so redirect-wrapped and clean links both hit.
+        email_url_bases: set[str] = {
+            re.split(r"[?#]", u)[0].rstrip("/")
+            for u in re.findall(r"https?://[^\s\"'<>\]]+", searchable)
+        }
+        if email_url_bases:
+            for row in rows:
+                for col in (row["url"], row["apply_url"]):
+                    if not col:
+                        continue
+                    base = re.split(r"[?#]", col)[0].rstrip("/")
+                    if not base:
+                        continue
+                    # Exact match, or the email URL extends the job URL (e.g. tracking params
+                    # were stripped from the stored URL but the path root is the same).
+                    if base in email_url_bases or any(
+                        eu == base or eu.startswith(base + "/") for eu in email_url_bases
+                    ):
+                        logger.info(
+                            "Linked email to application %d via platform+URL match (%s / %r)",
+                            row["id"],
+                            platform,
+                            col,
+                            extra={"phase": "email_monitor", "action": "link_platform_sender", "app_id": row["id"]},
+                        )
+                        return row["id"]
 
         logger.warning(
             "Platform sender match (%s) but could not disambiguate among %d open applications",

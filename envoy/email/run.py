@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import shutil
 
 from envoy.config import AppConfig, load_config_from_db
 from envoy.credentials.store import CredentialsStore
@@ -47,13 +48,24 @@ def poll_email(config: AppConfig, db: DatabaseTracker) -> list[dict]:
 
     try:
         from envoy.discovery.handler import DiscoveryHandler
+        from envoy.llm.client import ClaudeCliClient, _in_interactive_session
         discovery_handler = DiscoveryHandler(config, db)
+        # Build LLM client for email classification independently of the business-hours
+        # guard — email arrives around the clock and classification must always work.
+        # Still skip when running inside an interactive Claude Code session (subprocess
+        # LLM calls are redundant there) or when the claude binary is absent.
+        llm_client = (
+            None
+            if _in_interactive_session() or not shutil.which("claude")
+            else ClaudeCliClient()
+        )
         monitor = EmailMonitor(
             db,
             credentials_store,
             profile.email,
-            llm_client=None,
+            llm_client=llm_client,
             discovery_handler=discovery_handler,
+            config=config,
         )
     except EmailMonitorError as exc:
         logger.warning(
