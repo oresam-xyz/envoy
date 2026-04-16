@@ -224,3 +224,107 @@ def test_new_job_increments_companies_created(migrated_db):
     result = handler.process([job], source="test")
     assert result.companies_created == 1
     assert result.companies_updated == 0
+
+
+# ---------------------------------------------------------------------------
+# Intra-source title deduplication
+# ---------------------------------------------------------------------------
+
+
+def test_same_title_different_url_counted_as_duplicate(migrated_db):
+    """Second listing with same source+title but a different apply URL is a duplicate."""
+    config = make_config()
+    handler = DiscoveryHandler(config, migrated_db)
+
+    job1 = make_job(
+        external_id="hr-100",
+        source="hire_resolve",
+        title="Backend Developer",
+        apply_url="https://hireresolve.simplify.hr/vacancy/aaa",
+    )
+    job2 = make_job(
+        external_id="hr-101",
+        source="hire_resolve",
+        title="Backend Developer",
+        apply_url="https://hireresolve.simplify.hr/vacancy/bbb",  # different URL
+    )
+
+    r1 = handler.process([job1], source="hire_resolve")
+    assert r1.new == 1
+    assert r1.duplicates == 0
+
+    r2 = handler.process([job2], source="hire_resolve")
+    assert r2.new == 0
+    assert r2.duplicates == 1
+
+
+def test_same_title_different_source_not_deduplicated(migrated_db):
+    """Same title from two different sources should both be stored."""
+    config = make_config()
+    handler = DiscoveryHandler(config, migrated_db)
+
+    job1 = make_job(
+        external_id="hr-200",
+        source="hire_resolve",
+        title="Senior Python Developer",
+        apply_url="https://hireresolve.simplify.hr/vacancy/xxx",
+    )
+    job2 = make_job(
+        external_id="ep-200",
+        source="executive_placements",
+        title="Senior Python Developer",
+        apply_url="https://ep.co.za/apply/yyy",
+    )
+
+    r1 = handler.process([job1], source="hire_resolve")
+    r2 = handler.process([job2], source="executive_placements")
+    assert r1.new == 1
+    assert r2.new == 1
+
+
+def test_title_dedup_is_case_insensitive_in_handler(migrated_db):
+    """Title matching ignores case differences."""
+    config = make_config()
+    handler = DiscoveryHandler(config, migrated_db)
+
+    job1 = make_job(
+        external_id="hr-300",
+        source="hire_resolve",
+        title="Senior AI & Automation Specialist",
+        apply_url="https://hireresolve.simplify.hr/vacancy/p1",
+    )
+    job2 = make_job(
+        external_id="hr-301",
+        source="hire_resolve",
+        title="SENIOR AI & AUTOMATION SPECIALIST",
+        apply_url="https://hireresolve.simplify.hr/vacancy/p2",
+    )
+
+    r1 = handler.process([job1], source="hire_resolve")
+    r2 = handler.process([job2], source="hire_resolve")
+    assert r1.new == 1
+    assert r2.duplicates == 1
+
+
+def test_different_titles_same_source_both_stored(migrated_db):
+    """Distinct titles from the same source are not conflated."""
+    config = make_config()
+    handler = DiscoveryHandler(config, migrated_db)
+
+    job1 = make_job(
+        external_id="hr-400",
+        source="hire_resolve",
+        title="Backend Developer",
+        apply_url="https://hireresolve.simplify.hr/vacancy/q1",
+    )
+    job2 = make_job(
+        external_id="hr-401",
+        source="hire_resolve",
+        title="Senior Backend Developer",
+        apply_url="https://hireresolve.simplify.hr/vacancy/q2",
+    )
+
+    r1 = handler.process([job1], source="hire_resolve")
+    r2 = handler.process([job2], source="hire_resolve")
+    assert r1.new == 1
+    assert r2.new == 1

@@ -124,6 +124,22 @@ class DiscoveryHandler:
                     self._db.mark_via_email_alert(existing["id"])
                 continue
 
+            # Intra-source title dedup: catches re-posted listings where the apply
+            # URL changed (new vacancy code) but the job is effectively identical.
+            # Uses a 30-day window so a genuinely re-opened role is still discovered.
+            title_lower = job.title.lower().strip()
+            existing_title = self._db.get_canonical_job_by_source_title(job.source, title_lower)
+            if existing_title is not None:
+                result.duplicates += 1
+                logger.debug(
+                    "Intra-source title duplicate skipped: '%s' (source=%s, existing job_id=%d)",
+                    job.title,
+                    job.source,
+                    existing_title["id"],
+                    extra={"phase": "discovery", "action": "dedup_title_skip"},
+                )
+                continue
+
             ats_type = classify_ats(job.apply_url)
             board_token = extract_board_token(job.apply_url, ats_type)
 

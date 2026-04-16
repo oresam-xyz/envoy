@@ -180,6 +180,35 @@ class _JobsMixin:
             "SELECT * FROM jobs WHERE dedup_hash = ?", (dedup_hash,)
         ).fetchone()
 
+    def get_canonical_job_by_source_title(
+        self,
+        source: str,
+        title_lower: str,
+        window_days: int = 30,
+    ) -> sqlite3.Row | None:
+        """Return the most recently discovered canonical job matching source + title (case-insensitive).
+
+        Used for intra-source title deduplication: catches re-posted listings where
+        the apply URL (and therefore the dedup hash) differs but the job is the same.
+        Only considers jobs discovered within window_days to allow genuine re-posts
+        of the same role after an extended gap.
+
+        title_lower must already be lowercased and stripped by the caller.
+        """
+        return self._conn.execute(
+            """
+            SELECT id, source, title, discovered_at
+              FROM jobs
+             WHERE source = ?
+               AND LOWER(title) = ?
+               AND canonical_job_id IS NULL
+               AND discovered_at >= datetime('now', ?)
+             ORDER BY discovered_at DESC
+             LIMIT 1
+            """,
+            (source, title_lower, f"-{window_days} days"),
+        ).fetchone()
+
     def get_external_ids_by_source(self, source: str) -> set[str]:
         """Return the set of all external_ids stored for a given source adapter."""
         rows = self._conn.execute(

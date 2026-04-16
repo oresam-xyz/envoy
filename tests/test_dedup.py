@@ -101,3 +101,84 @@ def test_is_duplicate_null_hash_not_counted(migrated_db):
     # No call to update_job_dedup_hash — hash remains NULL
     some_hash = compute_dedup_hash("Acme", "Designer", "https://example.com/apply2")
     assert is_duplicate(migrated_db, some_hash) is False
+
+
+# ---------------------------------------------------------------------------
+# get_canonical_job_by_source_title  (intra-source title dedup)
+# ---------------------------------------------------------------------------
+
+
+def test_title_dedup_returns_none_for_empty_db(migrated_db):
+    assert migrated_db.get_canonical_job_by_source_title("hire_resolve", "backend developer") is None
+
+
+def test_title_dedup_finds_same_source_same_title(migrated_db):
+    migrated_db.upsert_job(
+        "hire_resolve", "ext-100",
+        title="Backend Developer",
+        company="Hire Resolve",
+        apply_url="https://hireresolve.simplify.hr/vacancy/aaa",
+        url="https://hireresolve.co.za/job/1",
+    )
+    row = migrated_db.get_canonical_job_by_source_title("hire_resolve", "backend developer")
+    assert row is not None
+
+
+def test_title_dedup_is_case_insensitive(migrated_db):
+    migrated_db.upsert_job(
+        "hire_resolve", "ext-101",
+        title="BACKEND DEVELOPER",
+        company="Hire Resolve",
+        apply_url="https://hireresolve.simplify.hr/vacancy/bbb",
+        url="https://hireresolve.co.za/job/2",
+    )
+    row = migrated_db.get_canonical_job_by_source_title("hire_resolve", "backend developer")
+    assert row is not None
+
+
+def test_title_dedup_different_source_not_matched(migrated_db):
+    migrated_db.upsert_job(
+        "executive_placements", "ext-200",
+        title="Backend Developer",
+        company="EP Recruiter",
+        apply_url="https://ep.co.za/apply/1",
+        url="https://ep.co.za/job/1",
+    )
+    # Same title but different source — should not be returned
+    row = migrated_db.get_canonical_job_by_source_title("hire_resolve", "backend developer")
+    assert row is None
+
+
+def test_title_dedup_different_title_not_matched(migrated_db):
+    migrated_db.upsert_job(
+        "hire_resolve", "ext-102",
+        title="Senior Backend Developer",
+        company="Hire Resolve",
+        apply_url="https://hireresolve.simplify.hr/vacancy/ccc",
+        url="https://hireresolve.co.za/job/3",
+    )
+    row = migrated_db.get_canonical_job_by_source_title("hire_resolve", "backend developer")
+    assert row is None
+
+
+def test_title_dedup_skips_canonical_duplicate(migrated_db):
+    # Create a canonical anchor job (different title — just needs to exist for the FK)
+    anchor_id = migrated_db.upsert_job(
+        "hire_resolve", "ext-103a",
+        title="Senior Engineer",
+        company="Hire Resolve",
+        apply_url="https://hireresolve.simplify.hr/vacancy/anchor",
+        url="https://hireresolve.co.za/job/anchor",
+    )
+    # Create the job we want to test — mark it as a duplicate of the anchor
+    dupe_id = migrated_db.upsert_job(
+        "hire_resolve", "ext-103b",
+        title="Backend Developer",
+        company="Hire Resolve",
+        apply_url="https://hireresolve.simplify.hr/vacancy/ddd",
+        url="https://hireresolve.co.za/job/4",
+    )
+    migrated_db.mark_job_canonical_duplicate(dupe_id, anchor_id)
+    # The only "Backend Developer" row has canonical_job_id set — should not be returned
+    row = migrated_db.get_canonical_job_by_source_title("hire_resolve", "backend developer")
+    assert row is None
