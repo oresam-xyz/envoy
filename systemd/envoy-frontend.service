@@ -1,13 +1,13 @@
 [Unit]
 Description=Envoy Job Agent — Dashboard Frontend
 Documentation=Vue 3 + Vite dev server for the Envoy dashboard
-After=network.target envoy-dashboard.service
+After=network.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/Documents/projects/job-agent/dashboard/frontend
 ExecStart=/usr/bin/npx vite --port 5173
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 Environment=HOME=%h
