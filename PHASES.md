@@ -91,7 +91,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 10d   | Rejection Pattern Analysis           | Pending     | Low      |
 | 10d.1 | Rejection Signal → Scorer Feedback   | Pending     | Normal   |
 | 10e   | Company Blacklist / Whitelist        | Pending     | Low      |
-| 10f   | Application Pacing + Rate Limiting   | Pending     | Medium   |
+| 10f   | Application Pacing + Rate Limiting   | Complete    | —        |
 | 10g   | Cross-Source Duplicate Role Detection | Complete   | —        |
 | 10h   | Offer Comparison Dashboard           | Pending     | Low      |
 | 10i   | Stale Listing Detection              | Pending     | Low      |
@@ -2006,12 +2006,29 @@ never applied to regardless of score. Whitelisted companies are always applied
 to regardless of score. Stored in settings DB, editable in dashboard. Cleaner
 than trying to express strong preferences through scorer weight tuning.
 
-#### 10f — Application Pacing + Rate Limiting
-Two concerns: (1) submitting multiple applications to the same company in a
-short window looks bizarre to recruiters — cap at `max_applications_per_company`
-per rolling 7-day window (default: 2). (2) Job boards detect bulk submission
-behaviour — add small random delays between submissions (e.g. 30–120s) to
-avoid triggering bot detection. Both limits configurable in settings.
+#### 10f — Per-Board Rate Limiting + Discovery Alternation
+Three concerns addressed together:
+
+**(1) Application pacing per board** — submitting multiple applications to the
+same ATS back-to-back looks like automated bulk submission. Add a configurable
+per-ATS inter-submission delay (e.g. 30–120 s with random jitter) inside
+`ApplicationRunner`. Also cap at `max_applications_per_company` per rolling
+7-day window (default: 2) to avoid looking bizarre to recruiters.
+
+**(2) Discovery rate limiting** — rapid sequential fetches from the same board
+can trigger bot detection or temporary bans. Add a per-adapter minimum delay
+between requests (token bucket or sliding window) in a shared
+`envoy/utils/rate_limiter.py`. Configurable per adapter under
+`limits.board_rate_limits` in config.yaml with sensible defaults. Back-off on
+429/503 responses should persist for the duration of the run (not just reset
+after each retry).
+
+**(3) Board alternation in discovery** — instead of exhausting one adapter
+before starting the next, interleave them (round-robin or shuffle) in
+`DiscoveryOrchestrator`. This spreads request load across boards and avoids
+burst patterns that fingerprint the agent as a scraper.
+
+All limits configurable in settings; defaults lean conservative.
 
 #### 10g — Cross-Source Duplicate Role Detection
 The same role is often posted simultaneously on the company's own site,
