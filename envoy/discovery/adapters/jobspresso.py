@@ -147,7 +147,9 @@ class JobspressoAdapter(BaseDiscoveryAdapter):
         """GET one page from the REST API.  Returns (items, total_pages)."""
         headers = {
             "User-Agent": _USER_AGENT,
-            "Accept": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": _BASE_URL + "/",
         }
         for attempt, backoff in enumerate(_RETRY_BACKOFF, start=1):
             try:

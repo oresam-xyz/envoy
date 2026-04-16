@@ -64,7 +64,7 @@ class BrowserManager:
 
         _BLANK = {"", "about:blank", "chrome://new-tab-page/"}
         for page in context.pages:
-            if page.url not in _BLANK:
+            if page.url not in _BLANK and not page.is_closed():
                 await self._apply_stealth(page)
                 return page
 

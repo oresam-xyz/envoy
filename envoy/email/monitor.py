@@ -324,17 +324,20 @@ class EmailMonitor:
                         },
                     )
                     return {**parsed, "application_id": None}
-                # parse_all() returned [] — log and fall through to classifier
-                logger.warning(
-                    "Alert adapter %r matched but parse_all() returned no jobs — falling through to classifier",
+                # parse_all() returned [] — adapter handled it (spam/system suppression).
+                # Don't fall through to the classifier; that would generate spurious
+                # 0.00-confidence warnings for intentionally-suppressed platform emails.
+                logger.info(
+                    "Alert adapter %r handled email — suppressed (no jobs produced)",
                     adapter.name,
                     extra={
                         "phase": "email_monitor",
-                        "action": "job_alert_parse_fail",
+                        "action": "job_alert_suppressed",
                         "message_id": message_id,
                     },
                 )
-                break  # one adapter owns this email; don't try others after a detect() hit
+                self._db.update_email_log_category(message_id, "job_alert")
+                return {**parsed, "application_id": None}
 
         # --- Phase 11a + 5b: classify email ---
         # For unlinked emails (no matching application), run the inbound outreach

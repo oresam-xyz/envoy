@@ -338,25 +338,92 @@ class UpworkAdapter(BaseDiscoveryAdapter):
     # Cloudflare handling
     # ------------------------------------------------------------------
 
+    # CF managed challenge button selectors (no sitekey, no Turnstile widget)
+    _CF_BUTTON_SELECTORS = [
+        "#challenge-form input[type='button']",
+        "input[type='button'][value*='Verify']",
+        "input[type='button'][value*='verify']",
+        "#challenge-stage input[type='button']",
+        "button#challenge-button",
+    ]
+
     async def _wait_for_cf_clearance(self, page) -> None:
-        """Wait up to _CF_WAIT_TIMEOUT seconds for Cloudflare to auto-resolve."""
+        """Wait for Cloudflare challenge to resolve.
+
+        Sequence:
+          1. 5s passive wait — JS-level auto-resolution with a real Chrome profile.
+          2. CF managed challenge button click (no sitekey, just a click-to-verify page).
+          3. Turnstile solve via CaptchaSolver if a sitekey widget is present.
+          4. Continue polling until _CF_WAIT_TIMEOUT expires.
+        """
         deadline = asyncio.get_event_loop().time() + _CF_WAIT_TIMEOUT
+        _interactive_attempted = False
+
         while asyncio.get_event_loop().time() < deadline:
             try:
                 title = (await asyncio.wait_for(page.title(), timeout=5.0)).lower()
             except asyncio.TimeoutError:
                 raise ATSBlockedError("Upwork: page.title() timed out — Chrome may be frozen")
+            except Exception as exc:
+                if "execution context" in str(exc).lower():
+                    # CF challenge resolved and navigated away mid-title-check — good news
+                    await asyncio.sleep(1.0)
+                    continue
+                raise
+
             if "just a moment" in title or "challenge" in title:
+                elapsed = _CF_WAIT_TIMEOUT - (deadline - asyncio.get_event_loop().time())
+
+                if not _interactive_attempted and elapsed >= 5.0:
+                    _interactive_attempted = True
+                    # Try CF managed challenge button first (no 2captcha needed)
+                    clicked = False
+                    for sel in self._CF_BUTTON_SELECTORS:
+                        try:
+                            el = page.locator(sel)
+                            if await el.count() > 0:
+                                await el.first.click(timeout=3000)
+                                logger.debug(
+                                    "Upwork: clicked CF managed challenge button: %s", sel,
+                                    extra={"phase": "discovery", "action": "cf_button_click"},
+                                )
+                                clicked = True
+                                await asyncio.sleep(3.0)
+                                break
+                        except Exception as exc:
+                            logger.debug("Upwork: CF button click failed (%s): %s", sel, exc)
+
+                    if not clicked:
+                        # Fall back to Turnstile solver (2captcha) if a sitekey widget exists
+                        try:
+                            from envoy.captcha.solver import CaptchaSolver, CaptchaSolverError
+                            await CaptchaSolver().solve_cloudflare_turnstile(page)
+                            await asyncio.sleep(3.0)
+                        except CaptchaSolverError as exc:
+                            logger.warning(
+                                "Upwork: Turnstile solve failed: %s",
+                                exc,
+                                extra={"phase": "discovery", "action": "cf_turnstile_fail"},
+                            )
+                        except Exception as exc:
+                            logger.debug("Upwork: Turnstile solver error: %s", exc)
+
                 await asyncio.sleep(1.0)
                 continue
+
             if "blocked" in title or "access denied" in title:
                 raise ATSBlockedError(f"Upwork blocked this session: {page.url}")
             return  # cleared or never challenged
+
         # Timed out — check one last time
         try:
             title = (await asyncio.wait_for(page.title(), timeout=5.0)).lower()
         except asyncio.TimeoutError:
             raise ATSBlockedError("Upwork: page.title() timed out — Chrome may be frozen")
+        except Exception as exc:
+            if "execution context" in str(exc).lower():
+                return  # navigation in progress — treat as cleared
+            raise
         if "just a moment" in title or "challenge" in title:
             raise ATSBlockedError("Upwork Cloudflare challenge did not resolve in time")
 
