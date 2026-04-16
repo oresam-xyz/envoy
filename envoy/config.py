@@ -300,6 +300,13 @@ class OutreachConfig(BaseModel):
     outreach_cooldown_days: int = 90      # skip if outreach job exists within N days
 
 
+class LLMConfig(BaseModel):
+    business_hours_suppress: bool = True   # suppress automated LLM during business hours
+    business_hours_start: int = 8          # start of suppression window (hour, SAST, inclusive)
+    business_hours_end: int = 18           # end of suppression window (hour, SAST, exclusive)
+    business_hours_weekdays_only: bool = True  # only suppress Mon–Fri; always run on weekends
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig = Field(default_factory=CandidateConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
@@ -313,6 +320,7 @@ class AppConfig(BaseModel):
     github_monitor: GitHubMonitorConfig = Field(default_factory=GitHubMonitorConfig)
     gitlab_monitor: GitLabMonitorConfig = Field(default_factory=GitLabMonitorConfig)
     outreach: OutreachConfig = Field(default_factory=OutreachConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
 
 
 def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfig:
@@ -395,6 +403,12 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
 
     # Source health auto-suppression
     cfg.scoring.source_auto_disable = get("scoring.source_auto_disable", cfg.scoring.source_auto_disable)
+
+    # LLM business hours
+    cfg.llm.business_hours_suppress      = get("llm.business_hours_suppress",      cfg.llm.business_hours_suppress)
+    cfg.llm.business_hours_start         = get("llm.business_hours_start",         cfg.llm.business_hours_start)
+    cfg.llm.business_hours_end           = get("llm.business_hours_end",           cfg.llm.business_hours_end)
+    cfg.llm.business_hours_weekdays_only = get("llm.business_hours_weekdays_only", cfg.llm.business_hours_weekdays_only)
 
     return cfg
 

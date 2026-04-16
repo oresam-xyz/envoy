@@ -137,6 +137,12 @@ class _SettingsMixin:
         # Source health auto-suppression
         _add("scoring.source_auto_disable",                  config.scoring.source_auto_disable)
 
+        # LLM business hours
+        _add("llm.business_hours_suppress",      config.llm.business_hours_suppress)
+        _add("llm.business_hours_start",         config.llm.business_hours_start)
+        _add("llm.business_hours_end",           config.llm.business_hours_end)
+        _add("llm.business_hours_weekdays_only", config.llm.business_hours_weekdays_only)
+
         self._conn.executemany(
             "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
             [(k, v, now) for k, v in seeds],

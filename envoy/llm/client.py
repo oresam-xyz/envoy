@@ -35,8 +35,6 @@ logger = logging.getLogger("envoy.llm.client")
 
 # SAST = UTC+2 (no DST)
 _SAST = timezone(timedelta(hours=2))
-_BUSINESS_HOURS_START = 8   # 08:00 SAST inclusive
-_BUSINESS_HOURS_END   = 18  # 18:00 SAST exclusive
 
 
 def _in_interactive_session() -> bool:
@@ -48,14 +46,22 @@ def _in_interactive_session() -> bool:
     return bool(os.environ.get("CLAUDE_CODE_ENTRYPOINT"))
 
 
-def _in_business_hours() -> bool:
-    """True between 08:00 and 18:00 SAST (UTC+2), Monday–Sunday.
+def _in_business_hours(
+    start: int = 8,
+    end: int = 18,
+    weekdays_only: bool = True,
+) -> bool:
+    """True when the current SAST time falls within the suppression window.
 
-    During business hours the user is assumed to be present and supervising
-    via MCP, so automated LLM calls are suppressed.
+    Args:
+        start: window start hour, inclusive (default 8 → 08:00 SAST)
+        end: window end hour, exclusive (default 18 → 18:00 SAST)
+        weekdays_only: if True, weekends (Sat/Sun) are never suppressed
     """
     now = datetime.now(_SAST)
-    return _BUSINESS_HOURS_START <= now.hour < _BUSINESS_HOURS_END
+    if weekdays_only and now.weekday() >= 5:  # 5=Sat, 6=Sun
+        return False
+    return start <= now.hour < end
 
 # ---------------------------------------------------------------------------
 # Claude CLI backend
@@ -204,8 +210,9 @@ def build_llm_client(credentials_store=None, db=None) -> "ClaudeCliClient | None
     1. Running inside a Claude Code interactive session
        (CLAUDE_CODE_ENTRYPOINT env var is set) — Claude handles intelligent
        steps via MCP tools; automated calls would be redundant.
-    2. Current time is 08:00–18:00 SAST — user is assumed present and
-       supervising; automated LLM is suppressed in favour of MCP review.
+    2. Business hours suppression is enabled and the current SAST time falls
+       within the configured window (default 08:00–18:00, weekdays only).
+       Configurable via llm.business_hours_* settings in the DB.
     3. ``claude`` binary not found on PATH.
 
     Outside business hours, in an unattended process (systemd/cron), with the
@@ -224,13 +231,25 @@ def build_llm_client(credentials_store=None, db=None) -> "ClaudeCliClient | None
         )
         return None
 
-    # ── 2. Business hours guard (08:00–18:00 SAST) ───────────────────────────
-    if _in_business_hours():
-        from datetime import datetime
+    # ── 2. Business hours guard ───────────────────────────────────────────────
+    # Read configurable bounds from DB settings; fall back to hardcoded defaults.
+    bh_suppress      = True
+    bh_start         = 8
+    bh_end           = 18
+    bh_weekdays_only = True
+    if db is not None:
+        flat = db.get_settings()
+        bh_suppress      = flat.get("llm.business_hours_suppress",      bh_suppress)
+        bh_start         = int(flat.get("llm.business_hours_start",     bh_start))
+        bh_end           = int(flat.get("llm.business_hours_end",       bh_end))
+        bh_weekdays_only = flat.get("llm.business_hours_weekdays_only", bh_weekdays_only)
+
+    if bh_suppress and _in_business_hours(bh_start, bh_end, bh_weekdays_only):
         now = datetime.now(_SAST)
         logger.info(
-            "LLM: business hours (%s SAST) — automated LLM suppressed until 18:00",
+            "LLM: business hours (%s SAST) — automated LLM suppressed until %02d:00",
             now.strftime("%H:%M"),
+            bh_end,
             extra={"phase": "llm", "action": "client_init", "backend": "none", "reason": "business_hours"},
         )
         return None
