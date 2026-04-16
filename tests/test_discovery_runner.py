@@ -83,9 +83,11 @@ def test_runner_all_disabled_returns_zero_summary(migrated_db, all_disabled_conf
 
 def test_runner_all_stubs_return_zero_summary(migrated_db, all_enabled_config):
     from envoy.discovery.adapters.remotive import RemotiveAdapter
+    from envoy.discovery.adapters.hn_who_is_hiring import HNWhoIsHiringAdapter
 
     with patch.object(RemotiveAdapter, "fetch", lambda self: []):
-        summary = run_discovery(all_enabled_config, migrated_db)
+        with patch.object(HNWhoIsHiringAdapter, "fetch", lambda self: []):
+            summary = run_discovery(all_enabled_config, migrated_db)
     assert summary["discovered"] == 0
     assert summary["new"] == 0
     assert summary["errors"] == 0
@@ -98,18 +100,18 @@ def test_runner_all_stubs_return_zero_summary(migrated_db, all_enabled_config):
 
 def test_runner_one_adapter_raises_continues_others(migrated_db, all_enabled_config, caplog):
     from envoy.discovery.adapters.remotive import RemotiveAdapter
-    from envoy.discovery.adapters.careerjunction import CareerJunctionAdapter
+    from envoy.discovery.adapters.hn_who_is_hiring import HNWhoIsHiringAdapter
 
     def bad_fetch(self):
         raise RuntimeError("simulated network error")
 
     with patch.object(RemotiveAdapter, "fetch", bad_fetch):
-        with patch.object(CareerJunctionAdapter, "fetch", lambda self: []):
+        with patch.object(HNWhoIsHiringAdapter, "fetch", lambda self: []):
             with caplog.at_level(logging.ERROR, logger="envoy.discovery.run"):
                 summary = run_discovery(all_enabled_config, migrated_db)
 
     assert summary["errors"] == 1
-    assert summary["discovered"] == 0  # remaining adapters are stubs returning []
+    assert summary["discovered"] == 0  # greenhouse and lever find no tokens in empty DB
 
 
 def test_runner_failed_adapter_name_logged(migrated_db, all_enabled_config, caplog):

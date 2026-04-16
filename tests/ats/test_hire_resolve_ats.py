@@ -180,11 +180,16 @@ class TestSubmit:
 
         success_resp = _mock_http_response(200, SUCCESS_HTML, url="https://hireresolve.simplify.hr/Vacancy/ApplicationSuccess/abc123")
 
-        with patch("httpx.get", return_value=_mock_http_response(200, APPLY_PAGE_HTML)):
-            with patch("httpx.post", side_effect=[upload_resp, success_resp]):
-                with patch("pathlib.Path.exists", return_value=True):
-                    with patch("builtins.open", mock_open(read_data=b"%PDF-1.4")):
-                        result = adapter.submit(job, filled)
+        mock_client = MagicMock()
+        mock_client.__enter__ = MagicMock(return_value=mock_client)
+        mock_client.__exit__ = MagicMock(return_value=False)
+        mock_client.get.return_value = _mock_http_response(200, APPLY_PAGE_HTML)
+        mock_client.post.side_effect = [upload_resp, success_resp]
+
+        with patch("httpx.Client", return_value=mock_client):
+            with patch("pathlib.Path.exists", return_value=True):
+                with patch("builtins.open", mock_open(read_data=b"%PDF-1.4")):
+                    result = adapter.submit(job, filled)
 
         assert result.success is True
         assert result.adapter == "hire_resolve"
@@ -229,11 +234,16 @@ class TestSubmit:
 
         error_resp = _mock_http_response(200, ERROR_HTML, url="https://hireresolve.simplify.hr/Vacancy/Apply/abc123")
 
-        with patch("httpx.get", return_value=_mock_http_response(200, APPLY_PAGE_HTML)):
-            with patch("httpx.post", side_effect=[upload_resp, error_resp]):
-                with patch("pathlib.Path.exists", return_value=True):
-                    with patch("builtins.open", mock_open(read_data=b"%PDF-1.4")):
-                        result = adapter.submit(job, filled)
+        mock_client = MagicMock()
+        mock_client.__enter__ = MagicMock(return_value=mock_client)
+        mock_client.__exit__ = MagicMock(return_value=False)
+        mock_client.get.return_value = _mock_http_response(200, APPLY_PAGE_HTML)
+        mock_client.post.side_effect = [upload_resp, error_resp]
+
+        with patch("httpx.Client", return_value=mock_client):
+            with patch("pathlib.Path.exists", return_value=True):
+                with patch("builtins.open", mock_open(read_data=b"%PDF-1.4")):
+                    result = adapter.submit(job, filled)
 
         assert result.success is False
 

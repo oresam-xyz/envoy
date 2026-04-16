@@ -32,6 +32,7 @@ def make_config(**kwargs) -> AppConfig:
 def make_db(tokens: list[dict]) -> MagicMock:
     db = MagicMock()
     db.get_companies_with_board_token.return_value = tokens
+    db.get_target_company_tokens.return_value = []
     return db
 
 
