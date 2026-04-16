@@ -75,7 +75,8 @@ class EnrichmentRunner:
             from envoy.enrichment.providers.web_search import WebSearchEnrichmentProvider
             from envoy.llm.client import build_llm_client
             llm = build_llm_client()
-            providers.append(WebSearchEnrichmentProvider(llm))
+            if llm is not None:
+                providers.append(WebSearchEnrichmentProvider(llm))
 
         return providers
 
