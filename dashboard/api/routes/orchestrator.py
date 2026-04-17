@@ -67,10 +67,21 @@ def trigger_run(
     try:
         status = db.get_orchestrator_status()
         if status.get("is_running"):
-            return JSONResponse(
-                {"accepted": False, "reason": "already_running"},
-                status_code=409,
-            )
+            # Block full-cycle requests and any targeted run whose steps overlap
+            # with what's already running. Non-overlapping targeted runs are fine.
+            current_steps = status.get("current", {}).get("steps")  # None = full cycle
+            requested_steps = set(steps.split(",")) if steps else None
+            if requested_steps is None or current_steps is None:
+                # Either side is a full cycle — block to avoid conflicts
+                return JSONResponse(
+                    {"accepted": False, "reason": "already_running"},
+                    status_code=409,
+                )
+            if requested_steps & set(current_steps):
+                return JSONResponse(
+                    {"accepted": False, "reason": "already_running"},
+                    status_code=409,
+                )
     except Exception:
         pass  # table may not exist yet — allow the run
 

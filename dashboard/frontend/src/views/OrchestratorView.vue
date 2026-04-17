@@ -684,17 +684,17 @@ function logTimestamp(iso: string): string {
               </div>
             </div>
 
-            <!-- Per-stage trigger — visible only when idle and not running -->
+            <!-- Per-stage trigger -->
             <button
-              v-if="stage.triggerable && !status?.is_running"
-              :disabled="triggering"
+              v-if="stage.triggerable"
+              :disabled="triggering || stageStatus(stage.id) === 'running'"
               @click.stop="triggerRun(stage.id)"
-              class="mt-3 w-full text-[9px] font-mono font-bold tracking-widest py-0.5 rounded border transition-all duration-150 cursor-pointer"
-              :class="triggering
+              class="mt-3 w-full text-[9px] font-mono font-bold tracking-widest py-0.5 rounded border transition-all duration-150"
+              :class="(triggering || stageStatus(stage.id) === 'running')
                 ? 'border-gray-700/40 text-gray-700 cursor-not-allowed'
-                : 'border-gray-700/60 text-gray-600 hover:border-cyber-cyan/50 hover:text-cyber-cyan hover:bg-cyber-cyan/5'"
+                : 'border-gray-700/60 text-gray-600 hover:border-cyber-cyan/50 hover:text-cyber-cyan hover:bg-cyber-cyan/5 cursor-pointer'"
             >
-              ▶ RUN
+              {{ stageStatus(stage.id) === 'running' ? '…' : '▶ RUN' }}
             </button>
           </div>
 

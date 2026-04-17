@@ -43,6 +43,9 @@ def run_hn_outreach_drafts(
     structured_resume: dict | None = None,
 ) -> None:
     """Draft cold outreach emails for HN companies that have a contact but no draft yet."""
+    if auto_submit and gmail_client is not None:
+        _sweep_pending_drafts(db, gmail_client)
+
     companies = _get_companies_needing_draft(db)
 
     logger.info(
@@ -203,6 +206,87 @@ def run_hn_outreach_drafts(
                 "Queued outreach draft for %r → %s (review #%d)",
                 company_name, recruiter_email, review_id,
                 extra={"phase": "outreach", "action": "draft_queued"},
+            )
+
+
+def _sweep_pending_drafts(db: "DatabaseTracker", gmail_client: "GmailClient") -> None:
+    """Auto-send any outreach_log entries that are stuck in 'draft' status.
+
+    Handles the case where drafts were created before auto_submit was enabled.
+    Reads the payload from the linked review_queue item and sends the email.
+    """
+    rows = db._conn.execute(
+        """
+        SELECT o.id AS outreach_id, o.review_queue_id, o.raw_json AS outreach_raw,
+               rq.payload_edited, rq.payload_original
+        FROM outreach_log o
+        JOIN review_queue rq ON rq.id = o.review_queue_id
+        WHERE o.status = 'draft'
+          AND rq.status = 'pending'
+          AND o.source = 'hn_who_is_hiring'
+        """
+    ).fetchall()
+
+    if not rows:
+        return
+
+    logger.info(
+        "HN outreach sweep: %d pending draft(s) to auto-send",
+        len(rows),
+        extra={"phase": "outreach", "action": "sweep_start"},
+    )
+
+    for row in rows:
+        outreach_id = row["outreach_id"]
+        review_id = row["review_queue_id"]
+        payload_str = row["payload_edited"] or row["payload_original"] or "{}"
+        try:
+            payload = json.loads(payload_str)
+        except Exception:
+            continue
+
+        to = payload.get("to") or payload.get("contact_email")
+        subject = payload.get("subject")
+        body = payload.get("body")
+        from_address = payload.get("from_address")
+        resume_path = payload.get("resume_path")
+        app_id = payload.get("app_id")
+
+        if not all([to, subject, body]):
+            logger.warning(
+                "Sweep: skipping outreach_id=%d — incomplete payload", outreach_id,
+                extra={"phase": "outreach", "action": "sweep_skip"},
+            )
+            continue
+
+        try:
+            gmail_client.send_message(
+                to=to,
+                subject=subject,
+                body=body,
+                from_address=from_address or None,
+                resume_path=resume_path or None,
+            )
+            db.update_outreach_status(
+                outreach_id, "sent",
+                sent_at=datetime.now(timezone.utc).isoformat(),
+            )
+            if app_id:
+                try:
+                    db.update_application_state(app_id, "submitted")
+                except Exception:
+                    pass
+            db.resolve_review_item(review_id, "approved")
+            logger.info(
+                "Sweep: auto-sent outreach_id=%d to %s",
+                outreach_id, to,
+                extra={"phase": "outreach", "action": "sweep_sent"},
+            )
+        except Exception as exc:
+            logger.warning(
+                "Sweep: auto-send failed for outreach_id=%d: %s",
+                outreach_id, exc,
+                extra={"phase": "outreach", "action": "sweep_error"},
             )
 
 

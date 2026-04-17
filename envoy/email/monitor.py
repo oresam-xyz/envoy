@@ -544,6 +544,7 @@ class EmailMonitor:
                 reason=f"Reply to cold outreach from {parsed.get('sender', '')}",
             )
             self._db.update_outreach_status(outreach_id, "reply_drafted", review_queue_id=review_id)
+
             logger.info(
                 "Outreach reply draft queued (review_id=%d, to=%s, needs_cv=%s)",
                 review_id,
