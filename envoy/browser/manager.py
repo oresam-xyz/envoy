@@ -144,13 +144,44 @@ class BrowserManager:
         except Exception:
             return False
 
-    async def restart_chrome(self) -> None:
-        """Kill the managed Chrome process and reconnect via CDP.
+    def _build_chrome_launch_args(self) -> tuple[str, list[str]]:
+        """Return (chrome_bin, chrome_args) built from current config.
 
-        Only works when BrowserManager launched Chrome itself (i.e.
-        `_chrome_proc` is set). When Chrome was started externally this is a
-        no-op — the caller should start Chrome manually.
+        Raises BrowserManagerError if no Chrome binary is found.
         """
+        chrome_args = [
+            f"--remote-debugging-port={self._port}",
+            f"--user-data-dir={self._user_data_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-infobars",
+            "--excludeSwitches=enable-automation",
+        ]
+        if self._headless:
+            chrome_args.append("--headless=new")
+
+        chrome_candidates = [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium-browser",
+            "chromium",
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ]
+        for candidate in chrome_candidates:
+            result = subprocess.run(["which", candidate], capture_output=True, text=True)
+            if result.returncode == 0:
+                return result.stdout.strip(), chrome_args
+
+        raise BrowserManagerError(
+            "Chrome/Chromium not found. Install it or start Chrome manually with "
+            f"--remote-debugging-port={self._port}"
+        )
+
+    async def restart_chrome(self) -> None:
+        """Kill Chrome (managed or external) and relaunch it, reconnecting via CDP."""
         logger.warning(
             "BrowserManager: restarting Chrome",
             extra={"phase": "browser", "action": "chrome_restart"},
@@ -173,7 +204,7 @@ class BrowserManager:
                 pass
             self._chrome_proc = None
         else:
-            # Try a best-effort pkill by port (external Chrome)
+            # Best-effort pkill for externally-started Chrome
             import shutil
             if shutil.which("pkill"):
                 subprocess.run(
@@ -182,13 +213,16 @@ class BrowserManager:
                 )
             await asyncio.sleep(1.0)
 
+        # Ensure we have a binary + args — build from config if Chrome was external
         if not self._chrome_bin or not self._chrome_args:
-            logger.error(
-                "BrowserManager: cannot restart Chrome — launch args not recorded "
-                "(Chrome was started externally)",
-                extra={"phase": "browser", "action": "chrome_restart_failed"},
-            )
-            return
+            try:
+                self._chrome_bin, self._chrome_args = self._build_chrome_launch_args()
+            except BrowserManagerError:
+                logger.error(
+                    "BrowserManager: cannot restart Chrome — no Chrome binary found",
+                    extra={"phase": "browser", "action": "chrome_restart_failed"},
+                )
+                return
 
         await asyncio.sleep(1.0)
         import time
@@ -266,49 +300,9 @@ class BrowserManager:
 
         # Launch Chrome with persistent user-data-dir
         self._user_data_dir.mkdir(parents=True, exist_ok=True)
-        chrome_args = [
-            f"--remote-debugging-port={self._port}",
-            f"--user-data-dir={self._user_data_dir}",
-            "--no-first-run",
-            "--no-default-browser-check",
-            # Anti-detection: remove Chrome-level automation indicators that
-            # bot detectors (DataDome, Cloudflare) check before JS stealth runs
-            "--disable-blink-features=AutomationControlled",
-            "--disable-infobars",
-            "--excludeSwitches=enable-automation",
-        ]
-        if self._headless:
-            chrome_args.append("--headless=new")
-
-        # Try to find Chrome/Chromium
-        chrome_candidates = [
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium-browser",
-            "chromium",
-            "/usr/bin/google-chrome",
-            "/usr/bin/chromium-browser",
-            "/snap/bin/chromium",
-        ]
-        chrome_bin = None
-        for candidate in chrome_candidates:
-            result = subprocess.run(
-                ["which", candidate], capture_output=True, text=True
-            )
-            if result.returncode == 0:
-                chrome_bin = result.stdout.strip()
-                break
-
-        if chrome_bin is None:
-            raise BrowserManagerError(
-                "Chrome/Chromium not found. Install it or start Chrome manually with "
-                f"--remote-debugging-port={self._port}"
-            )
-
-        self._chrome_bin = chrome_bin
-        self._chrome_args = chrome_args
+        self._chrome_bin, self._chrome_args = self._build_chrome_launch_args()
         self._chrome_proc = subprocess.Popen(
-            [chrome_bin] + chrome_args,
+            [self._chrome_bin] + self._chrome_args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -320,7 +314,7 @@ class BrowserManager:
                 self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)
                 logger.info(
                     "Chrome launched and connected",
-                    extra={"phase": "browser", "action": "chrome_launched", "bin": chrome_bin},
+                    extra={"phase": "browser", "action": "chrome_launched", "bin": self._chrome_bin},
                 )
                 return
             except Exception:

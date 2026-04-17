@@ -118,6 +118,7 @@ interface RunEvent {
 
 interface TerminalLine {
   id: number
+  runId: number
   ts: string
   type: string        // original event type
   level?: string      // for log events: INFO | WARNING | ERROR
@@ -181,7 +182,7 @@ function shortLogger(name: string): string {
 
 function eventToLine(event: RunEvent): TerminalLine {
   const p = event.payload
-  const base = { id: event.id, ts: event.ts, type: event.type }
+  const base = { id: event.id, runId: event.run_id, ts: event.ts, type: event.type }
 
   if (event.type === 'log') {
     const lvl = p.level as string
@@ -225,7 +226,7 @@ function eventToLine(event: RunEvent): TerminalLine {
       ...base,
       prefix: '◈',
       prefixClass: 'text-gray-500',
-      text: `pending ${p.pending_grading ?? 0} · disqualified ${p.disqualified}${p.total ? ` of ${p.total}` : ''}`,
+      text: `pending ${p.pending_grading ?? 0} · disqualified ${p.disqualified ?? 0}${p.total ? ` of ${p.total}` : ''}`,
       textClass: 'text-gray-400',
     }
   }
@@ -412,21 +413,28 @@ onUnmounted(() => {
 const activeRun = computed(() => status.value?.current ?? null)
 const lastRun = computed(() => status.value?.last_completed ?? null)
 const recentRuns = computed(() => status.value?.recent_runs ?? [])
+const multiRunActive = computed(() => (status.value?.active_runs?.length ?? 0) > 1)
 
 function stageStatus(stageId: string): 'running' | 'done' | 'error' | 'pending' | 'idle' {
   if (!status.value) return 'idle'
   const activeRuns = status.value.active_runs ?? (activeRun.value ? [activeRun.value] : [])
   if (activeRuns.length) {
-    // Check each concurrent run — a stage is 'running' if any active run has it as current_stage.
+    // Aggregate across all concurrent runs — take the highest-priority status seen.
+    // Priority: running > error > done > pending > idle
+    // First-match would return wrong state when Run A has stage 'done' but Run B has it 'running'.
+    const rank = { running: 4, error: 3, done: 2, pending: 1, idle: 0 } as const
+    let best: keyof typeof rank = 'idle'
     for (const run of activeRuns) {
       const runSteps = run.steps ?? null
       if (runSteps && !runSteps.includes(stageId)) continue
-      if (run.current_stage === stageId) return 'running'
-      if (run.stage_timings?.[stageId]) return 'done'
-      if (run.errors?.some(e => e.stage === stageId)) return 'error'
-      if (!runSteps || runSteps.includes(stageId)) return 'pending'
+      let s: keyof typeof rank
+      if (run.current_stage === stageId) s = 'running'
+      else if (run.errors?.some(e => e.stage === stageId)) s = 'error'
+      else if (run.stage_timings?.[stageId]) s = 'done'
+      else s = 'pending'
+      if (rank[s] > rank[best]) best = s
     }
-    return 'idle'
+    return best
   }
   if (!lastRun.value) return 'idle'
   if (lastRun.value.errors?.some(e => e.stage === stageId)) return 'error'
@@ -435,8 +443,10 @@ function stageStatus(stageId: string): 'running' | 'done' | 'error' | 'pending' 
 }
 
 function stageDuration(stageId: string): string | null {
-  const timings = activeRun.value?.stage_timings ?? lastRun.value?.stage_timings
-  const t = timings?.[stageId]
+  const activeRuns = status.value?.active_runs ?? (activeRun.value ? [activeRun.value] : [])
+  // Pick the first active run that has timing for this stage, then fall back to last run
+  const src = activeRuns.find(r => r.stage_timings?.[stageId]) ?? lastRun.value
+  const t = src?.stage_timings?.[stageId]
   if (!t) return null
   const s = t.duration_seconds
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`
@@ -452,8 +462,11 @@ function stageStat(_stageId: string, key: string): string | null {
 }
 
 function stageErrors(stageId: string): RunError[] {
-  const src = activeRun.value ?? lastRun.value
-  return src?.errors?.filter(e => e.stage === stageId) ?? []
+  const activeRuns = status.value?.active_runs ?? (activeRun.value ? [activeRun.value] : [])
+  if (activeRuns.length) {
+    return activeRuns.flatMap(r => r.errors?.filter(e => e.stage === stageId) ?? [])
+  }
+  return lastRun.value?.errors?.filter(e => e.stage === stageId) ?? []
 }
 
 function parseUtc(iso: string | null | undefined): Date {
@@ -512,10 +525,19 @@ function stageIconColor(s: ReturnType<typeof stageStatus>) {
   }[s]
 }
 
-function currentStageSince(): string | null {
-  const run = activeRun.value
+function currentStageSince(stageId: string): string | null {
+  const activeRuns = status.value?.active_runs ?? (activeRun.value ? [activeRun.value] : [])
+  const run = activeRuns.find(r => r.current_stage === stageId)
   if (!run?.stage_started_at) return null
   return elapsedSince(run.stage_started_at)
+}
+
+// When multiple runs are active, returns the run_id executing a given stage (for labelling)
+function stageRunId(stageId: string): number | null {
+  const activeRuns = status.value?.active_runs ?? (activeRun.value ? [activeRun.value] : [])
+  if (activeRuns.length <= 1) return null
+  const run = activeRuns.find(r => r.current_stage === stageId)
+  return run?.id ?? null
 }
 
 // ── log helpers ───────────────────────────────────────────────────
@@ -647,10 +669,11 @@ function logTimestamp(iso: string): string {
             <!-- Running badge -->
             <div
               v-if="stageStatus(stage.id) === 'running'"
-              class="mb-2 inline-flex items-center gap-1 px-1.5 py-0.5 bg-cyber-cyan/10 border border-cyber-cyan/30 rounded text-[10px] font-mono text-cyber-cyan"
+              class="mb-2 inline-flex items-center gap-1.5 px-1.5 py-0.5 bg-cyber-cyan/10 border border-cyber-cyan/30 rounded text-[10px] font-mono text-cyber-cyan"
             >
               <span class="w-1 h-1 rounded-full bg-cyber-cyan stage-pulse inline-block" />
-              {{ currentStageSince() ? `${currentStageSince()}` : 'running…' }}
+              {{ currentStageSince(stage.id) ?? 'running…' }}
+              <span v-if="stageRunId(stage.id) !== null" class="text-cyber-cyan/60">#{{ stageRunId(stage.id) }}</span>
             </div>
 
             <!-- Error badge -->
@@ -811,6 +834,12 @@ function logTimestamp(iso: string): string {
           >
             <!-- Timestamp -->
             <span class="shrink-0 text-gray-700 w-16 mr-2 select-none">{{ logTimestamp(line.ts) }}</span>
+            <!-- Run ID badge — only shown when multiple runs are active to reduce noise -->
+            <span
+              v-if="multiRunActive"
+              class="shrink-0 w-10 mr-1 text-[9px] font-mono text-gray-600 select-none text-right"
+              :title="`run #${line.runId}`"
+            >#{{ line.runId }}</span>
 
             <!-- Level badge (log events only) -->
             <span
