@@ -558,7 +558,16 @@ class Orchestrator:
                     try:
                         _profile_for_outreach = load_profile(self._db)
                         if _profile_for_outreach is not None:
-                            run_hn_outreach_drafts(self._db, self._llm, _profile_for_outreach)
+                            _hn_settings = self._db.get_settings()
+                            _hn_auto_submit = bool(_hn_settings.get(
+                                "limits.auto_submit_enabled",
+                                getattr(self._config.limits, "auto_submit_enabled", False),
+                            ))
+                            run_hn_outreach_drafts(
+                                self._db, self._llm, _profile_for_outreach,
+                                gmail_client=self._gmail,
+                                auto_submit=_hn_auto_submit,
+                            )
                     except Exception as exc:
                         self._tracker.add_error("hn_outreach_drafts", str(exc))
                         logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})

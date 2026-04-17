@@ -26,7 +26,7 @@ VALID_APPLICATION_STATES = {
     "ats_blocked",
 }
 _STATE_TRANSITIONS: dict[str, set[str]] = {
-    "pending":              {"form_fetched", "unknown_ats", "rejected"},
+    "pending":              {"form_fetched", "unknown_ats", "rejected", "submitted"},
     "form_fetched":         {"needs_input", "ready_to_submit", "rejected"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
@@ -311,11 +311,18 @@ class _ApplicationsMixin:
                 f"Invalid state transition: {current!r} → {new_state!r}"
             )
         now = _now()
-        self._conn.execute(
-            "UPDATE applications SET state = ?, last_updated = ?"
-            " WHERE id = ?",
-            (new_state, now, application_id),
-        )
+        if new_state == "submitted":
+            self._conn.execute(
+                "UPDATE applications SET state = ?, last_updated = ?, applied_at = COALESCE(applied_at, ?)"
+                " WHERE id = ?",
+                (new_state, now, now, application_id),
+            )
+        else:
+            self._conn.execute(
+                "UPDATE applications SET state = ?, last_updated = ?"
+                " WHERE id = ?",
+                (new_state, now, application_id),
+            )
         if external_id is not None:
             self._conn.execute(
                 "UPDATE applications SET external_id = ? WHERE id = ?",

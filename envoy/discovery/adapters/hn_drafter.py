@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
     from envoy.database.tracker import DatabaseTracker
+    from envoy.email.gmail_client import GmailClient
     from envoy.llm.client import LLMClient
 
 logger = logging.getLogger("envoy.discovery.adapters.hn_drafter")
@@ -29,6 +31,9 @@ def run_hn_outreach_drafts(
     db: "DatabaseTracker",
     llm: "LLMClient",
     profile: "CandidateProfile",
+    *,
+    gmail_client: "GmailClient | None" = None,
+    auto_submit: bool = False,
 ) -> None:
     """Draft cold outreach emails for HN companies that have a contact but no draft yet."""
     companies = _get_companies_needing_draft(db)
@@ -134,11 +139,40 @@ def run_hn_outreach_drafts(
         # Link review item back to outreach_log
         db.update_outreach_status(outreach_id, "draft", review_queue_id=review_id)
 
-        logger.info(
-            "Queued outreach draft for %r → %s (review #%d)",
-            company_name, recruiter_email, review_id,
-            extra={"phase": "outreach", "action": "draft_queued"},
-        )
+        if auto_submit and gmail_client is not None:
+            try:
+                gmail_client.send_message(
+                    to=recruiter_email,
+                    subject=subject,
+                    body=body,
+                    from_address=from_address,
+                )
+                db.update_outreach_status(
+                    outreach_id, "sent",
+                    sent_at=datetime.now(timezone.utc).isoformat(),
+                )
+                try:
+                    db.update_application_state(app_id, "submitted")
+                except Exception:
+                    pass
+                db.resolve_review_item(review_id, "approved")
+                logger.info(
+                    "Auto-sent outreach email to %r → %s",
+                    company_name, recruiter_email,
+                    extra={"phase": "outreach", "action": "auto_sent"},
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Auto-send failed for outreach to %r: %s",
+                    company_name, exc,
+                    extra={"phase": "outreach", "action": "auto_send_error"},
+                )
+        else:
+            logger.info(
+                "Queued outreach draft for %r → %s (review #%d)",
+                company_name, recruiter_email, review_id,
+                extra={"phase": "outreach", "action": "draft_queued"},
+            )
 
 
 def _get_companies_needing_draft(db: "DatabaseTracker"):
