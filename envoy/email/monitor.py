@@ -339,6 +339,28 @@ class EmailMonitor:
                 self._db.update_email_log_category(message_id, "job_alert")
                 return {**parsed, "application_id": None}
 
+        # --- Outreach reply guard ---
+        # If the sender matches a sent outreach_log entry, this is a reply to
+        # cold email we initiated — NOT inbound recruiter outreach. Skip the
+        # inbound classifier to prevent creating a phantom duplicate job record.
+        if app_id is None:
+            _, sender_email = parseaddr(parsed.get("sender") or "")
+            outreach_row = self._db.get_outreach_by_sender(sender_email.lower())
+            if outreach_row is not None:
+                raw_meta = json.loads(outreach_row["raw_json"] or "{}")
+                app_id = raw_meta.get("app_id")  # present for outreaches created after fix
+                self._db.update_outreach_status(outreach_row["id"], "replied")
+                self._db.update_email_log_category(message_id, "outreach_reply")
+                logger.info(
+                    "Reply to outreach detected from %s (outreach_id=%d, app_id=%s)",
+                    sender_email, outreach_row["id"], app_id,
+                    extra={"phase": "email_monitor", "action": "outreach_reply"},
+                )
+                if app_id is None:
+                    # Old outreach without an application record — log and skip.
+                    return {**parsed, "application_id": None}
+                # Fall through to main classifier with app_id set.
+
         # --- Phase 11a + 5b: classify email ---
         # For unlinked emails (no matching application), run the inbound outreach
         # check FIRST — the main classifier is designed for application responses

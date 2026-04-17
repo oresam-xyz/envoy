@@ -251,6 +251,14 @@ class _CommsMixin:
         )
         self._conn.commit()
 
+    def get_outreach_by_sender(self, sender_email: str) -> sqlite3.Row | None:
+        """Return the most recent sent outreach to this email address, or None."""
+        return self._conn.execute(
+            "SELECT * FROM outreach_log WHERE LOWER(contact_email) = LOWER(?)"
+            " AND status = 'sent' ORDER BY created_at DESC LIMIT 1",
+            (sender_email,),
+        ).fetchone()
+
     def get_outreach_log(
         self,
         *,
