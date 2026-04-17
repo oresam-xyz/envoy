@@ -89,10 +89,17 @@ def run_hn_outreach_drafts(
             ):
                 recruiter_name = candidate_name_part.capitalize()
 
+        job_id = company_row["job_id"]
+
+        # Create application early so app_id is available for CV alias stamping.
+        # create_application is idempotent — returns existing active app if present.
+        app_id = db.create_application(job_id)
+        db._conn.execute("UPDATE applications SET adapter = 'outreach' WHERE id = ?", (app_id,))
+        db._conn.commit()
+
         # Tailor CV to this specific job if structured resume is available
         resume_path = profile.resume_path or ""
         tailored_pdf_path: str | None = None
-        job_id = company_row["job_id"]
         if structured_resume and job_id:
             tailored_pdf_path = _tailor_cv_for_job(
                 db=db,
@@ -101,6 +108,7 @@ def run_hn_outreach_drafts(
                 job_id=job_id,
                 profile=profile,
                 company_name=company_name,
+                app_id=app_id,
             )
         if tailored_pdf_path:
             resume_path = tailored_pdf_path
@@ -124,11 +132,6 @@ def run_hn_outreach_drafts(
                 extra={"phase": "outreach", "action": "draft_error"},
             )
             continue
-
-        # Application record for +app{id} alias so email monitor can link replies
-        app_id = db.create_application(job_id)
-        db._conn.execute("UPDATE applications SET adapter = 'outreach' WHERE id = ?", (app_id,))
-        db._conn.commit()
 
         parts = profile.email.split("@", 1)
         from_address = f"{parts[0]}+app{app_id}@{parts[1]}" if len(parts) == 2 else profile.email
@@ -214,8 +217,11 @@ def _get_companies_needing_draft(db: "DatabaseTracker"):
           AND c.recruiter_email != ''
           AND NOT EXISTS (
               SELECT 1 FROM outreach_log o
-              WHERE o.company_name = c.name
-                AND o.source = 'hn_who_is_hiring'
+              WHERE o.source = 'hn_who_is_hiring'
+                AND (
+                  o.company_name = c.name
+                  OR (c.recruiter_email IS NOT NULL AND LOWER(o.contact_email) = LOWER(c.recruiter_email))
+                )
           )
         GROUP BY c.id
     """).fetchall()
@@ -233,6 +239,7 @@ def _tailor_cv_for_job(
     job_id: int,
     profile: "CandidateProfile",
     company_name: str,
+    app_id: int,
 ) -> str | None:
     """Tailor the structured resume to the job and render a PDF. Returns path or None on failure."""
     try:
@@ -249,10 +256,10 @@ def _tailor_cv_for_job(
 
         tailored = tailor(structured_resume, job, None, selected_projects, llm)
 
-        # Stamp email alias so replies thread correctly
+        # Stamp per-application email alias so replies link back to this application
         if profile.email and "@" in profile.email:
             user, domain_part = profile.email.split("@", 1)
-            tailored["email"] = f"{user}+app@{domain_part}"
+            tailored["email"] = f"{user}+app{app_id}@{domain_part}"
 
         pdf_bytes = render_pdf(tailored)
 

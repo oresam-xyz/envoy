@@ -464,7 +464,14 @@ class ApplicationRunner:
             # ATSBlockedError propagates to outer run() → ats_blocked handling.
             # Any other exception is caught here: application stays at awaiting_approval
             # and Discord already fired the awaiting_approval ping above.
-            auto_submit_on = False
+            source = job.get("source") or ""
+            _settings = self._db.get_settings()
+            _per_source = _settings.get(f"discovery.sources.{source}.auto_submit")
+            _global_auto = _settings.get(
+                "limits.auto_submit_enabled",
+                getattr(self._config, "auto_submit_enabled", False),
+            )
+            auto_submit_on = _per_source if _per_source is not None else _global_auto
             if adapter.can_auto_submit and auto_submit_on:
                 try:
                     submit_result = adapter.submit(job, filled)

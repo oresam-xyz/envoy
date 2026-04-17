@@ -1186,6 +1186,28 @@ def apply_inbound_email_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_outreach_thread_id_migration(db_path)
+
+
+def apply_outreach_thread_id_migration(db_path: Path) -> None:
+    """Add gmail_thread_id to outreach_log for thread-based reply matching.
+
+    Outreach sent to group addresses (e.g. hn@company.com) may receive replies
+    from a different domain (e.g. david@company.co).  Sender-domain matching
+    fails in that case; thread_id is the reliable link.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(outreach_log)")}
+        if "gmail_thread_id" not in existing:
+            conn.execute("ALTER TABLE outreach_log ADD COLUMN gmail_thread_id TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def apply_target_companies_migration(db_path: Path) -> None:
     """Add target_companies table and rename orphaned jobs from removed adapters.

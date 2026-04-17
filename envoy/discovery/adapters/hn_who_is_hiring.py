@@ -51,6 +51,22 @@ _TECH_KEYWORDS = frozenset({
     "swift", "flutter", "llm", "ml", "ai", "pytorch", "tensorflow",
 })
 
+# parts[0] values that are job roles rather than company names (poster put role first).
+# When matched, the parser rotates: parts[1] becomes company, parts[0] becomes title.
+_ROLE_LEAD_RE = re.compile(
+    r"^("
+    r"(senior|junior|lead|staff|principal|founding|head\s+of|vp\b|director\s+of)\b"
+    r"|\bphd\b|\bpostdoc\b"
+    r"|hiring[\s:!]+"
+    r"|we['\u2019]?re\s+hiring\b"
+    r"|looking\s+for\b"
+    r"|opening\s+for\b"
+    r"|[\w\s]+(engineer|developer|architect|scientist|designer|analyst"
+    r"|manager|specialist|researcher|position|role|\bae\b|\bswe\b|\bsde\b)$"
+    r")",
+    re.IGNORECASE,
+)
+
 # Patterns that may appear in the title slot but actually indicate location/type
 _NON_TITLE_RE = re.compile(
     r"^(remote|hybrid|on.?site|onsite|contract|full.?time|part.?time|internship"
@@ -277,6 +293,17 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
         company_name = _YC_RE.sub("", company_raw).strip()
         if not company_name:
             return None
+
+        # Some posters lead with their role rather than their company name, e.g.:
+        #   "Senior Backend Engineer | Acme Corp | Remote"
+        #   "HIRING: Frontend Dev | startup.io"
+        # Detect this and rotate: parts[1] becomes company, parts[0] becomes title.
+        if len(parts) >= 2 and _ROLE_LEAD_RE.search(company_name):
+            rotated = _YC_RE.sub("", parts[1]).strip()
+            if rotated and not _ROLE_LEAD_RE.search(rotated):
+                parts = [rotated] + parts[1:]   # shift: parts[0] is now the company
+                parts[1] = company_name          # put role in the title slot
+                company_name = rotated
 
         # Title (second part) — check it isn't actually a URL, location, or type field
         title = "Software Engineer"

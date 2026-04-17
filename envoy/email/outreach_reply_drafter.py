@@ -39,6 +39,7 @@ import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from envoy.calendar.scheduling_advisor import SchedulingAdvisor, SlotSuggestion
     from envoy.database.tracker import DatabaseTracker
     from envoy.llm.client import LLMClient
 
@@ -79,12 +80,30 @@ _ANALYSE_SCHEMA = {
             "items": {"type": "string"},
             "maxItems": 5,
         },
+        "redirects_to_apply":          {"type": "boolean"},
+        "job_url":                     {"type": ["string", "null"]},
+        # Scheduling: recruiter proposes specific times (Scenario C)
+        "proposed_slots": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "iso_datetime":      {"type": "string"},
+                    "duration_minutes":  {"type": ["integer", "null"]},
+                },
+                "required": ["iso_datetime"],
+            },
+            "maxItems": 3,
+        },
+        # Duration inferred from message ("30 min call" etc.) for Scenarios A/B
+        "interview_duration_minutes":  {"type": ["integer", "null"]},
         "reasoning": {"type": "string"},
     },
     "required": [
         "should_respond", "is_rejection", "needs_cv", "needs_location",
         "needs_github", "needs_portfolio", "wants_to_schedule",
         "requires_onsite", "asks_work_authorization", "other_requests",
+        "redirects_to_apply",
     ],
 }
 
@@ -110,13 +129,22 @@ Fields:
 - needs_github: true if they are asking for GitHub, GitLab, or a code profile
 - needs_portfolio: true if they are asking for a portfolio or work samples
 - wants_to_schedule: true if they want to book a call, meeting, or interview
-- requires_onsite: true if the role explicitly requires physical presence / onsite work
+- requires_onsite: true if the role requires physical presence — e.g. "in-person", "on-site", \
+"onsite", "office", "not remote", "east coast", "west coast", or any specific city/office location \
+that implies the candidate must be physically present. Set true even when combined with a redirect.
 - required_location: city/country where onsite presence is required, or null
 - asks_work_authorization: true if they ask whether the candidate is authorised to work \
 in a specific country, or if the role requires a specific country's work authorisation
 - required_work_auth_country: the country name or code they require authorisation for, or null
 - mentioned_salary: the salary or rate range mentioned, as a raw string, or null
 - other_requests: list any other specific questions or requests not covered above
+- redirects_to_apply: true if the reply asks the candidate to apply via a job posting URL
+- job_url: the full job application URL if redirects_to_apply is true, else null
+- proposed_slots: list of specific times the recruiter proposes for a call/interview. \
+Each item has iso_datetime (ISO-8601, resolve relative days against received_at={received_at}) \
+and optionally duration_minutes. Empty array if no specific times are proposed.
+- interview_duration_minutes: duration mentioned for the call/meeting (e.g. 30 for "30 min call"), \
+or null if not mentioned
 
 Respond with JSON only."""
 
@@ -159,7 +187,19 @@ Address every request naturally and concisely:
 - If GitHub was requested: say you are not on GitHub but share the GitLab URL
 - If a CV was requested: say "please find my CV attached" (attachment handled separately)
 - If location was requested: give city + country and note remote availability
-- If a call was requested: express willingness and invite them to share availability"""
+{scheduling_block}"""
+
+_SCHEDULING_SUGGEST = """\
+- Scheduling: suggest the following specific slots as a short bulleted list. \
+Include both SAST and UTC times for each. Close with one sentence offering to \
+work around their timezone if none suit:
+{slot_lines}"""
+
+_SCHEDULING_CONFIRM = """\
+- Scheduling: confirm that {confirmed_label} works well for you."""
+
+_SCHEDULING_NO_SLOTS = """\
+- Scheduling: express willingness and invite them to share their availability."""
 
 _DECLINE_MODE = """\
 This role is not a fit for the following reason: {decline_reason}
@@ -272,9 +312,11 @@ class OutreachReplyDrafter:
         self,
         llm_client: "LLMClient | None",
         db: "DatabaseTracker",
+        scheduling_advisor: "SchedulingAdvisor | None" = None,
     ) -> None:
         self._llm = llm_client
         self._db = db
+        self._scheduling_advisor = scheduling_advisor
 
     # ------------------------------------------------------------------
     # Public API
@@ -323,7 +365,14 @@ class OutreachReplyDrafter:
         # Python-layer compatibility check — no LLM needed
         decline_reason = None if is_rejection_ack else _check_compatibility(analysis, profile)
 
-        body = self._draft_reply(parsed, analysis, profile, decline_reason, is_rejection_ack)
+        # Scheduling context — only computed when response is a positive reply
+        scheduling_context: dict | None = None
+        if not decline_reason and not is_rejection_ack and self._scheduling_advisor is not None:
+            scheduling_context = self._build_scheduling_context(analysis)
+
+        body = self._draft_reply(
+            parsed, analysis, profile, decline_reason, is_rejection_ack, scheduling_context
+        )
         if not body:
             logger.warning(
                 "Reply drafting failed for message %s — skipping",
@@ -352,13 +401,16 @@ class OutreachReplyDrafter:
             "body": body,
             "thread_id": parsed.get("thread_id") or "",
             "in_reply_to_message_id": parsed.get("message_id") or "",
-            "cv_path": cv_path,
+            "resume_path": cv_path,
             "needs_cv": needs_cv,
             "is_decline": decline_reason is not None,
             "decline_reason": decline_reason,
             "is_rejection_ack": is_rejection_ack,
             "mentioned_salary": analysis.get("mentioned_salary"),
+            "redirects_to_apply": bool(analysis.get("redirects_to_apply")),
+            "job_url": analysis.get("job_url") or None,
             "analysis": analysis,
+            "scheduling_context": scheduling_context,
             "outreach_id": dict(outreach_row)["id"] if outreach_row else None,  # type: ignore[arg-type]
         }
 
@@ -394,13 +446,20 @@ class OutreachReplyDrafter:
                 "required_work_auth_country": None,
                 "mentioned_salary": None,
                 "other_requests": [],
+                "redirects_to_apply": False,
+                "job_url": None,
+                "proposed_slots": [],
+                "interview_duration_minutes": None,
             }
 
         subject = (parsed.get("subject") or "")[:300]
         sender = (parsed.get("sender") or "")[:200]
         body = _clean_body(parsed.get("body") or "")
 
-        prompt = _ANALYSE_PROMPT.format(subject=subject, sender=sender, body=body)
+        received_at = (parsed.get("received_at") or "")[:19]
+        prompt = _ANALYSE_PROMPT.format(
+            subject=subject, sender=sender, body=body, received_at=received_at
+        )
 
         try:
             result = self._llm.complete_structured(prompt, _ANALYSE_SCHEMA)
@@ -412,6 +471,14 @@ class OutreachReplyDrafter:
             )
             return None
 
+        _ONSITE_RE = re.compile(
+            r"\bin[- ]person\b|\bonsite\b|\bon[- ]site\b|\boffice\b|\bnot remote\b",
+            re.IGNORECASE,
+        )
+        requires_onsite = bool(result.get("requires_onsite", False)) or bool(
+            _ONSITE_RE.search(body)
+        )
+
         return {
             "should_respond":             bool(result.get("should_respond", True)),
             "is_rejection":               bool(result.get("is_rejection", False)),
@@ -420,14 +487,85 @@ class OutreachReplyDrafter:
             "needs_github":               bool(result.get("needs_github", False)),
             "needs_portfolio":            bool(result.get("needs_portfolio", False)),
             "wants_to_schedule":          bool(result.get("wants_to_schedule", False)),
-            "requires_onsite":            bool(result.get("requires_onsite", False)),
+            "requires_onsite":            requires_onsite,
             "required_location":          result.get("required_location") or None,
             "asks_work_authorization":    bool(result.get("asks_work_authorization", False)),
             "required_work_auth_country": result.get("required_work_auth_country") or None,
             "mentioned_salary":           result.get("mentioned_salary") or None,
             "other_requests":             [str(r) for r in (result.get("other_requests") or [])[:5]],
+            "redirects_to_apply":         bool(result.get("redirects_to_apply", False)),
+            "job_url":                    result.get("job_url") or None,
+            "proposed_slots":             [
+                s for s in (result.get("proposed_slots") or [])
+                if isinstance(s, dict) and s.get("iso_datetime")
+            ][:3],
+            "interview_duration_minutes": result.get("interview_duration_minutes") or None,
             "reasoning":                  str(result.get("reasoning") or ""),
         }
+
+    def _build_scheduling_context(self, analysis: dict) -> dict | None:
+        """Compute scheduling context for Scenarios A (suggest) and C (check+confirm/counter).
+
+        Returns a dict with keys: mode, suggested_slots, confirmed_label.
+        Returns None if scheduling is not relevant.
+        """
+        from datetime import datetime, timedelta
+
+        proposed_slots = analysis.get("proposed_slots") or []
+        wants_to_schedule = analysis.get("wants_to_schedule", False)
+        duration = analysis.get("interview_duration_minutes") or None
+
+        if proposed_slots:
+            # Scenario C: recruiter proposes specific times — check each against calendar
+            confirmed_label = None
+            for ps in proposed_slots:
+                iso = ps.get("iso_datetime", "")
+                if not iso:
+                    continue
+                try:
+                    start_dt = datetime.fromisoformat(iso)
+                    if start_dt.tzinfo is None:
+                        from datetime import timezone
+                        start_dt = start_dt.replace(tzinfo=timezone.utc)
+                    dur = ps.get("duration_minutes") or duration or 60
+                    end_dt = start_dt + timedelta(minutes=int(dur))
+                    is_free, _ = self._scheduling_advisor.check_slot(start_dt, end_dt)  # type: ignore[union-attr]
+                    if is_free:
+                        import zoneinfo
+                        tz = zoneinfo.ZoneInfo("Africa/Johannesburg")
+                        local = start_dt.astimezone(tz)
+                        confirmed_label = local.strftime("%A %-d %b at %H:%M SAST")
+                        break
+                except Exception as exc:
+                    logger.debug("check_slot failed for proposed slot: %s", exc)
+                    continue
+
+            if confirmed_label:
+                return {"mode": "confirm_slot", "confirmed_label": confirmed_label}
+
+            # All proposed slots conflict — fall through to suggest alternatives
+            try:
+                slots = self._scheduling_advisor.find_slots(  # type: ignore[union-attr]
+                    duration_minutes=int(duration) if duration else None
+                )
+                if slots:
+                    return {"mode": "suggest_slots", "suggested_slots": slots}
+            except Exception as exc:
+                logger.warning("find_slots failed: %s", exc)
+            return None
+
+        if wants_to_schedule:
+            # Scenario A: recruiter asks "what times work?" — suggest available slots
+            try:
+                slots = self._scheduling_advisor.find_slots(  # type: ignore[union-attr]
+                    duration_minutes=int(duration) if duration else None
+                )
+                if slots:
+                    return {"mode": "suggest_slots", "suggested_slots": slots}
+            except Exception as exc:
+                logger.warning("find_slots failed: %s", exc)
+
+        return None
 
     def _draft_reply(
         self,
@@ -436,6 +574,7 @@ class OutreachReplyDrafter:
         profile: dict,
         decline_reason: str | None,
         is_rejection_ack: bool = False,
+        scheduling_context: dict | None = None,
     ) -> str | None:
         """LLM call 2: generate reply body. Receives minimal safe profile fields."""
         subject = (parsed.get("subject") or "")[:300]
@@ -470,12 +609,30 @@ class OutreachReplyDrafter:
         elif decline_reason:
             mode_instructions = _DECLINE_MODE.format(decline_reason=decline_reason)
         else:
+            ctx = scheduling_context or {}
+            if ctx.get("mode") == "suggest_slots" and ctx.get("suggested_slots"):
+                slot_lines = "\n".join(
+                    f"  • {s.sast_label} {s.utc_label}"
+                    for s in ctx["suggested_slots"]
+                )
+                scheduling_block = _SCHEDULING_SUGGEST.format(slot_lines=slot_lines)
+            elif ctx.get("mode") == "confirm_slot":
+                scheduling_block = _SCHEDULING_CONFIRM.format(
+                    confirmed_label=ctx.get("confirmed_label", "the proposed time")
+                )
+            elif analysis.get("wants_to_schedule") or analysis.get("proposed_slots"):
+                scheduling_block = _SCHEDULING_NO_SLOTS
+            else:
+                scheduling_block = ""
             mode_instructions = _RESPOND_MODE.format(
-                requests_summary=_requests_summary(analysis)
+                requests_summary=_requests_summary(analysis),
+                scheduling_block=scheduling_block,
             )
 
         if self._llm is None:
-            return self._fallback_draft(analysis, profile, decline_reason, is_rejection_ack)
+            return self._fallback_draft(
+                analysis, profile, decline_reason, is_rejection_ack, scheduling_context
+            )
 
         prompt = _DRAFT_PROMPT.format(
             subject=subject,
@@ -493,10 +650,14 @@ class OutreachReplyDrafter:
                 exc,
                 extra={"phase": "outreach_reply_drafter", "action": "draft_reply"},
             )
-            return self._fallback_draft(analysis, profile, decline_reason, is_rejection_ack)
+            return self._fallback_draft(
+                analysis, profile, decline_reason, is_rejection_ack, scheduling_context
+            )
 
         body_text = str(result.get("body") or "").strip()
-        return body_text or self._fallback_draft(analysis, profile, decline_reason, is_rejection_ack)
+        return body_text or self._fallback_draft(
+            analysis, profile, decline_reason, is_rejection_ack, scheduling_context
+        )
 
     # ------------------------------------------------------------------
     # Fallback
@@ -508,6 +669,7 @@ class OutreachReplyDrafter:
         profile: dict,
         decline_reason: str | None,
         is_rejection_ack: bool = False,
+        scheduling_context: dict | None = None,
     ) -> str:
         name = profile.get("preferred_name") or "Sam"
         city = profile.get("city") or "Cape Town"
@@ -522,9 +684,23 @@ class OutreachReplyDrafter:
             return f"Thanks for letting me know — all the best with the search.\n\nBest,\n{name}"
 
         if decline_reason:
+            if "onsite" in decline_reason or "remote-only" in decline_reason:
+                location = ""
+                import re as _re
+                m = _re.search(r"in (.+?) but", decline_reason)
+                if m:
+                    location = f" in {m.group(1)}"
+                human_reason = f"I'm remote-only and the role requires onsite presence{location}"
+            elif "work authorisation" in decline_reason or "work authorization" in decline_reason:
+                import re as _re
+                m = _re.search(r"for (.+?) but", decline_reason)
+                country = m.group(1) if m else "that country"
+                human_reason = f"I don't have the right to work in {country}"
+            else:
+                human_reason = decline_reason
             return (
                 f"Hi,\n\nThanks for the quick response. Unfortunately this one isn't "
-                f"quite the right fit — {decline_reason}. Feel free to reach out if "
+                f"quite the right fit — {human_reason}. Feel free to reach out if "
                 f"something remote comes up.\n\nBest,\n{name}"
             )
 
@@ -541,7 +717,16 @@ class OutreachReplyDrafter:
         linkedin = profile.get("linkedin_url") or ""
         if linkedin and (analysis.get("needs_github") or analysis.get("other_requests")):
             lines.append(f"LinkedIn: {linkedin}")
-        if analysis.get("wants_to_schedule"):
-            lines.append("Happy to connect — feel free to share your availability.")
+        if analysis.get("wants_to_schedule") or analysis.get("proposed_slots"):
+            ctx = scheduling_context or {}
+            if ctx.get("mode") == "suggest_slots" and ctx.get("suggested_slots"):
+                lines.append("Happy to connect. Here are a few slots:")
+                for s in ctx["suggested_slots"]:
+                    lines.append(f"  • {s.sast_label} {s.utc_label}")
+                lines.append("Happy to work around your timezone if none of these suit.")
+            elif ctx.get("mode") == "confirm_slot":
+                lines.append(f"{ctx.get('confirmed_label', 'That time')} works well for me.")
+            else:
+                lines.append("Happy to connect — feel free to share your availability.")
         lines += ["", f"Best,\n{name}"]
         return "\n".join(lines)

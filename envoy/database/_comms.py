@@ -59,6 +59,7 @@ class _CommsMixin:
         *,
         application_id: int | None = None,
         category: str | None = None,
+        categories: list[str] | None = None,
         actioned: bool | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -70,7 +71,11 @@ class _CommsMixin:
         if application_id is not None:
             conditions.append("el.application_id = ?")
             params.append(application_id)
-        if category is not None:
+        if categories is not None:
+            ph = ",".join("?" * len(categories))
+            conditions.append(f"el.category IN ({ph})")
+            params.extend(categories)
+        elif category is not None:
             conditions.append("el.category = ?")
             params.append(category)
         if actioned is not None:
@@ -100,6 +105,7 @@ class _CommsMixin:
         *,
         application_id: int | None = None,
         category: str | None = None,
+        categories: list[str] | None = None,
         actioned: bool | None = None,
     ) -> int:
         """Return total count matching the given filters."""
@@ -109,7 +115,11 @@ class _CommsMixin:
         if application_id is not None:
             conditions.append("application_id = ?")
             params.append(application_id)
-        if category is not None:
+        if categories is not None:
+            ph = ",".join("?" * len(categories))
+            conditions.append(f"category IN ({ph})")
+            params.extend(categories)
+        elif category is not None:
             conditions.append("category = ?")
             params.append(category)
         if actioned is not None:
@@ -240,24 +250,70 @@ class _CommsMixin:
         *,
         review_queue_id: int | None = None,
         sent_at: str | None = None,
+        gmail_thread_id: str | None = None,
     ) -> None:
         self._conn.execute(
             """UPDATE outreach_log
                SET status = ?,
                    review_queue_id = COALESCE(?, review_queue_id),
-                   sent_at = COALESCE(?, sent_at)
+                   sent_at = COALESCE(?, sent_at),
+                   gmail_thread_id = COALESCE(?, gmail_thread_id)
                WHERE id = ?""",
-            (status, review_queue_id, sent_at, outreach_id),
+            (status, review_queue_id, sent_at, gmail_thread_id or None, outreach_id),
         )
         self._conn.commit()
 
-    def get_outreach_by_sender(self, sender_email: str) -> sqlite3.Row | None:
-        """Return the most recent sent outreach to this email address, or None."""
+    def has_sent_outreach_to(self, contact_email: str) -> bool:
+        """Return True if an outreach email has already been sent to this address."""
+        row = self._conn.execute(
+            "SELECT 1 FROM outreach_log"
+            " WHERE LOWER(contact_email) = LOWER(?)"
+            " AND status IN ('sent', 'reply_drafted', 'replied')"
+            " LIMIT 1",
+            (contact_email,),
+        ).fetchone()
+        return row is not None
+
+    def get_outreach_by_thread_id(self, gmail_thread_id: str) -> sqlite3.Row | None:
+        """Return the most recent sent outreach in this Gmail thread, or None."""
         return self._conn.execute(
+            "SELECT * FROM outreach_log WHERE gmail_thread_id = ?"
+            " AND status IN ('sent', 'reply_drafted') ORDER BY created_at DESC LIMIT 1",
+            (gmail_thread_id,),
+        ).fetchone()
+
+    def get_outreach_by_sender(self, sender_email: str) -> sqlite3.Row | None:
+        """Return the most recent sent outreach matching this reply sender, or None.
+
+        Tries exact email match first, then falls back to domain match — handles
+        cases where we emailed a group address (e.g. hiring@co.com) and a named
+        employee (e.g. andrew@co.com) replies.
+        """
+        row = self._conn.execute(
             "SELECT * FROM outreach_log WHERE LOWER(contact_email) = LOWER(?)"
-            " AND status = 'sent' ORDER BY created_at DESC LIMIT 1",
+            " AND status IN ('sent', 'reply_drafted') ORDER BY created_at DESC LIMIT 1",
             (sender_email,),
         ).fetchone()
+        if row is not None:
+            return row
+
+        # Domain fallback — skip generic consumer mail providers to avoid false positives
+        _GENERIC_DOMAINS = frozenset({
+            "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk",
+            "hotmail.com", "outlook.com", "live.com", "protonmail.com",
+            "icloud.com", "me.com", "aol.com",
+        })
+        if "@" in sender_email:
+            domain = sender_email.split("@", 1)[1].lower()
+            if domain in _GENERIC_DOMAINS:
+                return None
+            row = self._conn.execute(
+                "SELECT * FROM outreach_log"
+                " WHERE LOWER(contact_email) LIKE ?"
+                " AND status IN ('sent', 'reply_drafted') ORDER BY created_at DESC LIMIT 1",
+                (f"%@{domain}",),
+            ).fetchone()
+        return row
 
     def get_outreach_log(
         self,

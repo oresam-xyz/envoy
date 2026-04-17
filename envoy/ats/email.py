@@ -110,7 +110,7 @@ class EmailATSAdapter(ATSAdapter):
         )
 
         try:
-            msg_id = self._gmail.send_message(
+            msg_id, _ = self._gmail.send_message(
                 to=recipient,
                 subject=subject,
                 body=body,

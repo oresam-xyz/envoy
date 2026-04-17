@@ -17,6 +17,8 @@ from email.utils import parseaddr, parsedate_to_datetime
 from datetime import timezone
 from typing import TYPE_CHECKING
 
+from envoy.calendar.client import CalendarClientError, GoogleCalendarClient
+from envoy.calendar.scheduling_advisor import SchedulingAdvisor
 from envoy.email.classifier import EmailClassifier
 from envoy.email.gmail_client import GmailClient, GmailClientError
 from envoy.email.inbound_parser import InboundOutreachParser, extract_document_text
@@ -103,6 +105,50 @@ def _extract_html_body(payload: dict) -> str:
     return ""
 
 
+def _extract_ical_part(payload: dict) -> str | None:
+    """Walk the MIME tree and return the first text/calendar payload, or None."""
+    mime_type = payload.get("mimeType", "")
+    if mime_type.startswith("text/calendar"):
+        data = (payload.get("body") or {}).get("data", "")
+        if data:
+            return base64.urlsafe_b64decode(data + "==").decode("utf-8", errors="replace")
+    if mime_type.startswith("multipart/"):
+        for part in payload.get("parts", []):
+            result = _extract_ical_part(part)
+            if result:
+                return result
+    return None
+
+
+def _parse_ical_field(ical: str, key: str) -> str | None:
+    """Extract a raw value for a key from iCalendar text (handles parameters)."""
+    for line in ical.splitlines():
+        if line.startswith(key + ":") or line.startswith(key + ";"):
+            return line.split(":", 1)[-1].strip()
+    return None
+
+
+def _parse_ical_datetime(ical: str, key: str) -> "datetime | None":
+    """Parse DTSTART or DTEND from iCal text to a timezone-aware datetime."""
+    from datetime import datetime, timezone as dt_tz
+    raw = _parse_ical_field(ical, key)
+    if not raw:
+        return None
+    raw = raw.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        if "T" in raw:
+            if "+" in raw or raw[-6] in ("+", "-"):
+                return datetime.fromisoformat(raw)
+            dt = datetime.strptime(raw[:15], "%Y%m%dT%H%M%S")
+            return dt.replace(tzinfo=dt_tz.utc)
+        d = datetime.strptime(raw[:8], "%Y%m%d")
+        return d.replace(tzinfo=dt_tz.utc)
+    except Exception:
+        return None
+
+
 def _parse_message(raw: dict) -> dict:
     """Extract structured fields from a raw Gmail API message dict."""
     headers = {
@@ -127,6 +173,7 @@ def _parse_message(raw: dict) -> dict:
         "received_at": received_at,
         "body": _extract_body(payload),
         "html_body": _extract_html_body(payload),
+        "ical_data": _extract_ical_part(payload),
     }
 
 
@@ -182,7 +229,31 @@ class EmailMonitor:
         self._notifier = DiscordNotifier(credentials_store.get("discord_webhook_url"))
         self._discovery_handler = discovery_handler
         self._inbound_parser = InboundOutreachParser(llm_client)
-        self._outreach_reply_drafter = OutreachReplyDrafter(llm_client, db)
+
+        # Google Calendar for interview scheduling (optional — degrades gracefully)
+        self._calendar_client: GoogleCalendarClient | None = None
+        self._scheduling_advisor: SchedulingAdvisor | None = None
+        try:
+            cal_client = GoogleCalendarClient(
+                client_id=values["gmail_client_id"],
+                client_secret=values["gmail_client_secret"],
+                refresh_token=values["gmail_refresh_token"],
+            )
+            self._calendar_client = cal_client
+            self._scheduling_advisor = SchedulingAdvisor(
+                cal_client,
+                config.scheduling if config else None,
+            )
+        except CalendarClientError as exc:
+            logger.warning(
+                "Calendar client unavailable — scheduling and invite acceptance disabled: %s",
+                exc,
+                extra={"phase": "email_monitor", "action": "calendar_init"},
+            )
+
+        self._outreach_reply_drafter = OutreachReplyDrafter(
+            llm_client, db, scheduling_advisor=self._scheduling_advisor
+        )
 
         # Trigger @register_alert side-effects and load registered adapters
         import envoy.email.adapters  # noqa: F401
@@ -342,13 +413,19 @@ class EmailMonitor:
                 return {**parsed, "application_id": None}
 
         # --- Outreach reply guard ---
-        # If the sender matches a sent outreach_log entry, this is a reply to
-        # cold email we initiated — NOT inbound recruiter outreach. Skip the
+        # If the sender or thread matches a sent outreach_log entry, this is a reply
+        # to cold email we initiated — NOT inbound recruiter outreach. Skip the
         # inbound classifier to prevent creating a phantom duplicate job record.
+        # Thread-ID match catches replies from a different domain than we emailed
+        # (e.g. sent to hn@company.com, received reply from david@company.co).
         # The drafter analyses the reply and queues a response for human approval.
         if app_id is None:
             _, sender_email = parseaddr(parsed.get("sender") or "")
-            outreach_row = self._db.get_outreach_by_sender(sender_email.lower())
+            outreach_row = (
+                self._db.get_outreach_by_thread_id(parsed["thread_id"])
+                if parsed.get("thread_id")
+                else None
+            ) or self._db.get_outreach_by_sender(sender_email.lower())
             if outreach_row is not None:
                 raw_meta = json.loads(outreach_row["raw_json"] or "{}")
                 app_id = raw_meta.get("app_id")
@@ -421,6 +498,12 @@ class EmailMonitor:
 
         Never raises — errors are logged and the monitor continues.
         """
+        # Scenario B: recruiter sent a Google Calendar invite — check + auto-accept
+        ical_data = parsed.get("ical_data") or ""
+        if ical_data and "METHOD:REQUEST" in ical_data.upper():
+            self._handle_calendar_invite(parsed, outreach_row, ical_data)
+            return
+
         try:
             payload = self._outreach_reply_drafter.process(parsed, outreach_row)
         except Exception as exc:
@@ -439,6 +522,16 @@ class EmailMonitor:
             except Exception:
                 pass
             return
+
+        # If the reply redirects to a job URL and we're not declining, feed the
+        # URL into the discovery pipeline so it gets scored and queued.
+        if (
+            payload.get("redirects_to_apply")
+            and payload.get("job_url")
+            and not payload.get("is_decline")
+            and self._discovery_handler is not None
+        ):
+            self._queue_outreach_redirect_job(payload, outreach_row)
 
         try:
             outreach_row_dict = dict(outreach_row)  # type: ignore[arg-type]
@@ -473,6 +566,147 @@ class EmailMonitor:
                 "Failed to queue outreach reply draft: %s",
                 exc,
                 extra={"phase": "email_monitor", "action": "outreach_reply_draft"},
+            )
+
+    def _handle_calendar_invite(
+        self, parsed: dict, outreach_row: object, ical_data: str
+    ) -> None:
+        """Handle a Google Calendar invite received in an outreach reply thread.
+
+        If the proposed slot is free: auto-accepts via the Calendar API.
+        If there's a conflict: queues a review item and fires a Discord notification.
+        Never raises.
+        """
+        outreach_id = dict(outreach_row)["id"]  # type: ignore[arg-type]
+
+        if self._scheduling_advisor is None or self._calendar_client is None:
+            logger.info(
+                "No calendar client — skipping invite auto-accept (outreach_id=%d)", outreach_id,
+                extra={"phase": "email_monitor", "action": "calendar_invite"},
+            )
+            return
+
+        uid = _parse_ical_field(ical_data, "UID")
+        dtstart = _parse_ical_datetime(ical_data, "DTSTART")
+        dtend = _parse_ical_datetime(ical_data, "DTEND")
+
+        if not all([uid, dtstart, dtend]):
+            logger.warning(
+                "Could not parse ICS fields (outreach_id=%d) — skipping auto-accept",
+                outreach_id,
+                extra={"phase": "email_monitor", "action": "calendar_invite"},
+            )
+            return
+
+        try:
+            is_free, conflict_reason = self._scheduling_advisor.check_slot(dtstart, dtend)  # type: ignore[arg-type]
+        except Exception as exc:
+            logger.warning("check_slot raised: %s", exc)
+            return
+
+        if is_free:
+            event = self._calendar_client.find_event_by_ical_uid(uid)  # type: ignore[arg-type]
+            if event is None:
+                logger.warning(
+                    "Could not find calendar event for iCalUID=%s — invite not accepted", uid,
+                    extra={"phase": "email_monitor", "action": "calendar_invite"},
+                )
+                return
+            try:
+                self._calendar_client.accept_event(event["id"], self._candidate_email)
+                self._db.update_outreach_status(outreach_id, "replied")
+                logger.info(
+                    "Calendar invite auto-accepted (outreach_id=%d, uid=%s)",
+                    outreach_id, uid,
+                    extra={"phase": "email_monitor", "action": "calendar_invite_accepted"},
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to accept calendar invite (outreach_id=%d): %s", outreach_id, exc,
+                    extra={"phase": "email_monitor", "action": "calendar_invite"},
+                )
+        else:
+            try:
+                import zoneinfo
+                tz = zoneinfo.ZoneInfo("Africa/Johannesburg")
+                local_start = dtstart.astimezone(tz)  # type: ignore[union-attr]
+                local_end = dtend.astimezone(tz)  # type: ignore[union-attr]
+                slot_str = (
+                    f"{local_start.strftime('%a %-d %b %H:%M')}–"
+                    f"{local_end.strftime('%H:%M SAST')}"
+                )
+                review_id = self._db.create_review_item(
+                    "calendar_invite_conflict",
+                    {
+                        "ical_uid": uid,
+                        "proposed_start": dtstart.isoformat(),  # type: ignore[union-attr]
+                        "proposed_end": dtend.isoformat(),  # type: ignore[union-attr]
+                        "slot_label": slot_str,
+                        "conflict_reason": conflict_reason,
+                        "sender": parsed.get("sender", ""),
+                        "subject": parsed.get("subject", ""),
+                    },
+                    entity_id=outreach_id,
+                    entity_table="outreach_log",
+                    reason=f"Calendar invite conflict: {conflict_reason}",
+                )
+                logger.info(
+                    "Calendar invite conflict queued for review (review_id=%d, reason=%s)",
+                    review_id, conflict_reason,
+                    extra={"phase": "email_monitor", "action": "calendar_invite_conflict"},
+                )
+                outreach_dict = dict(outreach_row)  # type: ignore[arg-type]
+                self._notifier.notify(
+                    "follow_up_needed",
+                    parsed.get("subject", ""),
+                    outreach_dict.get("company_name") or "",
+                    "",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to queue calendar invite conflict review: %s", exc,
+                    extra={"phase": "email_monitor", "action": "calendar_invite"},
+                )
+
+    def _queue_outreach_redirect_job(self, payload: dict, outreach_row: object) -> None:
+        """Create a discovery job record for a URL embedded in an outreach reply.
+
+        When a contact replies "here's the job posting: <url>", we create a
+        minimal job record so it enters the scoring + application pipeline.
+        Never raises — errors are logged.
+        """
+        from envoy.discovery.schemas import Job
+
+        job_url = payload["job_url"]
+        outreach_dict = dict(outreach_row)  # type: ignore[arg-type]
+        company_name = outreach_dict.get("company_name") or "Unknown"
+        source = f"outreach_{outreach_dict.get('source', 'hn')}"
+
+        try:
+            import hashlib
+            external_id = f"{source}_{hashlib.sha256(job_url.encode()).hexdigest()[:12]}"
+            job = Job(
+                source=source,
+                external_id=external_id,
+                title=f"Role at {company_name}",
+                company_name=company_name,
+                description=f"Referred via outreach reply. Apply: {job_url}",
+                apply_url=job_url,
+                url=job_url,
+            )
+            self._discovery_handler.process([job], source=source)  # type: ignore[union-attr]
+            logger.info(
+                "Outreach redirect job queued for discovery: %s (%s)",
+                company_name,
+                job_url,
+                extra={"phase": "email_monitor", "action": "outreach_redirect_discovery"},
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to queue outreach redirect job for %s: %s",
+                job_url,
+                exc,
+                extra={"phase": "email_monitor", "action": "outreach_redirect_discovery"},
             )
 
     # ------------------------------------------------------------------

@@ -175,12 +175,10 @@ async function fetchBlocked() {
 
 async function fetchEmails() {
   try {
-    const r = await fetch('/api/emails?actioned=false&per_page=50')
+    const r = await fetch('/api/emails?actioned=false&attention=true&per_page=50')
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = await r.json()
-    emailItems.value = (data.items ?? []).filter(
-      (e: EmailLog) => e.category === 'follow_up_needed' || e.category === 'unknown'
-    )
+    emailItems.value = data.items ?? []
   } catch { emailItems.value = [] }
 }
 

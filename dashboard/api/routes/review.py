@@ -99,7 +99,7 @@ async def approve_item(
         payload = {}
 
     # Type-specific approval actions
-    if item_type in ("outreach_draft", "inbound_reply"):
+    if item_type in ("outreach_draft", "inbound_reply", "outreach_reply_draft"):
         _send_email(db, review_id, payload, item_type)
     elif item_type == "ats_blocked":
         app_id = payload.get("app_id")
@@ -178,6 +178,47 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
             logger.warning("No 'to' address in review item %d payload — skipping send", review_id)
             return
 
+        # Duplicate / reply-exists send guard.
+        # Checks two signals before sending an outreach_draft:
+        #  1. DB: have we already sent to this address (handles concurrent-cycle race)?
+        #  2. Gmail: does the thread (or any message from this sender) already have a reply?
+        #     Prevents re-sending when the contact already responded but the DB is stale.
+        if item_type == "outreach_draft":
+            if db.has_sent_outreach_to(to_addr):
+                logger.warning(
+                    "Duplicate send blocked for review item %d — already sent outreach to %s",
+                    review_id, to_addr,
+                )
+                return
+            try:
+                # Prefer a precise thread check when we have the thread_id stored.
+                outreach_row = db.get_review_item(review_id)
+                stored_thread_id = None
+                if outreach_row and outreach_row["entity_table"] == "outreach_log" and outreach_row["entity_id"]:
+                    ol = db._conn.execute(
+                        "SELECT gmail_thread_id FROM outreach_log WHERE id = ?",
+                        (outreach_row["entity_id"],),
+                    ).fetchone()
+                    if ol:
+                        stored_thread_id = ol["gmail_thread_id"]
+
+                has_reply = (
+                    gmail.thread_has_reply(stored_thread_id)
+                    if stored_thread_id
+                    else gmail.has_reply_from(to_addr)
+                )
+                if has_reply:
+                    logger.warning(
+                        "Send blocked for review item %d — existing reply from %s",
+                        review_id, to_addr,
+                    )
+                    return
+            except Exception as exc:
+                logger.warning(
+                    "Gmail reply-check failed for review item %d (%s): %s — proceeding with send",
+                    review_id, to_addr, exc,
+                )
+
         resume_path = payload.get("resume_path")
 
         if in_reply_to and thread_id:
@@ -191,7 +232,7 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
                 resume_path=resume_path,
             )
         else:
-            gmail.send_message(to=to_addr, subject=subject, body=body, from_address=from_addr, resume_path=resume_path)
+            _msg_id, _thread_id = gmail.send_message(to=to_addr, subject=subject, body=body, from_address=from_addr, resume_path=resume_path)
 
         # Mark outreach_log as sent
         if item_type == "outreach_draft":
@@ -201,6 +242,7 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
                     entity_id["entity_id"],
                     "sent",
                     sent_at=datetime.now(timezone.utc).isoformat(),
+                    gmail_thread_id=_thread_id or None,
                 )
 
         # Advance synthetic outreach application to submitted

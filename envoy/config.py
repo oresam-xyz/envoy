@@ -307,6 +307,16 @@ class LLMConfig(BaseModel):
     business_hours_weekdays_only: bool = True  # only suppress Mon–Fri; always run on weekends
 
 
+class SchedulingConfig(BaseModel):
+    timezone: str = "Africa/Johannesburg"
+    slot_duration_minutes: int = 60
+    slots_to_offer: int = 3
+    working_hours_start: str = "09:00"
+    working_hours_end: str = "17:30"
+    morning_window_end: str = "12:30"
+    afternoon_window_start: str = "14:00"
+
+
 class AppConfig(BaseModel):
     candidate: CandidateConfig = Field(default_factory=CandidateConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)
@@ -321,6 +331,7 @@ class AppConfig(BaseModel):
     gitlab_monitor: GitLabMonitorConfig = Field(default_factory=GitLabMonitorConfig)
     outreach: OutreachConfig = Field(default_factory=OutreachConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
 
 
 def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfig:

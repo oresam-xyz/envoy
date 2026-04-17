@@ -363,7 +363,7 @@ class OfferZenMonitor:
         body = _TA_EMAIL_BODY.format(ta_name=ta_name, candidate_name=candidate_name)
 
         try:
-            msg_id = self._gmail.send_message(to=status.ta_email, subject=subject, body=body)
+            msg_id, _ = self._gmail.send_message(to=status.ta_email, subject=subject, body=body)
             logger.info(
                 "TA email sent to %s (msg_id=%s)",
                 status.ta_email,

@@ -113,6 +113,23 @@ class GmailClient:
 
         return message_ids, new_history_id
 
+    def thread_has_reply(self, thread_id: str) -> bool:
+        """Return True if the given thread has more than one message (i.e. has been replied to)."""
+        try:
+            thread = self._service.users().threads().get(
+                userId="me", id=thread_id, format="minimal"
+            ).execute()
+            return len(thread.get("messages", [])) > 1
+        except Exception:
+            return False
+
+    def has_reply_from(self, sender_email: str) -> bool:
+        """Return True if any message from sender_email exists in the inbox."""
+        result = self._service.users().messages().list(
+            userId="me", q=f"from:{sender_email}", maxResults=1
+        ).execute()
+        return bool(result.get("messages"))
+
     def search_messages(self, query: str, max_results: int = 10) -> list[dict]:
         """Search messages using Gmail search syntax (e.g. 'from:noreply@example.com subject:interview').
 
@@ -149,8 +166,8 @@ class GmailClient:
         from_address: str | None = None,
         resume_path: str | None = None,
         attachment_filename: str | None = None,
-    ) -> str:
-        """Send an email via the Gmail API. Returns the sent message ID.
+    ) -> tuple[str, str]:
+        """Send an email via the Gmail API. Returns (message_id, thread_id).
 
         Args:
             to:           Recipient address.
@@ -205,7 +222,7 @@ class GmailClient:
             "Email sent to %s (message_id=%s)", to, result.get("id"),
             extra={"phase": "email", "action": "send"},
         )
-        return result["id"]
+        return result["id"], result.get("threadId", "")
 
     def send_reply(
         self,

@@ -13,24 +13,31 @@ from ..deps import get_db
 router = APIRouter()
 
 
+_ATTENTION_CATEGORIES = ["follow_up_needed", "unknown"]
+
+
 @router.get("")
 async def list_emails(
     application_id: int | None = Query(None),
     category: str | None = Query(None),
     actioned: bool | None = Query(None),
+    attention: bool | None = Query(None),
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
     db: DatabaseTracker = Depends(get_db),
 ):
+    categories = _ATTENTION_CATEGORIES if attention else None
     offset = (page - 1) * per_page
     total = db.count_email_log(
         application_id=application_id,
         category=category,
+        categories=categories,
         actioned=actioned,
     )
     rows = db.get_email_log(
         application_id=application_id,
         category=category,
+        categories=categories,
         actioned=actioned,
         limit=per_page,
         offset=offset,

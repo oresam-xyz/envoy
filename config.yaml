@@ -120,3 +120,12 @@ offerzen:
 scoring:
   score_ttl_days: 14
 
+scheduling:
+  timezone: "Africa/Johannesburg"
+  slot_duration_minutes: 60
+  slots_to_offer: 3
+  working_hours_start: "09:00"
+  working_hours_end: "17:30"
+  morning_window_end: "12:30"
+  afternoon_window_start: "14:00"
+
