@@ -24,8 +24,9 @@ def _run_cycle_in_thread(db_path: Path, steps: list[str] | None = None) -> None:
     """
     from envoy.config import load_config_from_db
     from envoy.database.tracker import DatabaseTracker
-    from envoy.orchestrator import Orchestrator
+    from envoy.orchestrator import Orchestrator, _cancel_event
 
+    _cancel_event.clear()  # reset any prior stop request before the new run starts
     with DatabaseTracker(db_path) as db:
         config = load_config_from_db(db)
         Orchestrator(config, db).run_once(steps=set(steps) if steps else None)
@@ -87,19 +88,17 @@ def trigger_run(
 
 
 @router.post("/stop")
-def stop_and_restart(
-    background_tasks: BackgroundTasks,
-    db: DatabaseTracker = Depends(get_db),
-) -> dict:
-    """Mark any stuck 'running' rows as 'interrupted', then restart the orchestrator.
+def stop_run(db: DatabaseTracker = Depends(get_db)) -> dict:
+    """Signal a running orchestrator cycle to stop between stages.
 
-    Escape hatch for when a background task was killed mid-run and the
-    status is perpetually stuck on RUNNING. Immediately kicks off a fresh
-    full cycle after clearing the stale state.
+    Sets the module-level cancel event so the running thread exits cleanly
+    after its current stage completes. Also marks any stuck 'running' DB rows
+    as 'interrupted' as a safety net for cycles that were killed externally.
     """
+    from envoy.orchestrator import _cancel_event
+    _cancel_event.set()
     cleared = db.mark_interrupted_runs()
-    background_tasks.add_task(_run_cycle_in_thread, db.path, None)
-    return {"cleared": cleared, "restarted": True}
+    return {"cleared": cleared, "stopped": True}
 
 
 @router.get("/stream")

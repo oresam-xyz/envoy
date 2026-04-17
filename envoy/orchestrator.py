@@ -68,6 +68,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("envoy.orchestrator")
 
+# Set by the dashboard /stop endpoint to interrupt a running cycle between stages.
+# Cleared at the start of each new run so a fresh cycle is never pre-cancelled.
+_cancel_event = threading.Event()
+
 # Stages run by the daemon by default.  Scoring and applying run as separate
 # systemd timer units so the daemon only handles discovery-adjacent work.
 _DAEMON_DEFAULT_STEPS: frozenset[str] = frozenset({
@@ -160,6 +164,20 @@ class _OrchestratorTracker:
                 json.dumps(self._errors),
                 self._run_id,
             ),
+        )
+        self._conn.commit()
+
+    def cancel_run(self) -> None:
+        """Mark the current run as interrupted due to a stop request."""
+        if self._run_id is None:
+            return
+        from envoy.events import emit, set_emitter
+        emit("run_cancelled", {"run_id": self._run_id})
+        set_emitter(None)
+        self._conn.execute(
+            "UPDATE orchestrator_runs SET status='interrupted', completed_at=datetime('now'), "
+            "current_stage=NULL, stage_started_at=NULL, errors_json=? WHERE id=?",
+            (json.dumps(self._errors), self._run_id),
         )
         self._conn.commit()
 
@@ -376,6 +394,9 @@ class Orchestrator:
     # Cycle
     # ------------------------------------------------------------------
 
+    def _cancelled(self) -> bool:
+        return _cancel_event.is_set()
+
     def _run_cycle(self, steps: set[str] | None = None) -> dict:
         """Run all (or a subset of) pipeline stages.
 
@@ -395,6 +416,9 @@ class Orchestrator:
         self._tracker.start_run(steps=steps)
         try:
             if _should("discovery"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 self._tracker.start_stage("discovery")
                 try:
                     discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
@@ -404,6 +428,9 @@ class Orchestrator:
                     logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
 
             if _should("scoring"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 self._tracker.start_stage("scoring")
                 try:
                     scoring_summary = self._rescore_stale()
@@ -422,6 +449,9 @@ class Orchestrator:
 
             # GitHub org monitor — pre-hiring signals from org activity
             if _should("github_monitor"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 self._tracker.start_stage("github_monitor")
                 try:
                     from envoy.github.monitor import GitHubMonitor
@@ -451,6 +481,9 @@ class Orchestrator:
 
             # GitLab org monitor — pre-hiring signals from group activity
             if _should("gitlab_monitor"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 self._tracker.start_stage("gitlab_monitor")
                 try:
                     from envoy.gitlab.monitor import GitLabMonitor
@@ -470,6 +503,9 @@ class Orchestrator:
 
             # Proactive outreach — VCS signal-triggered cold email drafts
             if _should("outreach") and self._llm is not None:
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 self._tracker.start_stage("outreach")
                 try:
                     from envoy.outreach.engine import OutreachEngine
@@ -497,6 +533,9 @@ class Orchestrator:
 
             # PPH high-score match notifications
             if _should("pph_notify"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 self._tracker.start_stage("pph_notify")
                 try:
                     self._notify_pph_matches()
@@ -525,6 +564,9 @@ class Orchestrator:
                         logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})
 
             if _should("retry") or _should("applying"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
                 candidate = load_profile(self._db)
                 if candidate is None:
                     logger.warning(
@@ -1118,7 +1160,9 @@ class Orchestrator:
                     "Submission delay %.1fs", delay,
                     extra={"phase": "orchestrator", "action": "submission_delay"},
                 )
-                time.sleep(delay)
+                _cancel_event.wait(timeout=delay)  # interruptible sleep
+            if self._cancelled():
+                break
 
         return applied, needs_input, failed
 
