@@ -152,10 +152,11 @@ class _CacheMixin:
                     d[key] = None
             return d
 
-        current = self._conn.execute(
+        all_running = self._conn.execute(
             "SELECT * FROM orchestrator_runs WHERE status='running' "
-            "ORDER BY started_at DESC LIMIT 1"
-        ).fetchone()
+            "ORDER BY started_at DESC"
+        ).fetchall()
+        current = all_running[0] if all_running else None
 
         last_done = self._conn.execute(
             "SELECT * FROM orchestrator_runs WHERE status IN ('completed','failed') "
@@ -187,6 +188,7 @@ class _CacheMixin:
         return {
             "is_running": current is not None,
             "current": parsed_current,
+            "active_runs": [_parse(dict(r)) for r in all_running],
             "last_completed": _parse(last_done),
             "recent_runs": [_parse(dict(r)) for r in recent],
             "live_stats": live_stats,

@@ -45,6 +45,7 @@ interface OrchestratorRun {
 interface OrchestratorStatus {
   is_running: boolean
   current?: OrchestratorRun
+  active_runs: OrchestratorRun[]
   last_completed?: OrchestratorRun
   recent_runs: OrchestratorRun[]
 }
@@ -414,15 +415,18 @@ const recentRuns = computed(() => status.value?.recent_runs ?? [])
 
 function stageStatus(stageId: string): 'running' | 'done' | 'error' | 'pending' | 'idle' {
   if (!status.value) return 'idle'
-  const run = activeRun.value
-  if (run) {
-    // If this is a targeted run and this stage wasn't in the step set, treat it as idle.
-    const runSteps = run.steps ?? null
-    if (runSteps && !runSteps.includes(stageId)) return 'idle'
-    if (run.current_stage === stageId) return 'running'
-    if (run.stage_timings?.[stageId]) return 'done'
-    if (run.errors?.some(e => e.stage === stageId)) return 'error'
-    return 'pending'
+  const activeRuns = status.value.active_runs ?? (activeRun.value ? [activeRun.value] : [])
+  if (activeRuns.length) {
+    // Check each concurrent run — a stage is 'running' if any active run has it as current_stage.
+    for (const run of activeRuns) {
+      const runSteps = run.steps ?? null
+      if (runSteps && !runSteps.includes(stageId)) continue
+      if (run.current_stage === stageId) return 'running'
+      if (run.stage_timings?.[stageId]) return 'done'
+      if (run.errors?.some(e => e.stage === stageId)) return 'error'
+      if (!runSteps || runSteps.includes(stageId)) return 'pending'
+    }
+    return 'idle'
   }
   if (!lastRun.value) return 'idle'
   if (lastRun.value.errors?.some(e => e.stage === stageId)) return 'error'
