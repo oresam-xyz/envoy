@@ -178,6 +178,8 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
             logger.warning("No 'to' address in review item %d payload — skipping send", review_id)
             return
 
+        resume_path = payload.get("resume_path")
+
         if in_reply_to and thread_id:
             # inbound_reply: send as a threaded reply so it appears in the recruiter's thread
             gmail.send_reply(
@@ -186,9 +188,10 @@ def _send_email(db: DatabaseTracker, review_id: int, payload: dict, item_type: s
                 body=body,
                 thread_id=thread_id,
                 in_reply_to_message_id=in_reply_to,
+                resume_path=resume_path,
             )
         else:
-            gmail.send_message(to=to_addr, subject=subject, body=body, from_address=from_addr)
+            gmail.send_message(to=to_addr, subject=subject, body=body, from_address=from_addr, resume_path=resume_path)
 
         # Mark outreach_log as sent
         if item_type == "outreach_draft":

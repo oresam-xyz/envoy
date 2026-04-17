@@ -21,6 +21,7 @@ from envoy.email.classifier import EmailClassifier
 from envoy.email.gmail_client import GmailClient, GmailClientError
 from envoy.email.inbound_parser import InboundOutreachParser, extract_document_text
 from envoy.email.notifier import DiscordNotifier
+from envoy.email.outreach_reply_drafter import OutreachReplyDrafter
 
 if TYPE_CHECKING:
     from envoy.config import AppConfig
@@ -181,6 +182,7 @@ class EmailMonitor:
         self._notifier = DiscordNotifier(credentials_store.get("discord_webhook_url"))
         self._discovery_handler = discovery_handler
         self._inbound_parser = InboundOutreachParser(llm_client)
+        self._outreach_reply_drafter = OutreachReplyDrafter(llm_client, db)
 
         # Trigger @register_alert side-effects and load registered adapters
         import envoy.email.adapters  # noqa: F401
@@ -343,23 +345,21 @@ class EmailMonitor:
         # If the sender matches a sent outreach_log entry, this is a reply to
         # cold email we initiated — NOT inbound recruiter outreach. Skip the
         # inbound classifier to prevent creating a phantom duplicate job record.
+        # The drafter analyses the reply and queues a response for human approval.
         if app_id is None:
             _, sender_email = parseaddr(parsed.get("sender") or "")
             outreach_row = self._db.get_outreach_by_sender(sender_email.lower())
             if outreach_row is not None:
                 raw_meta = json.loads(outreach_row["raw_json"] or "{}")
-                app_id = raw_meta.get("app_id")  # present for outreaches created after fix
-                self._db.update_outreach_status(outreach_row["id"], "replied")
+                app_id = raw_meta.get("app_id")
                 self._db.update_email_log_category(message_id, "outreach_reply")
                 logger.info(
                     "Reply to outreach detected from %s (outreach_id=%d, app_id=%s)",
                     sender_email, outreach_row["id"], app_id,
                     extra={"phase": "email_monitor", "action": "outreach_reply"},
                 )
-                if app_id is None:
-                    # Old outreach without an application record — log and skip.
-                    return {**parsed, "application_id": None}
-                # Fall through to main classifier with app_id set.
+                self._handle_outreach_reply(parsed, outreach_row)
+                return {**parsed, "application_id": app_id}
 
         # --- Phase 11a + 5b: classify email ---
         # For unlinked emails (no matching application), run the inbound outreach
@@ -411,6 +411,69 @@ class EmailMonitor:
             self._notifier.notify(category, parsed["subject"], title, company)
 
         return {**parsed, "application_id": app_id}
+
+    # ------------------------------------------------------------------
+    # Outreach reply handling
+    # ------------------------------------------------------------------
+
+    def _handle_outreach_reply(self, parsed: dict, outreach_row: object) -> None:
+        """Draft a reply to a cold-outreach response and queue it for approval.
+
+        Never raises — errors are logged and the monitor continues.
+        """
+        try:
+            payload = self._outreach_reply_drafter.process(parsed, outreach_row)
+        except Exception as exc:
+            logger.warning(
+                "OutreachReplyDrafter raised unexpectedly: %s",
+                exc,
+                extra={"phase": "email_monitor", "action": "outreach_reply_draft"},
+            )
+            return
+
+        if payload is None:
+            # Rejection or no response warranted — mark replied and move on
+            try:
+                outreach_id = dict(outreach_row)["id"]  # type: ignore[arg-type]
+                self._db.update_outreach_status(outreach_id, "replied")
+            except Exception:
+                pass
+            return
+
+        try:
+            outreach_row_dict = dict(outreach_row)  # type: ignore[arg-type]
+            outreach_id = outreach_row_dict.get("id")
+            review_id = self._db.create_review_item(
+                "outreach_reply_draft",
+                payload,
+                entity_id=outreach_id,
+                entity_table="outreach_log",
+                reason=f"Reply to cold outreach from {parsed.get('sender', '')}",
+            )
+            self._db.update_outreach_status(outreach_id, "reply_drafted", review_queue_id=review_id)
+            logger.info(
+                "Outreach reply draft queued (review_id=%d, to=%s, needs_cv=%s)",
+                review_id,
+                payload.get("to"),
+                payload.get("needs_cv"),
+                extra={
+                    "phase": "email_monitor",
+                    "action": "outreach_reply_draft",
+                    "review_id": review_id,
+                },
+            )
+            self._notifier.notify(
+                "follow_up_needed",
+                parsed.get("subject", ""),
+                outreach_row_dict.get("company_name") or "",
+                "",
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to queue outreach reply draft: %s",
+                exc,
+                extra={"phase": "email_monitor", "action": "outreach_reply_draft"},
+            )
 
     # ------------------------------------------------------------------
     # Phase 11a: inbound outreach handling

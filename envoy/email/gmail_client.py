@@ -214,6 +214,8 @@ class GmailClient:
         body: str,
         thread_id: str,
         in_reply_to_message_id: str,
+        resume_path: str | None = None,
+        attachment_filename: str | None = None,
     ) -> str:
         """Send a reply that threads into an existing Gmail conversation.
 
@@ -227,6 +229,7 @@ class GmailClient:
             thread_id:               Gmail threadId of the conversation.
             in_reply_to_message_id:  Gmail message ID (``id`` field) of the
                                      message being replied to.
+            resume_path:             Absolute path to a PDF to attach. Skipped if None.
 
         Returns:
             The Gmail message ID of the sent reply.
@@ -234,7 +237,26 @@ class GmailClient:
         Raises:
             GmailClientError: If the API call fails.
         """
-        msg = MIMEText(body, "plain", "utf-8")
+        attach_file = resume_path and Path(resume_path).is_file()
+
+        if attach_file:
+            msg: MIMEMultipart | MIMEText = MIMEMultipart("mixed")
+            msg.attach(MIMEText(body, "plain", "utf-8"))
+            attach_path = Path(resume_path)
+            file_bytes = attach_path.read_bytes()
+            ext = attach_path.suffix.lower().lstrip(".")
+            _EXT_SUBTYPE = {"pdf": "pdf", "docx": "vnd.openxmlformats-officedocument.wordprocessingml.document", "doc": "msword", "rtf": "rtf"}
+            subtype = _EXT_SUBTYPE.get(ext, "octet-stream")
+            part = MIMEApplication(file_bytes, _subtype=subtype)
+            part.add_header(
+                "Content-Disposition",
+                "attachment",
+                filename=attachment_filename or attach_path.name,
+            )
+            msg.attach(part)
+        else:
+            msg = MIMEText(body, "plain", "utf-8")
+
         msg["To"] = to
         msg["Subject"] = subject
         msg["In-Reply-To"] = in_reply_to_message_id

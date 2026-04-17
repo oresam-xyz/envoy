@@ -567,6 +567,7 @@ class Orchestrator:
                                 self._db, self._llm, _profile_for_outreach,
                                 gmail_client=self._gmail,
                                 auto_submit=_hn_auto_submit,
+                                structured_resume=self._db.load_resume_structured(),
                             )
                     except Exception as exc:
                         self._tracker.add_error("hn_outreach_drafts", str(exc))

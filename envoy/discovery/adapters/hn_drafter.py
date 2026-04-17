@@ -2,20 +2,24 @@
 HN outreach drafter — post-discovery step for HN Who's Hiring jobs.
 
 For each HN-source company that has a recruiter_email but no outreach_log entry,
-generates a short cold outreach email and queues it for review.
+generates a short cold outreach email with a tailored CV attached and queues it
+for review.
 
 Entry point: run_hn_outreach_drafts(db, llm, profile)
 
 The draft lands in the review queue as type="outreach_draft" with payload
-{to, subject, body}. Approving it sends the email via GmailClient (handled
-by dashboard/api/routes/review.py _send_email).
+{to, subject, body, resume_path}. Approving it sends the email via GmailClient
+(handled by dashboard/api/routes/review.py _send_email).
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -26,6 +30,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("envoy.discovery.adapters.hn_drafter")
 
+_TAILORED_DIR = Path.home() / ".envoy" / "resumes" / "tailored"
+
 
 def run_hn_outreach_drafts(
     db: "DatabaseTracker",
@@ -34,6 +40,7 @@ def run_hn_outreach_drafts(
     *,
     gmail_client: "GmailClient | None" = None,
     auto_submit: bool = False,
+    structured_resume: dict | None = None,
 ) -> None:
     """Draft cold outreach emails for HN companies that have a contact but no draft yet."""
     companies = _get_companies_needing_draft(db)
@@ -82,6 +89,24 @@ def run_hn_outreach_drafts(
             ):
                 recruiter_name = candidate_name_part.capitalize()
 
+        # Tailor CV to this specific job if structured resume is available
+        resume_path = profile.resume_path or ""
+        tailored_pdf_path: str | None = None
+        job_id = company_row["job_id"]
+        if structured_resume and job_id:
+            tailored_pdf_path = _tailor_cv_for_job(
+                db=db,
+                llm=llm,
+                structured_resume=structured_resume,
+                job_id=job_id,
+                profile=profile,
+                company_name=company_name,
+            )
+        if tailored_pdf_path:
+            resume_path = tailored_pdf_path
+
+        has_cv = bool(resume_path and Path(resume_path).is_file())
+
         try:
             subject, body = _draft_email(
                 llm=llm,
@@ -90,6 +115,7 @@ def run_hn_outreach_drafts(
                 recruiter_name=recruiter_name,
                 domain=domain,
                 post_text=post_text,
+                cv_attached=has_cv,
             )
         except Exception as exc:
             logger.warning(
@@ -100,7 +126,6 @@ def run_hn_outreach_drafts(
             continue
 
         # Application record for +app{id} alias so email monitor can link replies
-        job_id = company_row["job_id"]
         app_id = db.create_application(job_id)
         db._conn.execute("UPDATE applications SET adapter = 'outreach' WHERE id = ?", (app_id,))
         db._conn.commit()
@@ -122,6 +147,7 @@ def run_hn_outreach_drafts(
                 "company_id": company_id,
                 "app_id": app_id,
                 "hn_post": post_text[:500],
+                "resume_path": resume_path or None,
             }),
         )
 
@@ -129,7 +155,8 @@ def run_hn_outreach_drafts(
         review_id = db.create_review_item(
             "outreach_draft",
             {"to": recruiter_email, "subject": subject, "body": body,
-             "from_address": from_address, "app_id": app_id},
+             "from_address": from_address, "app_id": app_id,
+             "resume_path": resume_path or None},
             entity_id=outreach_id,
             entity_table="outreach_log",
             reason=f"HN outreach draft for {company_name}",
@@ -146,6 +173,7 @@ def run_hn_outreach_drafts(
                     subject=subject,
                     body=body,
                     from_address=from_address,
+                    resume_path=resume_path or None,
                 )
                 db.update_outreach_status(
                     outreach_id, "sent",
@@ -193,6 +221,60 @@ def _get_companies_needing_draft(db: "DatabaseTracker"):
     """).fetchall()
 
 
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40]
+
+
+def _tailor_cv_for_job(
+    *,
+    db: "DatabaseTracker",
+    llm: "LLMClient",
+    structured_resume: dict,
+    job_id: int,
+    profile: "CandidateProfile",
+    company_name: str,
+) -> str | None:
+    """Tailor the structured resume to the job and render a PDF. Returns path or None on failure."""
+    try:
+        from envoy.resume.tailor import select_projects, tailor
+        from envoy.resume.renderer import render_pdf
+
+        job_row = db.get_job(job_id)
+        if job_row is None:
+            return None
+        job = dict(job_row)
+
+        portfolio_items = db.get_portfolio_items() or []
+        selected_projects = select_projects(portfolio_items, job, llm)
+
+        tailored = tailor(structured_resume, job, None, selected_projects, llm)
+
+        # Stamp email alias so replies thread correctly
+        if profile.email and "@" in profile.email:
+            user, domain_part = profile.email.split("@", 1)
+            tailored["email"] = f"{user}+app@{domain_part}"
+
+        pdf_bytes = render_pdf(tailored)
+
+        _TAILORED_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = _TAILORED_DIR / f"hn_{_slug(company_name)}.pdf"
+        out_path.write_bytes(pdf_bytes)
+
+        logger.info(
+            "Tailored CV written to %s for %r",
+            out_path, company_name,
+            extra={"phase": "outreach", "action": "cv_tailored"},
+        )
+        return str(out_path)
+    except Exception as exc:
+        logger.warning(
+            "CV tailoring failed for %r — falling back to base CV: %s",
+            company_name, exc,
+            extra={"phase": "outreach", "action": "cv_tailor_error"},
+        )
+        return None
+
+
 def _draft_email(
     llm: "LLMClient",
     profile: "CandidateProfile",
@@ -200,6 +282,7 @@ def _draft_email(
     recruiter_name: str | None,
     domain: str,
     post_text: str,
+    cv_attached: bool = False,
 ) -> tuple[str, str]:
     """Generate (subject, body) for a cold outreach email to an HN founder."""
 
@@ -211,6 +294,11 @@ def _draft_email(
     greeting = f"Hi {recruiter_name.split()[0]}," if recruiter_name else "Hi,"
 
     post_excerpt = post_text[:600].strip()
+    closing = (
+        "CV is attached — end with a simple ask: happy to jump on a quick call if there's a fit"
+        if cv_attached else
+        "End with a simple ask: happy to share CV or jump on a quick call"
+    )
 
     if post_excerpt:
         post_context = (
@@ -221,7 +309,7 @@ def _draft_email(
             f"- 3–4 sentences max. No fluff.\n"
             f"- Reference one specific thing from their HN post (role, stack, or problem they're solving)\n"
             f"- One concrete sentence about what the candidate brings\n"
-            f"- End with a simple ask: happy to share CV or jump on a quick call\n"
+            f"- {closing}\n"
             f"- Sign off: {first_name}\n"
         )
     else:
@@ -233,7 +321,7 @@ def _draft_email(
             f"- Mention you saw them on HN Who is Hiring and are reaching out directly\n"
             f"- Do NOT reference or apologise for missing post details — write as if you saw the listing\n"
             f"- One concrete sentence about what the candidate brings\n"
-            f"- End with a simple ask: happy to share CV or jump on a quick call\n"
+            f"- {closing}\n"
             f"- Sign off: {first_name}\n"
         )
 
