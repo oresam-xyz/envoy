@@ -49,6 +49,12 @@ and the design decision notes for every implemented feature. Consult it when:
 | 4g.1  | Reject/Disqualify on Blocked Answer  | Pending     | Normal   |
 | 4g.2  | Manual-Approve → Auto-Submit Handoff | Complete    | —        |
 | 4h    | Auto-Submit (Email, HR, EP, Lever)   | Complete    | —        |
+| 4h.1  | Auto-Submit — Upwork                 | Pending     | High     |
+| 4h.2  | Auto-Submit — Truelancer             | Pending     | High     |
+| 4h.3  | Auto-Submit — Indeed (feasibility)   | Pending     | High     |
+| 4h.4  | Auto-Submit — Submit Failure Notifications | Pending | High   |
+| 4h.5  | Auto-Submit — Retry Backoff + Cap    | Pending     | High     |
+| 4h.6  | Auto-Submit — Jobicy Delegator UI Override | Pending | High   |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4c.1  | Tailor + Cover Letter Context Sharing | Pending    | Normal   |
@@ -2503,9 +2509,9 @@ something to review without polling the dashboard.
 
 Extends Phase 4g — for adapters that can fully automate submission, the runner
 immediately submits after `awaiting_approval` when `limits.auto_submit_enabled = true`.
-Freelance platforms (Freelancer, Upwork, Twine, Truelancer) are permanently manual-only
-(bid credits require human judgment). CJ and Greenhouse are not-yet-implemented, not
-intentionally manual.
+Freelancer and Twine are now auto-submit capable. Upwork and Truelancer remain manual-only
+pending Phase 4h.1 and 4h.2. CJ, Greenhouse, Emerge, PNet, SmartRecruiters, PeoplePerHour,
+Workday, and Email are all fully implemented with `can_auto_submit = True`.
 
 **Infrastructure:**
 - `ApplicationResult` dataclass: `success`, `notes`, `external_id`, `adapter`
@@ -2753,6 +2759,108 @@ well within limits with large headroom.
 keeps every context under 14K, eliminates tail risk, and has no quality impact
 (signal density drops off sharply after the first ~5K tokens of any JD).
 See Phase 4a.2 for implementation.
+
+### Phase 4h.1 — Auto-Submit: Upwork
+
+**What it does:** Implements `submit()` in `envoy/ats/upwork.py`, enabling fully automated Upwork proposal submission when `auto_submit_enabled` is on.
+
+**How it works:**
+- Move `bid_amount` out of `FormSpec` questions and into `board_token` JSON (same pattern as `FreelancerATSAdapter`) so it is never exposed to the LLM answer resolver
+- Add `can_auto_submit = True` and `source_name = "upwork"` to `UpworkATSAdapter`
+- Submit via Playwright CDP session: navigate to the job, click "Submit a Proposal", fill proposal_text + bid fields, confirm
+- Honour the per-cycle Connects budget tracked in `platform_bid_budgets`; raise `ATSBlockedError` if balance is zero
+- Session via persistent Chrome profile (~/.envoy/chrome-profile); raise `ATSSessionExpiredError` on login redirect
+
+**Dependencies:** Phase UP (Upwork Discovery + ATS Adapter) — complete. Phase 4h (Auto-Submit infrastructure) — complete.
+
+**Caveats:** Upwork's Cloudflare + bot detection is aggressive. If a persistent Chrome session isn't sufficient, the adapter should fall back to `can_auto_submit = False` and log a warning rather than raising, to avoid burning Connects on failed attempts.
+
+---
+
+### Phase 4h.2 — Auto-Submit: Truelancer
+
+**What it does:** Implements `submit()` in `envoy/ats/truelancer.py`, enabling automated Truelancer bid submission.
+
+**How it works:**
+- Move `bid_amount` out of `FormSpec` questions into `board_token` JSON (same pattern as Freelancer/Upwork)
+- Add `can_auto_submit = True` and `source_name = "truelancer"` to `TruelancerATSAdapter`
+- Submit via httpx POST with cookie-based session (same approach as `TwineATSAdapter`)
+- Honour the per-cycle credits budget from `platform_bid_budgets`; soft-fail (`success=False`) on insufficient credits rather than raising
+
+**Dependencies:** Phase TL (Truelancer Discovery + ATS Adapter) — complete. Phase 4h — complete.
+
+**Caveats:** Truelancer's API is less documented than Freelancer's. Verify the bid endpoint and auth token format against the existing `get_form()` implementation before building `submit()`.
+
+---
+
+### Phase 4h.3 — Auto-Submit: Indeed (Feasibility Investigation)
+
+**What it does:** Determines whether Indeed Easy Apply can be automated via the persistent Chrome CDP session, or whether manual-only is the right permanent decision.
+
+**How it works:**
+1. Test the persistent Chrome profile against Indeed ZA Easy Apply: can it complete the flow without triggering device fingerprinting or account flags?
+2. Check whether Indeed ZA has a simpler apply path than .com (fewer screening pages)
+3. If feasible: implement `submit()` following the SmartRecruiters/PNet Playwright pattern; add `can_auto_submit = True` and `source_name = "indeed"`
+4. If not feasible: remove the `NotImplementedError` in favour of a `return ApplicationResult(success=False, notes="Indeed applies are manual")` and document the decision here
+
+**Dependencies:** Phase 4h — complete. Requires a logged-in Indeed session in the Chrome profile.
+
+**Caveats:** Indeed rate-limits aggressive applying at the account level. Even if automation is technically possible, high submission rates may trigger account suspension. Cap at 5 auto-submits per cycle if implemented.
+
+---
+
+### Phase 4h.4 — Auto-Submit: Submit Failure Notifications
+
+**What it does:** Fires a Discord notification when `adapter.submit()` fails, making silent failures visible without requiring a manual dashboard check.
+
+**How it works:**
+- In `ApplicationRunner.submit_awaiting_approval()`, after the `success=False` and unexpected-exception branches, call `self._notifier.notify()` with a summary: job title, company, adapter name, failure reason, and a link to the application in the dashboard
+- `ATSBlockedError` already creates a review queue item and notifies — that path is unchanged
+- `ATSMaintenanceError` should notify with a lower-priority message (no `@here`): "Platform down, will retry"
+- Soft failures (`success=False`) and unexpected exceptions should use the same medium-priority format
+
+**Dependencies:** Phase 4h — complete. `DiscordNotifier` (Phase 6) — complete.
+
+**Caveats:** Rate-limit notifications: if the same adapter fails repeatedly across a sweep, aggregate into one message ("3 Greenhouse submissions failed") rather than one per application.
+
+---
+
+### Phase 4h.5 — Auto-Submit: Retry Backoff + Cap
+
+**What it does:** Adds exponential backoff and a maximum attempt cap to auto-submit retries, preventing a permanently broken adapter from retrying indefinitely and surfacing terminal failures in the review queue.
+
+**How it works:**
+- Add two columns to `applications` in `migration.py`:
+  - `submit_attempt_count INTEGER NOT NULL DEFAULT 0`
+  - `next_submit_after TEXT` (ISO timestamp, nullable)
+- In `submit_awaiting_approval()`, on each failure:
+  - Increment `submit_attempt_count`
+  - Set `next_submit_after = now + backoff(attempt)`: 15 min → 1 h → 4 h → 24 h → 48 h
+  - `ATSMaintenanceError` uses a fixed 30-minute backoff regardless of attempt count
+- In the eligibility check at the top of the sweep, skip applications where `next_submit_after > now`
+- After attempt 5, transition to a new terminal state `submit_failed`, create a review queue item of type `submit_failed`, and fire a Discord notification
+- The `submit_failed` state exits only via manual "RETRY" in the review queue (resets count + clears `next_submit_after`)
+
+**Dependencies:** Phase 4h — complete. Phase 3d (ATS Block Detection) — complete (review queue infrastructure reused). Phase 4h.4 (failure notifications) — preferred first but not required.
+
+**Caveats:** `submit_failed` must be added to `VALID_APPLICATION_STATES` and the dashboard state filter. The `next_submit_after` check in the sweep must use UTC consistently — compare against `datetime.utcnow().isoformat()`.
+
+---
+
+### Phase 4h.6 — Auto-Submit: Jobicy Delegator UI Override
+
+**What it does:** Makes the per-source auto-submit override dropdown appear for Jobicy in the dashboard Settings view. Currently the static `_build_auto_submit_sources()` scan sees `can_auto_submit = False` at class level and never includes `"jobicy"`, so the dropdown is hidden even though Jobicy *can* auto-submit when it resolves to a capable adapter.
+
+**How it works:**
+- Add `can_auto_submit = True` (class-level) and `source_name = "jobicy"` to `JobicyATSAdapter` in `envoy/ats/jobicy.py`
+- The existing per-instance override in `get_form()` (`self.can_auto_submit = real_adapter.can_auto_submit`) still correctly downgrades to `False` at runtime when the resolved ATS type has no capable adapter — no behaviour change, only the static scan result changes
+- The dynamic `_build_auto_submit_sources()` will now pick up `"jobicy"` automatically (no manual list change needed after the settings.py fix)
+
+**Dependencies:** Phase 4h — complete. `_build_auto_submit_sources()` dynamic scan fix — complete (2026-04-17).
+
+**Caveats:** Setting the per-source Jobicy override to `off` will prevent auto-submit even when the resolved adapter is capable. This is intentional — the override is a global off-switch for the source, not a per-resolved-adapter toggle.
+
+---
 
 ### JD Truncation Cap (Phase 4a.2)
 

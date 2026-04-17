@@ -13,22 +13,52 @@ For example: ``name = "hn_who_is_hiring"`` ↔ ``DiscoverySourcesConfig.hn_who_i
 
 Registry population is driven by import side-effects — importing
 ``envoy.discovery.adapters`` triggers all ``@register`` decorators.
+
+## HTTP block detection
+
+BaseDiscoveryAdapter provides built-in 403/block tracking that any adapter can
+opt into by calling three methods:
+
+    def fetch(self) -> list[Job]:
+        if self._is_blocked():
+            return []
+        ...
+        # inside your HTTP layer, when you get a 403:
+        self._signal_http_block()
+        # in your term/page loop:
+        if self._blocked_this_run:
+            break
+        ...
+        # at the end:
+        if self._blocked_this_run:
+            self._record_failed_run()
+        elif jobs:
+            self._clear_block_counter()
+
+State is persisted in DB settings under ``discovery.<name>.*`` keys so that
+the cooldown survives across process restarts.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from envoy.discovery.schemas import Job
 
 if TYPE_CHECKING:
     from envoy.config import AppConfig
+    from envoy.database.tracker import DatabaseTracker
 
 logger = logging.getLogger("envoy.discovery.base")
 
 _REGISTRY: dict[str, type[BaseDiscoveryAdapter]] = {}
+
+_BLOCK_THRESHOLD = 3       # consecutive failed runs before cooldown
+_BLOCK_COOLDOWN_HOURS = 24
 
 
 class BaseDiscoveryAdapter(ABC):
@@ -38,6 +68,13 @@ class BaseDiscoveryAdapter(ABC):
     skip_enrichment: bool = False  # set True for synthetic/test adapters (e.g. mock_board)
     secondary: bool = False  # True = runs after primaries; reads board tokens from DB
 
+    # Subclasses may override these to tune per-source thresholds
+    block_threshold: int = _BLOCK_THRESHOLD
+    block_cooldown_hours: int = _BLOCK_COOLDOWN_HOURS
+
+    # Set by __init__ in subclasses that accept a db parameter
+    _db: "DatabaseTracker | None" = None
+
     @abstractmethod
     def requires_credentials(self) -> bool:
         """Return True if this adapter needs credentials to operate."""
@@ -45,6 +82,90 @@ class BaseDiscoveryAdapter(ABC):
     @abstractmethod
     def fetch(self) -> list[Job]:
         """Fetch and return normalised job listings from the source."""
+
+    # ── HTTP block tracking ────────────────────────────────────────────────────
+
+    @property
+    def _blocked_this_run(self) -> bool:
+        return getattr(self, "_blocked_this_run_flag", False)
+
+    def _signal_http_block(self) -> None:
+        """Call when a 403 (or equivalent block) is received from the source."""
+        self._blocked_this_run_flag = True
+
+    def _is_blocked(self) -> bool:
+        """Return True if we are within a cooldown window from a prior block."""
+        if self._db is None:
+            return False
+        blocked_until_str = self._db.get_setting(f"discovery.{self.name}.blocked_until")
+        if not blocked_until_str:
+            return False
+        try:
+            blocked_until = datetime.fromisoformat(blocked_until_str)
+            if datetime.now(timezone.utc) < blocked_until:
+                logger.warning(
+                    "%s blocked (403 cooldown) until %s — skipping this run",
+                    self.name,
+                    blocked_until.isoformat(),
+                    extra={"phase": "discovery", "action": "blocked_cooldown", "source": self.name},
+                )
+                return True
+            # Cooldown expired — reset so we try again
+            self._db.set_setting(f"discovery.{self.name}.blocked_until", "")
+            self._db.set_setting(f"discovery.{self.name}.consecutive_403_runs", "0")
+        except Exception:
+            pass
+        return False
+
+    def _record_failed_run(self) -> None:
+        """Increment the failure counter; impose cooldown + review item at threshold."""
+        if self._db is None:
+            return
+        try:
+            count = int(
+                self._db.get_setting(f"discovery.{self.name}.consecutive_403_runs") or "0"
+            ) + 1
+        except (ValueError, TypeError):
+            count = 1
+        self._db.set_setting(f"discovery.{self.name}.consecutive_403_runs", str(count))
+
+        if count >= self.block_threshold:
+            blocked_until = datetime.now(timezone.utc) + timedelta(hours=self.block_cooldown_hours)
+            self._db.set_setting(
+                f"discovery.{self.name}.blocked_until", blocked_until.isoformat()
+            )
+            logger.error(
+                "%s: %d consecutive blocked runs — pausing for %dh until %s",
+                self.name,
+                count,
+                self.block_cooldown_hours,
+                blocked_until.isoformat(),
+                extra={"phase": "discovery", "action": "block_imposed", "source": self.name},
+            )
+            existing = self._db.get_pending_review_items(type="source_blocked")
+            source_key = f'"{self.name}"'
+            if not any(
+                r["payload_original"] and source_key in r["payload_original"]
+                for r in existing
+            ):
+                self._db.create_review_item(
+                    type="source_blocked",
+                    payload_original={
+                        "source": self.name,
+                        "consecutive_failures": count,
+                        "blocked_until": blocked_until.isoformat(),
+                        "message": (
+                            f"{self.name} returned no results for {count} consecutive runs. "
+                            f"Likely a 403 / bot-block. Paused until {blocked_until.isoformat()}."
+                        ),
+                    },
+                    reason=f"{self.name}: {count} consecutive failed runs (bot block suspected)",
+                )
+
+    def _clear_block_counter(self) -> None:
+        """Call after a successful harvest to reset the failure counter."""
+        if self._db is not None:
+            self._db.set_setting(f"discovery.{self.name}.consecutive_403_runs", "0")
 
 
 def register(cls: type[BaseDiscoveryAdapter]) -> type[BaseDiscoveryAdapter]:

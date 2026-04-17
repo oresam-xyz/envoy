@@ -42,20 +42,18 @@ _SOURCE_KEYS = (
 # Any source NOT in this set may still auto-apply incidentally (e.g. a lever.co job
 # discovered via remotive), but it is not guaranteed — so the UI hides the override.
 def _build_auto_submit_sources() -> frozenset[str]:
-    from envoy.ats import (
-        careerjunction, emerge, executive_placements,
-        freelancer, greenhouse, hire_resolve, lever,
-        peopleperhour, pnet,
-    )
-    import importlib, pkgutil, envoy.ats as _ats_pkg
+    import importlib, pkgutil
+    import envoy.ats as _ats_pkg
     from envoy.ats.base import ATSAdapter
 
     sources: set[str] = set()
-    for _mod in [careerjunction, emerge, executive_placements,
-                 freelancer, greenhouse, hire_resolve, lever,
-                 peopleperhour, pnet]:
-        for _name in dir(_mod):
-            obj = getattr(_mod, _name)
+    for _finder, mod_name, _ispkg in pkgutil.iter_modules(_ats_pkg.__path__, _ats_pkg.__name__ + "."):
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        for _name in dir(mod):
+            obj = getattr(mod, _name)
             try:
                 if (
                     isinstance(obj, type)

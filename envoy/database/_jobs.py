@@ -568,15 +568,18 @@ class _JobsMixin:
         return {row["company"]: row["n"] for row in rows}
 
     def get_hn_job_raw(self, company_id: int) -> dict:
-        """Return raw_json dict from the most recent HN job for this company."""
+        """Return raw_json dict from the most recent HN job for this company, with description as 'text'."""
         row = self._conn.execute(
             """
-            SELECT raw_json FROM jobs
+            SELECT raw_json, description FROM jobs
             WHERE source = 'hn_who_is_hiring' AND company_id = ?
             ORDER BY discovered_at DESC LIMIT 1
             """,
             (company_id,),
         ).fetchone()
-        if row and row["raw_json"]:
-            return json.loads(row["raw_json"])
-        return {}
+        if not row:
+            return {}
+        result = json.loads(row["raw_json"]) if row["raw_json"] else {}
+        if not result.get("text") and row["description"]:
+            result["text"] = row["description"]
+        return result

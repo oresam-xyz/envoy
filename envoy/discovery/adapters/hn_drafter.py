@@ -49,6 +49,34 @@ def run_hn_outreach_drafts(
         post_text = job_raw.get("text") or ""
         domain = company_row["domain"] or ""
 
+        # contact_lookup enrichment stores confidence/source in companies.raw_json,
+        # not in the job's raw_json — read from there first, fall back to job_raw.
+        company_raw = json.loads(company_row["raw_json"] or "{}") if company_row["raw_json"] else {}
+        lookup_meta = company_raw.get("contact_lookup") or {}
+        contact_source = lookup_meta.get("source") or job_raw.get("contact_source") or "lookup"
+        contact_confidence = float(
+            lookup_meta.get("confidence") or job_raw.get("contact_confidence") or 0.0
+        )
+
+        # If recruiter_name is unknown, try to infer a first name from the email address
+        # (e.g. nick@chestnutfi.com → "Nick", jason.dupree@baseten.co → "Jason").
+        if not recruiter_name and recruiter_email:
+            local = recruiter_email.split("@")[0]
+            candidate_name_part = local.split(".")[0].split("_")[0]
+            _NON_NAMES = {
+                "hello", "hi", "info", "contact", "career", "careers", "hiring", "jobs",
+                "work", "team", "talent", "support", "hr", "admin", "apply", "opportunities",
+                "joinus", "agency", "mail", "noreply", "no-reply", "hello", "hey", "hey",
+                "founder", "founders", "cto", "ceo", "recruiting", "recruiter", "people",
+                "staffing", "enquiry", "enquiries", "general", "office",
+            }
+            if (
+                candidate_name_part.isalpha()
+                and 3 <= len(candidate_name_part) <= 10
+                and candidate_name_part.lower() not in _NON_NAMES
+            ):
+                recruiter_name = candidate_name_part.capitalize()
+
         try:
             subject, body = _draft_email(
                 llm=llm,
@@ -72,8 +100,8 @@ def run_hn_outreach_drafts(
             company_name=company_name,
             contact_email=recruiter_email,
             contact_name=recruiter_name,
-            contact_source=job_raw.get("contact_source") or "lookup",
-            contact_confidence=float(job_raw.get("contact_confidence") or 0.0),
+            contact_source=contact_source,
+            contact_confidence=contact_confidence,
             subject=subject,
             body=body,
             raw_json=json.dumps({
@@ -136,23 +164,40 @@ def _draft_email(
 
     greeting = f"Hi {recruiter_name.split()[0]}," if recruiter_name else "Hi,"
 
-    post_excerpt = post_text[:600].strip() if post_text else "(no post text available)"
+    post_excerpt = post_text[:600].strip()
+
+    if post_excerpt:
+        post_context = (
+            f"The founder posted on Hacker News 'Who is Hiring?' — here is their post:\n"
+            f"---\n{post_excerpt}\n---\n\n"
+            f"EMAIL REQUIREMENTS:\n"
+            f"- Start with: {greeting}\n"
+            f"- 3–4 sentences max. No fluff.\n"
+            f"- Reference one specific thing from their HN post (role, stack, or problem they're solving)\n"
+            f"- One concrete sentence about what the candidate brings\n"
+            f"- End with a simple ask: happy to share CV or jump on a quick call\n"
+            f"- Sign off: {first_name}\n"
+        )
+    else:
+        post_context = (
+            f"The founder posted on Hacker News 'Who is Hiring?' but no post body was captured.\n\n"
+            f"EMAIL REQUIREMENTS:\n"
+            f"- Start with: {greeting}\n"
+            f"- 3–4 sentences max. No fluff.\n"
+            f"- Mention you saw them on HN Who is Hiring and are reaching out directly\n"
+            f"- Do NOT reference or apologise for missing post details — write as if you saw the listing\n"
+            f"- One concrete sentence about what the candidate brings\n"
+            f"- End with a simple ask: happy to share CV or jump on a quick call\n"
+            f"- Sign off: {first_name}\n"
+        )
 
     prompt = (
         f"Write a short cold outreach email from a job seeker to a founder at {company_name}.\n\n"
-        f"The founder posted on Hacker News 'Who is Hiring?' — here is their post:\n"
-        f"---\n{post_excerpt}\n---\n\n"
+        f"{post_context}\n"
         f"CANDIDATE:\n"
         f"Name: {candidate_name}\n"
         f"Background: {role_desc}\n"
         f"Experience: {years_exp} years\n\n"
-        f"EMAIL REQUIREMENTS:\n"
-        f"- Start with: {greeting}\n"
-        f"- 3–4 sentences max. No fluff.\n"
-        f"- Reference one specific thing from their HN post (role, stack, or problem they're solving)\n"
-        f"- One concrete sentence about what the candidate brings\n"
-        f"- End with a simple ask: happy to share CV or jump on a quick call\n"
-        f"- Sign off: {first_name}\n\n"
         f"HARD RULES:\n"
         f"- Do NOT use: 'I am writing to', 'passionate', 'excited', 'synergy', 'leverage'\n"
         f"- Sound like a human, not a template\n"

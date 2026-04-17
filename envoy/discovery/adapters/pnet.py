@@ -12,8 +12,9 @@ Discovery is a two-step process:
      schema, which contains the full description, employment type, and an
      exact ``datePosted`` timestamp.
 
-Bot difficulty: Level 1 — plain httpx, no cookies or credentials required.
-Confirmed cookieless fetch returns HTTP 200 with full HTML (2026-04-06).
+Bot difficulty: Level 2 — plain httpx with browser-like headers required.
+Confirmed cookieless fetch returns HTTP 200 with full HTML when using a
+realistic Chrome UA + Sec-Fetch-* headers (403 with bot UA, 2026-04-17).
 
 Key findings from live browser research (2026-04-06):
   Search URL:    https://www.pnet.co.za/jobs/{keyword}?page=N[&ag={age}]
@@ -61,12 +62,14 @@ _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
 _PAGE_SIZE = 25          # PNet search results page size (fixed by platform)
 _DETAIL_DELAY = 0.5      # seconds between detail page requests (polite crawling)
-_USER_AGENT = "envoy-job-agent/1.0 (personal job search automation)"
+_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
 
 _ID_RE = re.compile(r"--(\d+)-inline\.html")
 _EXTERNAL_ID_RE = re.compile(r'"externalId"\s*:\s*"([0-9a-f-]{36})"')
 _EASY_APPLY_RE = re.compile(r'"badges"\s*:\s*\[[^\]]*"Easy apply"', re.IGNORECASE)
-
 
 @register
 class PNetAdapter(BaseDiscoveryAdapter):
@@ -100,6 +103,9 @@ class PNetAdapter(BaseDiscoveryAdapter):
         return []
 
     def fetch(self) -> list[Job]:
+        if self._is_blocked():
+            return []
+
         pnet_cfg = self._config.discovery.pnet
         search_terms = self._get_search_terms()
         if not search_terms:
@@ -138,6 +144,8 @@ class PNetAdapter(BaseDiscoveryAdapter):
 
         for i, term in enumerate(search_terms, 1):
             if len(jobs) >= results_wanted:
+                break
+            if self._blocked_this_run:
                 break
 
             logger.info(
@@ -204,6 +212,12 @@ class PNetAdapter(BaseDiscoveryAdapter):
             len(jobs),
             extra={"phase": "discovery", "action": "fetch_complete", "count": len(jobs)},
         )
+
+        if self._blocked_this_run:
+            self._record_failed_run()
+        elif jobs:
+            self._clear_block_counter()
+
         return jobs
 
     # ── Pre-check ──────────────────────────────────────────────────────────────
@@ -296,13 +310,23 @@ class PNetAdapter(BaseDiscoveryAdapter):
     # ── HTTP helpers ───────────────────────────────────────────────────────────
 
     def _get_html(self, path: str, params: dict | None = None) -> str | None:
-        return self._get_html_abs(f"{_BASE_URL}{path}", params)
+        result = self._get_html_abs(f"{_BASE_URL}{path}", params)
+        if result is None and self._last_status == 403:
+            self._signal_http_block()
+        return result
 
     def _get_html_abs(self, url: str, params: dict | None = None) -> str | None:
+        self._last_status: int | None = None
         headers = {
             "User-Agent": _USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.5",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "en-ZA,en;q=0.9,en-US;q=0.8",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
+            "Sec-Fetch-User": "?1",
+            "Upgrade-Insecure-Requests": "1",
         }
         for attempt, backoff in enumerate(_RETRY_BACKOFF, start=1):
             try:
@@ -316,6 +340,7 @@ class PNetAdapter(BaseDiscoveryAdapter):
                 response.raise_for_status()
                 return response.text
             except httpx.HTTPStatusError as exc:
+                self._last_status = exc.response.status_code
                 logger.warning(
                     "PNet HTTP %d (attempt %d/%d) url=%r",
                     exc.response.status_code,
@@ -324,8 +349,8 @@ class PNetAdapter(BaseDiscoveryAdapter):
                     url,
                     extra={"phase": "discovery", "action": "http_error"},
                 )
-                if exc.response.status_code in (404, 410):
-                    break  # listing removed/gone — no point retrying
+                if exc.response.status_code in (403, 404, 410):
+                    break  # blocked or gone — no point retrying
                 if exc.response.status_code == 429:
                     break  # rate-limited — stop retrying this URL
             except httpx.RequestError as exc:

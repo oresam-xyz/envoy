@@ -676,6 +676,7 @@ class SmartRecruitersATSAdapter(ATSAdapter):
     """Playwright-driven ATS adapter for SmartRecruiters oneclick-ui."""
 
     can_auto_submit = True
+    source_name = "smartrecruiters"
 
     def __init__(self, browser: "BrowserManager") -> None:
         self._browser = browser
