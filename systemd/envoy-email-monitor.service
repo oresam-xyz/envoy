@@ -1,6 +1,6 @@
 [Unit]
 Description=Envoy Job Agent — Email Monitor (Gmail polling)
-Documentation=Polls Gmail inbox for employer responses, fires Discord notifications
+Documentation=https://github.com/oregan/envoy
 After=network.target envoy-dashboard.service
 
 [Service]
