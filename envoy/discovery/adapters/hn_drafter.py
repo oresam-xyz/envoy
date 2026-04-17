@@ -94,6 +94,15 @@ def run_hn_outreach_drafts(
             )
             continue
 
+        # Application record for +app{id} alias so email monitor can link replies
+        job_id = company_row["job_id"]
+        app_id = db.create_application(job_id)
+        db._conn.execute("UPDATE applications SET adapter = 'outreach' WHERE id = ?", (app_id,))
+        db._conn.commit()
+
+        parts = profile.email.split("@", 1)
+        from_address = f"{parts[0]}+app{app_id}@{parts[1]}" if len(parts) == 2 else profile.email
+
         # Create outreach_log row
         outreach_id = db.create_outreach(
             source="hn_who_is_hiring",
@@ -106,6 +115,7 @@ def run_hn_outreach_drafts(
             body=body,
             raw_json=json.dumps({
                 "company_id": company_id,
+                "app_id": app_id,
                 "hn_post": post_text[:500],
             }),
         )
@@ -113,7 +123,8 @@ def run_hn_outreach_drafts(
         # Queue for review
         review_id = db.create_review_item(
             "outreach_draft",
-            {"to": recruiter_email, "subject": subject, "body": body},
+            {"to": recruiter_email, "subject": subject, "body": body,
+             "from_address": from_address, "app_id": app_id},
             entity_id=outreach_id,
             entity_table="outreach_log",
             reason=f"HN outreach draft for {company_name}",
@@ -133,7 +144,7 @@ def run_hn_outreach_drafts(
 def _get_companies_needing_draft(db: "DatabaseTracker"):
     """Companies with a recruiter_email from HN but no outreach_log entry yet."""
     return db._conn.execute("""
-        SELECT DISTINCT c.*
+        SELECT c.*, MIN(j.id) AS job_id
         FROM companies c
         JOIN jobs j ON j.company_id = c.id
         WHERE j.source = 'hn_who_is_hiring'
@@ -144,6 +155,7 @@ def _get_companies_needing_draft(db: "DatabaseTracker"):
               WHERE o.company_name = c.name
                 AND o.source = 'hn_who_is_hiring'
           )
+        GROUP BY c.id
     """).fetchall()
 
 
