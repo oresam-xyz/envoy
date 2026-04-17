@@ -266,6 +266,19 @@ def _resolve_country_code(raw: str | None) -> str | None:
     return _COUNTRY_TO_CODE.get(normalised)
 
 
+def _serialise_sched_ctx(ctx: dict | None) -> dict | None:
+    """Convert SlotSuggestion objects in scheduling_context to plain dicts for JSON storage."""
+    if not ctx:
+        return ctx
+    result = dict(ctx)
+    if "suggested_slots" in result:
+        result["suggested_slots"] = [
+            s.to_dict() if hasattr(s, "to_dict") else s
+            for s in result["suggested_slots"]
+        ]
+    return result
+
+
 def _check_compatibility(analysis: dict, profile: dict) -> str | None:
     """Return a human-readable decline_reason if the role is incompatible, else None.
 
@@ -410,7 +423,7 @@ class OutreachReplyDrafter:
             "redirects_to_apply": bool(analysis.get("redirects_to_apply")),
             "job_url": analysis.get("job_url") or None,
             "analysis": analysis,
-            "scheduling_context": scheduling_context,
+            "scheduling_context": _serialise_sched_ctx(scheduling_context),
             "outreach_id": dict(outreach_row)["id"] if outreach_row else None,  # type: ignore[arg-type]
         }
 

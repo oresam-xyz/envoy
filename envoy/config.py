@@ -277,8 +277,8 @@ class GitHubMonitorConfig(BaseModel):
     max_orgs_per_run: int = 200
     org_retry_days: int = 14     # re-attempt org discovery after N days (was 30)
     seed_enabled: bool = True    # seed new company stubs from GitHub repo search
-    seed_interval_days: int = 7  # re-seed at most once per week
-    seed_max_new_orgs: int = 50  # cap new stubs per seed run
+    seed_interval_days: int = 1  # re-seed daily
+    seed_max_new_orgs: int = 100  # cap new stubs per seed run
     seed_min_repos: int = 5      # minimum public_repos for an org to qualify
 
 
@@ -288,8 +288,8 @@ class GitLabMonitorConfig(BaseModel):
     max_orgs_per_run: int = 200
     org_retry_days: int = 30
     seed_enabled: bool = True    # seed new company stubs from GitLab project search
-    seed_interval_days: int = 7  # re-seed at most once per week
-    seed_max_new_orgs: int = 50  # cap new stubs per seed run
+    seed_interval_days: int = 1  # re-seed daily
+    seed_max_new_orgs: int = 100  # cap new stubs per seed run
     seed_min_repos: int = 5      # minimum public projects for a group to qualify
 
 

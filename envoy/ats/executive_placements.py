@@ -117,9 +117,36 @@ class ExecutivePlacementsATSAdapter(ATSAdapter):
                             success=False,
                             notes=f"EP login failed: HTTP {login_r.status_code}",
                         )
-                    # Verify session was established
-                    verify = client.get("https://www.jobplacements.com/liHomeC.asp")
-                    if "logout" not in verify.text.lower():
+                    # Check if still on login page (redirect back = bad credentials)
+                    final_url = str(login_r.url).lower()
+                    login_body = login_r.text.lower()
+                    if "login" in final_url and "logout" not in login_body:
+                        logger.debug(
+                            "ExecutivePlacementsATSAdapter: login redirect stayed on login page: %s body_snippet=%r",
+                            login_r.url,
+                            login_r.text[:300],
+                        )
+                        return ApplicationResult(
+                            success=False,
+                            notes=f"EP login failed — redirected back to login page ({login_r.url})",
+                        )
+                    # Verify session: check both domains (cookies may be scoped to either)
+                    ep_verify = client.get("https://www.executiveplacements.com/liHomeC.asp")
+                    jp_verify = client.get("https://www.jobplacements.com/liHomeC.asp")
+                    session_active = (
+                        "logout" in ep_verify.text.lower()
+                        or "logout" in jp_verify.text.lower()
+                        or "logout" in login_body
+                    )
+                    if not session_active:
+                        logger.debug(
+                            "ExecutivePlacementsATSAdapter: session verify failed — "
+                            "ep_url=%s jp_url=%s ep_snippet=%r jp_snippet=%r",
+                            ep_verify.url,
+                            jp_verify.url,
+                            ep_verify.text[:200],
+                            jp_verify.text[:200],
+                        )
                         return ApplicationResult(
                             success=False,
                             notes="EP login did not establish a session",
