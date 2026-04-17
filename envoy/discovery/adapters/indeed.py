@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import quote_plus
 
+from envoy.ats.base import ATSBlockedError
 from envoy.config import AppConfig
 from envoy.database.tracker import DatabaseTracker
 from envoy.discovery.base import BaseDiscoveryAdapter, register
@@ -88,7 +89,20 @@ _EXTRACT_DESC_JS = """
 }
 """
 
-_CF_TITLES = {"just a moment", "checking your browser", "attention required"}
+_CF_TITLES = {"just a moment", "checking your browser", "attention required", "one more step"}
+
+_PAGE_LOAD_TIMEOUT = 25_000   # ms
+_SELECTOR_TIMEOUT = 10_000    # ms
+_CF_WAIT_TIMEOUT = 90.0       # seconds — matching Upwork
+
+# CF managed challenge button selectors (same set as Upwork)
+_CF_BUTTON_SELECTORS = [
+    "#challenge-form input[type='button']",
+    "input[type='button'][value*='Verify']",
+    "input[type='button'][value*='verify']",
+    "#challenge-stage input[type='button']",
+    "button#challenge-button",
+]
 
 
 def _is_remote(text: str) -> bool:
@@ -120,6 +134,8 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
         # Uses persistent Chrome profile — no separate credentials needed
         return False
 
+    _FETCH_TIMEOUT = 300.0  # seconds — cap so a frozen Chrome can't block forever
+
     def fetch(self) -> list[Job]:
         if self._browser is None:
             logger.warning(
@@ -128,7 +144,14 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
             )
             return []
         try:
-            return asyncio.run(self._async_fetch())
+            return asyncio.run(asyncio.wait_for(self._async_fetch(), timeout=self._FETCH_TIMEOUT))
+        except asyncio.TimeoutError:
+            logger.error(
+                "Indeed: fetch timed out after %.0fs — Chrome may be frozen",
+                self._FETCH_TIMEOUT,
+                extra={"phase": "discovery", "adapter": "indeed"},
+            )
+            return []
         except Exception as exc:
             logger.error(
                 "Indeed fetch failed: %s",
@@ -151,16 +174,67 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
         all_jobs: list[Job] = []
         seen_jks: set[str] = set()
 
+        # Health check — detect a frozen Chrome before committing to the full run.
+        if not await self._browser.is_responsive(timeout=8.0):  # type: ignore[union-attr]
+            logger.warning(
+                "Indeed: Chrome is not responding — attempting restart",
+                extra={"phase": "discovery", "adapter": "indeed"},
+            )
+            try:
+                await self._browser.restart_chrome()  # type: ignore[union-attr]
+            except Exception as exc:
+                logger.error(
+                    "Indeed: Chrome restart failed (%s) — skipping", exc,
+                    extra={"phase": "discovery", "adapter": "indeed"},
+                )
+                return []
+            if not await self._browser.is_responsive(timeout=8.0):  # type: ignore[union-attr]
+                logger.error(
+                    "Indeed: Chrome still unresponsive after restart — skipping",
+                    extra={"phase": "discovery", "adapter": "indeed"},
+                )
+                return []
+
+        # Allocate a single page for the whole session so CF clearance is retained
+        # across search pages and detail fetches.
+        page = await self._browser.get_page()  # type: ignore[union-attr]
+
+        # Pre-flight: warm up CF clearance before entering the search loop so we
+        # don't pay the challenge wait on every individual page.goto().
+        try:
+            await page.goto(
+                "https://za.indeed.com/",
+                timeout=_PAGE_LOAD_TIMEOUT,
+                wait_until="domcontentloaded",
+            )
+            await self._wait_for_cf(page)
+            logger.info(
+                "Indeed: pre-flight CF check passed",
+                extra={"phase": "discovery", "adapter": "indeed", "action": "preflight_ok"},
+            )
+        except Exception as exc:
+            logger.warning(
+                "Indeed: pre-flight failed (%s) — proceeding anyway",
+                exc,
+                extra={"phase": "discovery", "adapter": "indeed", "action": "preflight_failed"},
+            )
+
         for i, term in enumerate(search_terms):
             if i > 0:
                 await asyncio.sleep(random.uniform(3.0, 7.0))
             try:
-                jobs = await self._fetch_term(term, cfg.max_pages, cfg.max_jobs)
+                jobs = await self._fetch_term(page, term, cfg.max_pages, cfg.max_jobs)
                 for job in jobs:
                     jk = job.external_id.removeprefix("indeed_")
                     if jk not in seen_jks:
                         seen_jks.add(jk)
                         all_jobs.append(job)
+            except ATSBlockedError:
+                logger.warning(
+                    "Indeed: session blocked — stopping discovery",
+                    extra={"phase": "discovery", "adapter": "indeed"},
+                )
+                break
             except Exception:
                 logger.exception(
                     "Indeed fetch failed for term %r",
@@ -174,7 +248,7 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
         )
         return all_jobs
 
-    async def _fetch_term(self, term: str, max_pages: int, max_jobs: int) -> list[Job]:
+    async def _fetch_term(self, page, term: str, max_pages: int, max_jobs: int) -> list[Job]:
         """Scrape search pages then fetch descriptions for each result."""
         raw_cards: list[dict] = []
 
@@ -185,7 +259,7 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
                 params += f"&start={start}"
             url = f"{_SEARCH_URL}?{params}"
 
-            cards = await self._scrape_search_page(url)
+            cards = await self._scrape_search_page(page, url)
             if not cards:
                 break
 
@@ -206,7 +280,7 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
         jobs: list[Job] = []
         for card in raw_cards:
             try:
-                description = await self._fetch_description(card["jk"])
+                description = await self._fetch_description(page, card["jk"])
                 job = self._card_to_job(card, description)
                 if job:
                     jobs.append(job)
@@ -223,57 +297,107 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
 
         return jobs
 
-    async def _scrape_search_page(self, url: str) -> list[dict]:
+    async def _scrape_search_page(self, page, url: str) -> list[dict]:
         """Navigate to a search URL and extract job cards."""
-        page = await self._browser.get_page()  # type: ignore[union-attr]
+        await asyncio.sleep(random.uniform(0.8, 2.0))
+        await page.goto(url, wait_until="domcontentloaded", timeout=_PAGE_LOAD_TIMEOUT)
+        await self._wait_for_cf(page)
+
+        # Wait for job cards to render
         try:
-            await asyncio.sleep(random.uniform(0.8, 2.0))
-            await page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-            await self._wait_for_cf(page)
+            await page.wait_for_selector(".job_seen_beacon", timeout=_SELECTOR_TIMEOUT)
+        except Exception:
+            logger.debug("No .job_seen_beacon cards found on %s", url)
+            return []
 
-            # Wait for job cards to render
-            try:
-                await page.wait_for_selector(".job_seen_beacon", timeout=10_000)
-            except Exception:
-                logger.debug("No .job_seen_beacon cards found on %s", url)
-                return []
+        cards: list[dict] = await page.evaluate(_EXTRACT_CARDS_JS)
+        return [c for c in cards if c.get("jk") and c.get("title")]
 
-            cards: list[dict] = await page.evaluate(_EXTRACT_CARDS_JS)
-            return [c for c in cards if c.get("jk") and c.get("title")]
-        finally:
-            await page.close()
-
-    async def _fetch_description(self, jk: str) -> str:
+    async def _fetch_description(self, page, jk: str) -> str:
         """Navigate to the viewjob detail page and extract the description."""
         url = _DETAIL_URL.format(jk=jk)
-        page = await self._browser.get_page()  # type: ignore[union-attr]
+        await page.goto(url, wait_until="domcontentloaded", timeout=_PAGE_LOAD_TIMEOUT)
+        await self._wait_for_cf(page)
+
+        # Wait for description to render
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=20_000)
-            await self._wait_for_cf(page)
+            await page.wait_for_selector("#jobDescriptionText", timeout=8_000)
+        except Exception:
+            pass
 
-            # Wait for description to render
+        desc: str = await page.evaluate(_EXTRACT_DESC_JS)
+        return desc
+
+    async def _wait_for_cf(self, page) -> None:
+        """Wait for Cloudflare challenge to resolve.
+
+        Sequence:
+          1. 5s passive wait — JS-level auto-resolution with a real Chrome profile.
+          2. CF managed challenge button click (no sitekey, just a click-to-verify page).
+          3. Turnstile solve via CaptchaSolver if a sitekey widget is present.
+          4. Continue polling until _CF_WAIT_TIMEOUT expires.
+        """
+        deadline = asyncio.get_event_loop().time() + _CF_WAIT_TIMEOUT
+        _interactive_attempted = False
+
+        while asyncio.get_event_loop().time() < deadline:
             try:
-                await page.wait_for_selector("#jobDescriptionText", timeout=8_000)
-            except Exception:
-                pass
+                title = (await asyncio.wait_for(page.title(), timeout=5.0)).lower()
+            except asyncio.TimeoutError:
+                raise ATSBlockedError("Indeed: page.title() timed out — Chrome may be frozen")
+            except Exception as exc:
+                if "execution context" in str(exc).lower():
+                    await asyncio.sleep(1.0)
+                    continue
+                raise
 
-            desc: str = await page.evaluate(_EXTRACT_DESC_JS)
-            return desc
-        finally:
-            await page.close()
+            if any(t in title for t in _CF_TITLES):
+                elapsed = _CF_WAIT_TIMEOUT - (deadline - asyncio.get_event_loop().time())
 
-    async def _wait_for_cf(self, page, timeout: float = 20.0) -> None:
-        """Wait for a Cloudflare JS challenge to auto-resolve if present."""
-        import time as _time
-        deadline = _time.monotonic() + timeout
-        while _time.monotonic() < deadline:
-            try:
-                title = (await page.title()).lower()
-            except Exception:
-                break
-            if not any(t in title for t in _CF_TITLES):
-                break
-            await asyncio.sleep(1.0)
+                if not _interactive_attempted and elapsed >= 5.0:
+                    _interactive_attempted = True
+                    clicked = False
+                    for sel in _CF_BUTTON_SELECTORS:
+                        try:
+                            el = page.locator(sel)
+                            if await el.count() > 0:
+                                await el.first.click(timeout=3000)
+                                logger.debug(
+                                    "Indeed: clicked CF managed challenge button: %s", sel,
+                                    extra={"phase": "discovery", "adapter": "indeed", "action": "cf_button_click"},
+                                )
+                                clicked = True
+                                await asyncio.sleep(3.0)
+                                break
+                        except Exception as exc:
+                            logger.debug("Indeed: CF button click failed (%s): %s", sel, exc)
+
+                    if not clicked:
+                        try:
+                            from envoy.captcha.solver import CaptchaSolver, CaptchaSolverError
+                            await CaptchaSolver().solve_cloudflare_turnstile(page)
+                            await asyncio.sleep(3.0)
+                        except Exception as exc:
+                            logger.debug("Indeed: Turnstile solver error: %s", exc)
+
+                await asyncio.sleep(1.0)
+                continue
+
+            if "blocked" in title or "access denied" in title:
+                raise ATSBlockedError(f"Indeed blocked this session: {page.url}")
+            return  # cleared or never challenged
+
+        # Timed out — check one last time
+        try:
+            title = (await asyncio.wait_for(page.title(), timeout=5.0)).lower()
+        except asyncio.TimeoutError:
+            raise ATSBlockedError("Indeed: page.title() timed out — Chrome may be frozen")
+        except Exception as exc:
+            if "execution context" in str(exc).lower():
+                return
+            raise
+        if any(t in title for t in _CF_TITLES):
+            raise ATSBlockedError("Indeed Cloudflare challenge did not resolve in time")
 
     # ------------------------------------------------------------------
     # Helpers

@@ -151,6 +151,29 @@ class UpworkAdapter(BaseDiscoveryAdapter):
             return []
 
         cfg = self._config.discovery.upwork
+
+        # Health check — detect a frozen Chrome before committing 300s of wait.
+        if not await self._browser.is_responsive(timeout=8.0):  # type: ignore[union-attr]
+            logger.warning(
+                "Upwork: Chrome is not responding — attempting restart",
+                extra={"phase": "discovery", "action": "chrome_unresponsive"},
+            )
+            try:
+                await self._browser.restart_chrome()  # type: ignore[union-attr]
+            except Exception as exc:
+                logger.error(
+                    "Upwork: Chrome restart failed (%s) — skipping", exc,
+                    extra={"phase": "discovery", "action": "chrome_restart_failed"},
+                )
+                return []
+            # Re-check after restart
+            if not await self._browser.is_responsive(timeout=8.0):  # type: ignore[union-attr]
+                logger.error(
+                    "Upwork: Chrome still unresponsive after restart — skipping",
+                    extra={"phase": "discovery", "action": "chrome_unresponsive"},
+                )
+                return []
+
         page = await self._browser.get_page()  # type: ignore[union-attr]
 
         # Pre-flight: establish cf_clearance cookie before entering the search loop.

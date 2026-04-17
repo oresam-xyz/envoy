@@ -691,7 +691,7 @@ class Orchestrator:
         threshold = self._config.limits.min_match_score
         rows = self._db._conn.execute(
             """
-            SELECT title, company, apply_url, score, salary_max, currency
+            SELECT title, company, apply_url, score, salary_max, salary_currency
             FROM jobs
             WHERE source = 'peopleperhour'
               AND score >= ?
@@ -704,7 +704,7 @@ class Orchestrator:
         for row in rows:
             score = row["score"] or 0.0
             if row["salary_max"]:
-                currency_sym = "£" if (row["currency"] or "GBP") == "GBP" else "$"
+                currency_sym = "£" if (row["salary_currency"] or "GBP") == "GBP" else "$"
                 budget = f"{currency_sym}{int(row['salary_max'])}"
             else:
                 budget = "Budget not listed"

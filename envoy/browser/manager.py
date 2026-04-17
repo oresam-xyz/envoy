@@ -47,6 +47,10 @@ class BrowserManager:
         self._headless = config.browser.headless
         self._browser: "Browser | None" = None
         self._playwright = None
+        self._chrome_proc: "subprocess.Popen | None" = None
+        self._chrome_bin: str | None = None
+        self._chrome_args: list[str] = []
+        self._connect_lock = asyncio.Lock()
 
     async def get_page(self) -> "Page":
         """Return a page on the managed browser, reconnecting if needed.
@@ -57,7 +61,10 @@ class BrowserManager:
         Applies playwright-stealth to every page to suppress automation signals.
         """
         if self._browser is None or not self._browser.is_connected():
-            await self._connect()
+            async with self._connect_lock:
+                # Re-check after acquiring the lock — another coroutine may have connected.
+                if self._browser is None or not self._browser.is_connected():
+                    await self._connect()
         browser = self._browser
         assert browser is not None
         context = browser.contexts[0] if browser.contexts else await browser.new_context()
@@ -114,6 +121,99 @@ class BrowserManager:
             await asyncio.sleep(random.uniform(0.6, 1.4))
         except Exception:
             pass  # Never let humanize crash the caller
+
+    async def is_responsive(self, timeout: float = 5.0) -> bool:
+        """Return True if the CDP-connected Chrome is alive and responding.
+
+        Opens a blank context, fetches the title with a tight timeout, and
+        closes the context. Safe to call before any long browser operation.
+        """
+        if self._browser is None or not self._browser.is_connected():
+            return False
+        try:
+            async def _ping() -> None:
+                ctx = await self._browser.new_context()  # type: ignore[union-attr]
+                try:
+                    page = await ctx.new_page()
+                    await page.title()
+                finally:
+                    await ctx.close()
+
+            await asyncio.wait_for(_ping(), timeout=timeout)
+            return True
+        except Exception:
+            return False
+
+    async def restart_chrome(self) -> None:
+        """Kill the managed Chrome process and reconnect via CDP.
+
+        Only works when BrowserManager launched Chrome itself (i.e.
+        `_chrome_proc` is set). When Chrome was started externally this is a
+        no-op — the caller should start Chrome manually.
+        """
+        logger.warning(
+            "BrowserManager: restarting Chrome",
+            extra={"phase": "browser", "action": "chrome_restart"},
+        )
+
+        # Disconnect Playwright first
+        if self._browser is not None:
+            try:
+                await self._browser.close()
+            except Exception:
+                pass
+            self._browser = None
+
+        # Kill the tracked Chrome process
+        if self._chrome_proc is not None:
+            try:
+                self._chrome_proc.kill()
+                self._chrome_proc.wait(timeout=5)
+            except Exception:
+                pass
+            self._chrome_proc = None
+        else:
+            # Try a best-effort pkill by port (external Chrome)
+            import shutil
+            if shutil.which("pkill"):
+                subprocess.run(
+                    ["pkill", "-f", f"remote-debugging-port={self._port}"],
+                    capture_output=True,
+                )
+            await asyncio.sleep(1.0)
+
+        if not self._chrome_bin or not self._chrome_args:
+            logger.error(
+                "BrowserManager: cannot restart Chrome — launch args not recorded "
+                "(Chrome was started externally)",
+                extra={"phase": "browser", "action": "chrome_restart_failed"},
+            )
+            return
+
+        await asyncio.sleep(1.0)
+        import time
+        self._chrome_proc = subprocess.Popen(
+            [self._chrome_bin] + self._chrome_args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        cdp_url = f"http://localhost:{self._port}"
+        for _ in range(20):
+            try:
+                self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)  # type: ignore[union-attr]
+                logger.info(
+                    "Chrome restarted and reconnected",
+                    extra={"phase": "browser", "action": "chrome_restarted"},
+                )
+                return
+            except Exception:
+                time.sleep(0.5)
+
+        logger.error(
+            "BrowserManager: Chrome restarted but CDP not reachable on port %d",
+            self._port,
+            extra={"phase": "browser", "action": "chrome_restart_failed"},
+        )
 
     async def close(self) -> None:
         """Disconnect from the browser (does NOT kill the Chrome process)."""
@@ -205,7 +305,9 @@ class BrowserManager:
                 f"--remote-debugging-port={self._port}"
             )
 
-        subprocess.Popen(
+        self._chrome_bin = chrome_bin
+        self._chrome_args = chrome_args
+        self._chrome_proc = subprocess.Popen(
             [chrome_bin] + chrome_args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
