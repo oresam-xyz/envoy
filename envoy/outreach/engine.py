@@ -343,13 +343,13 @@ class OutreachEngine:
         # 4a. Auto-send path
         if auto_submit and self._gmail is not None:
             try:
-                self._gmail.send_message(
+                _, thread_id = self._gmail.send_message(
                     to=contact["email"],
                     subject=subject,
                     body=body,
                     from_address=from_address,
                 )
-                db.update_outreach_status(outreach_id, "sent")
+                db.update_outreach_status(outreach_id, "sent", gmail_thread_id=thread_id or None)
                 db.update_application_state(app_id, "submitted")
                 return True
             except Exception as exc:

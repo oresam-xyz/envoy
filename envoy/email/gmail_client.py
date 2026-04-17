@@ -88,7 +88,9 @@ class GmailClient:
             kwargs: dict = {
                 "userId": "me",
                 "startHistoryId": start_history_id,
-                "historyTypes": ["messageAdded"],
+                # No historyTypes filter: thread-reply messages arrive as bare
+                # 'messages' records without a 'messagesAdded' event, so filtering
+                # to messageAdded silently drops them.
                 "labelId": "INBOX",
             }
             if page_token:
@@ -101,8 +103,10 @@ class GmailClient:
                 raise GmailClientError(f"History API error: {exc}") from exc
 
             for record in result.get("history", []):
-                for added in record.get("messagesAdded", []):
-                    msg_id = added["message"]["id"]
+                # Collect from bare 'messages' list — covers both explicit
+                # messagesAdded events and thread-continuation bare records.
+                for msg in record.get("messages", []):
+                    msg_id = msg["id"]
                     if msg_id not in message_ids:
                         message_ids.append(msg_id)
 

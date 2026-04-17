@@ -410,6 +410,7 @@ class Orchestrator:
         # regardless of which stages actually ran.
         discovery_summary: dict = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 0}
         scoring_summary: dict = {"rescored": 0, "disqualified": 0, "pending_grading": 0}
+        email_monitor_processed: int = 0
         retried = retry_failed = applied = needs_input = apply_failed = 0
         sweep_submitted = sweep_failed = 0
 
@@ -446,6 +447,23 @@ class Orchestrator:
                     self._tracker.add_error("scoring", str(exc))
                     scoring_summary = {"rescored": 0, "disqualified": 0}
                     logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
+
+            if _should("email_monitor"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return summary
+                self._tracker.start_stage("email_monitor")
+                try:
+                    from envoy.email.run import poll_email
+                    results = poll_email(self._config, self._db)
+                    email_monitor_processed = len(results)
+                    logger.info(
+                        "Email monitor complete",
+                        extra={"phase": "orchestrator", "action": "email_monitor_ok", "processed": email_monitor_processed},
+                    )
+                except Exception as exc:
+                    self._tracker.add_error("email_monitor", str(exc))
+                    logger.exception("Email monitor failed", extra={"phase": "orchestrator", "action": "email_monitor_error"})
 
             # GitHub org monitor — pre-hiring signals from org activity
             if _should("github_monitor"):
@@ -634,6 +652,7 @@ class Orchestrator:
             summary = {
                 **discovery_summary,
                 **scoring_summary,
+                "emails_processed": email_monitor_processed,
                 "retried": retried,
                 "retry_failed": retry_failed,
                 "applied": applied,
@@ -1182,7 +1201,7 @@ class Orchestrator:
 # ------------------------------------------------------------------
 
 _VALID_STEPS = frozenset({
-    "discovery", "scoring", "pph_notify",
+    "discovery", "scoring", "email_monitor", "pph_notify",
     "hn_contact_lookup", "hn_outreach_drafts",
     "retry", "applying", "offerzen", "github_monitor", "gitlab_monitor", "outreach",
 })

@@ -559,6 +559,42 @@ class EmailMonitor:
         try:
             outreach_row_dict = dict(outreach_row)  # type: ignore[arg-type]
             outreach_id = outreach_row_dict.get("id")
+
+            # Auto-send path: when auto_submit_enabled is on, reply immediately
+            # without queuing for human review.
+            settings = self._db.get_settings()
+            auto_submit = bool(settings.get("limits.auto_submit_enabled", False))
+
+            if auto_submit and self._client is not None:
+                try:
+                    self._client.send_reply(
+                        to=payload["to"],
+                        subject=payload["subject"],
+                        body=payload["body"],
+                        thread_id=payload.get("thread_id") or "",
+                        in_reply_to_message_id=payload.get("in_reply_to_message_id") or "",
+                        resume_path=payload.get("resume_path"),
+                    )
+                    self._db.update_outreach_status(outreach_id, "replied")
+                    logger.info(
+                        "Outreach reply auto-sent to %s (outreach_id=%s)",
+                        payload.get("to"), outreach_id,
+                        extra={"phase": "email_monitor", "action": "outreach_reply_sent"},
+                    )
+                    self._notifier.notify(
+                        "follow_up_needed",
+                        parsed.get("subject", ""),
+                        outreach_row_dict.get("company_name") or "",
+                        "",
+                    )
+                    return
+                except Exception as exc:
+                    logger.warning(
+                        "Outreach reply auto-send failed for outreach_id=%s (%s) — falling back to review queue",
+                        outreach_id, exc,
+                        extra={"phase": "email_monitor", "action": "outreach_reply_send_error"},
+                    )
+
             review_id = self._db.create_review_item(
                 "outreach_reply_draft",
                 payload,

@@ -89,13 +89,13 @@ const STAGES = [
     triggerable: true,
   },
   {
-    id: 'email',
+    id: 'email_monitor',
     label: 'EMAIL',
     icon: '⌘',
     desc: 'Poll inbox for employer responses and classify emails',
     statKeys: ['emails_processed'],
     statLabels: ['processed'],
-    triggerable: false,
+    triggerable: true,
   },
   {
     id: 'offerzen',
@@ -246,7 +246,7 @@ function eventToLine(event: RunEvent): TerminalLine {
       ...base,
       prefix: '✓',
       prefixClass: 'text-cyber-green',
-      text: `Run complete  new=${p.new ?? '?'} · scored=${p.rescored ?? '?'} · applied=${p.applied ?? '?'}`,
+      text: `Run complete  new=${p.new ?? '?'} · scored=${p.rescored ?? '?'} · applied=${p.applied ?? '?'}${p.emails_processed != null ? ` · emails=${p.emails_processed}` : ''}`,
       textClass: 'text-cyber-green font-bold',
     }
   }
@@ -629,7 +629,7 @@ function logTimestamp(iso: string): string {
       <div class="flex items-stretch gap-0 overflow-x-auto pb-2">
         <template v-for="(stage, i) in STAGES" :key="stage.id">
           <!-- Separator before monitors, gap between monitors -->
-          <div v-if="stage.id === 'email'" class="w-8 shrink-0 border-l border-dashed border-gray-700/50 ml-1" />
+          <div v-if="stage.id === 'email_monitor'" class="w-8 shrink-0 border-l border-dashed border-gray-700/50 ml-1" />
           <div v-else-if="stage.id === 'offerzen'" class="w-3 shrink-0" />
 
           <!-- Stage node -->
@@ -703,7 +703,7 @@ function logTimestamp(iso: string): string {
           </div>
 
           <!-- Arrow connector — only between core pipeline stages, not before/between monitors -->
-          <div v-if="i < STAGES.length - 1 && STAGES[i].id !== 'applying' && STAGES[i].id !== 'email'" class="flex items-center px-1 shrink-0">
+          <div v-if="i < STAGES.length - 1 && STAGES[i].id !== 'applying' && STAGES[i].id !== 'email_monitor'" class="flex items-center px-1 shrink-0">
             <svg width="24" height="16" viewBox="0 0 24 16" fill="none">
               <path
                 d="M0 8 H18 M14 3 L20 8 L14 13"

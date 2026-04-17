@@ -136,6 +136,14 @@ def run_hn_outreach_drafts(
             )
             continue
 
+        if not subject or not body:
+            logger.warning(
+                "Blank subject or body for %r — skipping",
+                company_name,
+                extra={"phase": "outreach", "action": "draft_blank"},
+            )
+            continue
+
         parts = profile.email.split("@", 1)
         from_address = f"{parts[0]}+app{app_id}@{parts[1]}" if len(parts) == 2 else profile.email
 
@@ -174,7 +182,7 @@ def run_hn_outreach_drafts(
 
         if auto_submit and gmail_client is not None:
             try:
-                gmail_client.send_message(
+                _, thread_id = gmail_client.send_message(
                     to=recruiter_email,
                     subject=subject,
                     body=body,
@@ -184,6 +192,7 @@ def run_hn_outreach_drafts(
                 db.update_outreach_status(
                     outreach_id, "sent",
                     sent_at=datetime.now(timezone.utc).isoformat(),
+                    gmail_thread_id=thread_id or None,
                 )
                 try:
                     db.update_application_state(app_id, "submitted")
@@ -452,5 +461,7 @@ def _draft_email(
 
     if not body:
         raise RuntimeError("LLM returned empty email body")
+    if not subject:
+        subject = f"Saw your post on HN — {company_name}"
 
     return subject, body

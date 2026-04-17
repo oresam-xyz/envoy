@@ -249,7 +249,14 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     except Exception:
         review_count = 0
 
-    responses = interviews + offers  # backwards compat
+    try:
+        outreach_replies = conn.execute(
+            "SELECT COUNT(*) FROM outreach_log WHERE status = 'replied'"
+        ).fetchone()[0]
+    except Exception:
+        outreach_replies = 0
+
+    responses = interviews + offers + rejections + outreach_replies
     response_rate = round(responses / applied, 4) if applied else 0.0
 
     # Profile completeness warnings — surfaced as banner alerts in the dashboard
@@ -640,6 +647,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "interviews": interviews,
         "offers": offers,
         "rejections": rejections,
+        "outreach_replies": outreach_replies,
         "response_rate": response_rate,
         "blocked_count": blocked_count,
         "needs_attention": needs_attention,

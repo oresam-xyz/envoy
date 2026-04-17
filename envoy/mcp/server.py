@@ -17,6 +17,7 @@ Application preparation (Claude prepares):
 Pipeline triggers:
   run_discovery         — kick off job discovery
   run_scoring           — deterministic disqualifier pass (no LLM; leaves qualifying jobs unscored)
+  run_email_monitor     — poll Gmail inbox once for employer responses
   run_cycle             — full orchestrator cycle (or a subset of steps)
 
 Query:
@@ -339,10 +340,31 @@ async def run_scoring(force: bool = False) -> dict:
 
 
 @mcp.tool()
+async def run_email_monitor() -> dict:
+    """Poll the Gmail inbox for employer responses once.
+
+    Classifies incoming emails, links them to application records, persists
+    them to email_log, and fires Discord notifications for notable emails
+    (interview invites, offers, rejections, scheduling requests).
+
+    Returns {processed: N} where N is the number of messages handled.
+    Returns {processed: 0} if credentials are missing or no candidate email
+    is configured — never raises.
+    """
+    def _poll():
+        from envoy.email.run import poll_email
+        config, db = get_config_and_db()
+        results = poll_email(config, db)
+        return {"processed": len(results)}
+
+    return await asyncio.to_thread(_poll)
+
+
+@mcp.tool()
 async def run_cycle(steps: list[str] | None = None) -> dict:
     """Run a full orchestrator cycle, or a subset of steps.
 
-    Valid steps: discovery, scoring, apply, retry, pph_notify,
+    Valid steps: discovery, scoring, email_monitor, apply, retry, pph_notify,
                  hn_contact_lookup, hn_outreach_drafts.
     Omit steps to run everything.
 

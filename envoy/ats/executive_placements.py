@@ -107,10 +107,23 @@ class ExecutivePlacementsATSAdapter(ATSAdapter):
                 session_active = "logout" in check.text.lower()
 
                 if not session_active:
-                    # Step 2 — Login via executiveplacements.com
+                    # Step 2 — Login via executiveplacements.com.
+                    # The form requires all hidden fields (step, localtime, etc.)
+                    # in addition to uid/password, otherwise the server rejects the POST.
+                    from datetime import datetime as _dt
+                    _localtime = _dt.now().strftime("%m/%d/%Y %H:%M:%S")
                     login_r = client.post(
-                        "https://www.executiveplacements.com/login2.asp",
-                        data={"UserName": username, "Password": password},
+                        "https://www.executiveplacements.com/login2.asp?jobid=",
+                        data={
+                            "step": "1",
+                            "ref": "",
+                            "myref": "",
+                            "localtime": _localtime,
+                            "jobID": "",
+                            "page": "",
+                            "uid": username,
+                            "password": password,
+                        },
                     )
                     if login_r.status_code not in (200, 302):
                         return ApplicationResult(

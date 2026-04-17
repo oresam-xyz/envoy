@@ -47,7 +47,7 @@ def get_status(db: DatabaseTracker = Depends(get_db)) -> dict:
 
 
 _VALID_STEPS = frozenset({
-    "discovery", "scoring", "pph_notify",
+    "discovery", "scoring", "email_monitor", "pph_notify",
     "hn_contact_lookup", "hn_outreach_drafts",
     "retry", "applying", "offerzen",
 })
