@@ -120,6 +120,22 @@ def _extract_ical_part(payload: dict) -> str | None:
     return None
 
 
+def _find_ical_attachment_id(payload: dict) -> str | None:
+    """Walk the MIME tree and return the attachmentId of a text/calendar part
+    whose body content was externalized by Gmail (no inline data field)."""
+    mime_type = payload.get("mimeType", "")
+    if mime_type.startswith("text/calendar"):
+        body = payload.get("body") or {}
+        if not body.get("data") and body.get("attachmentId"):
+            return body["attachmentId"]
+    if mime_type.startswith("multipart/"):
+        for part in payload.get("parts", []):
+            result = _find_ical_attachment_id(part)
+            if result:
+                return result
+    return None
+
+
 def _parse_ical_field(ical: str, key: str) -> str | None:
     """Extract a raw value for a key from iCalendar text (handles parameters)."""
     for line in ical.splitlines():
@@ -164,6 +180,7 @@ def _parse_message(raw: dict) -> dict:
         received_at = received_at_raw
 
     payload = raw.get("payload", {})
+    ical_text = _extract_ical_part(payload)
     return {
         "message_id": raw["id"],
         "thread_id": raw.get("threadId", ""),
@@ -173,7 +190,8 @@ def _parse_message(raw: dict) -> dict:
         "received_at": received_at,
         "body": _extract_body(payload),
         "html_body": _extract_html_body(payload),
-        "ical_data": _extract_ical_part(payload),
+        "ical_data": ical_text,
+        "ical_attachment_id": _find_ical_attachment_id(payload) if not ical_text else None,
     }
 
 
@@ -357,6 +375,11 @@ class EmailMonitor:
 
         raw = self._client.get_message(message_id)
         parsed = _parse_message(raw)
+        # Fetch externalized ICS attachment if Gmail stored the calendar part server-side
+        if not parsed.get("ical_data") and parsed.get("ical_attachment_id"):
+            ical_bytes = self._client.fetch_attachment_bytes(message_id, parsed["ical_attachment_id"])
+            if ical_bytes:
+                parsed["ical_data"] = ical_bytes.decode("utf-8", errors="replace")
         app_id = self._link_application(parsed)
 
         email_log_id = self._db.log_email(
