@@ -59,6 +59,28 @@ def _is_gmail_address(address: str) -> bool:
     return address.lower().endswith(("@gmail.com", "@googlemail.com"))
 
 
+_BOUNCE_SENDER_PREFIXES = ("mailer-daemon@", "postmaster@")
+_BOUNCE_SUBJECT_KEYWORDS = (
+    "delivery incomplete",
+    "delivery status notification",
+    "mail delivery failed",
+    "mail delivery failure",
+    "undeliverable",
+    "failure notice",
+    "returned mail",
+)
+
+
+def _is_bounce_notification(parsed: dict) -> bool:
+    """Return True if this email is a delivery failure / bounce notification."""
+    _, sender_email = parseaddr(parsed.get("sender") or "")
+    sender_lower = sender_email.lower()
+    if any(sender_lower.startswith(p) for p in _BOUNCE_SENDER_PREFIXES):
+        return True
+    subject_lower = (parsed.get("subject") or "").lower()
+    return any(kw in subject_lower for kw in _BOUNCE_SUBJECT_KEYWORDS)
+
+
 def _extract_body(payload: dict) -> str:
     """Walk the MIME tree and return the first usable text body (tags stripped for HTML parts)."""
     mime_type = payload.get("mimeType", "")
@@ -434,6 +456,42 @@ class EmailMonitor:
                 )
                 self._db.update_email_log_category(message_id, "job_alert")
                 return {**parsed, "application_id": None}
+
+        # --- Bounce guard ---
+        # Gmail delivery failure notifications (mailer-daemon, postmaster) arrive in
+        # the same thread as the original sent outreach, so they would otherwise be
+        # misidentified as genuine replies and trigger the reply drafter.  Detect and
+        # short-circuit before the outreach reply guard.
+        if app_id is None and _is_bounce_notification(parsed):
+            outreach_row = (
+                self._db.get_outreach_by_thread_id(parsed["thread_id"])
+                if parsed.get("thread_id")
+                else None
+            )
+            self._db.update_email_log_category(message_id, "bounced")
+            if outreach_row is not None:
+                outreach_id = dict(outreach_row)["id"]  # type: ignore[arg-type]
+                company_name = dict(outreach_row).get("company_name") or ""
+                contact_email = dict(outreach_row).get("contact_email") or ""
+                self._db.update_outreach_status(outreach_id, "bounced")
+                self._notifier.notify(
+                    "bounced",
+                    parsed.get("subject", ""),
+                    contact_email,
+                    company_name,
+                )
+                logger.info(
+                    "Outreach bounce detected — marked bounced (outreach_id=%d, contact=%s)",
+                    outreach_id, contact_email,
+                    extra={"phase": "email_monitor", "action": "outreach_bounce"},
+                )
+            else:
+                logger.info(
+                    "Bounce notification received but no matching outreach found (thread=%s)",
+                    parsed.get("thread_id"),
+                    extra={"phase": "email_monitor", "action": "outreach_bounce"},
+                )
+            return {**parsed, "application_id": None}
 
         # --- Outreach reply guard ---
         # If the sender or thread matches a sent outreach_log entry, this is a reply

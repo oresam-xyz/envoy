@@ -235,8 +235,11 @@ async def _check_page_ok(page, apply_url: str) -> None:
         raise ATSBlockedError(
             f"CareerJunction: page blocked — title={title!r} url={page.url}"
         )
-    # Positive auth check: profile email pre-filled only when logged in
-    email = await page.get_attribute(_PROFILE_EMAIL_INPUT, "value") or ""
+    # Positive auth check: profile email pre-filled only when logged in.
+    # Use query_selector (non-waiting) — get_attribute waits up to 30s for the
+    # element and throws TimeoutError if absent, which isn't caught as ATSSessionExpiredError.
+    el = await page.query_selector(_PROFILE_EMAIL_INPUT)
+    email = (await el.get_attribute("value") or "") if el else ""
     if not email:
         raise ATSSessionExpiredError(
             "careerjunction",

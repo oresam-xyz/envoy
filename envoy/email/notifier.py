@@ -45,6 +45,7 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "inbound_high_intent": ("📨", "Inbound — High Intent",  False),
     "inbound_low_intent":  ("📬", "Inbound — Low Intent",   False),
     # inbound_speculative is intentionally omitted — silent (too noisy)
+    "bounced":             ("📭", "Bounce — Delivery Failed", False),
 }
 
 # Silent categories — never post

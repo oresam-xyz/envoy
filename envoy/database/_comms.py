@@ -268,7 +268,7 @@ class _CommsMixin:
         row = self._conn.execute(
             "SELECT 1 FROM outreach_log"
             " WHERE LOWER(contact_email) = LOWER(?)"
-            " AND status IN ('sent', 'reply_drafted', 'replied')"
+            " AND status IN ('sent', 'reply_drafted', 'replied', 'bounced')"
             " LIMIT 1",
             (contact_email,),
         ).fetchone()
