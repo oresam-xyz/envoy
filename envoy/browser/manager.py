@@ -224,6 +224,8 @@ class BrowserManager:
             "--disable-blink-features=AutomationControlled",
             "--disable-infobars",
             "--excludeSwitches=enable-automation",
+            "--disable-session-crashed-bubble",
+            "--restore-last-session=false",
         ]
         if self._headless:
             chrome_args.append("--headless=new")
@@ -248,6 +250,21 @@ class BrowserManager:
             "Chrome/Chromium not found. Install it or start Chrome manually with "
             f"--remote-debugging-port={self._port}"
         )
+
+    def _clear_chrome_singletons(self) -> None:
+        """Remove Chrome's singleton lock files from the user-data-dir.
+
+        After a hard kill (SIGKILL) Chrome doesn't clean these up itself.
+        If they're left behind the next Chrome launch detects a "running instance",
+        opens a session-recovery dialog, and ignores --remote-debugging-port.
+        """
+        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            path = self._user_data_dir / name
+            try:
+                if path.exists() or path.is_symlink():
+                    path.unlink()
+            except Exception:
+                pass
 
     async def restart_chrome(self) -> None:
         """Kill Chrome (managed or external) and relaunch it, reconnecting via CDP."""
@@ -282,6 +299,9 @@ class BrowserManager:
                 )
             await asyncio.sleep(2.0)
 
+        # Remove singleton lock files so Chrome doesn't enter session-recovery mode
+        self._clear_chrome_singletons()
+
         # Ensure we have a binary + args — build from config if Chrome was external
         if not self._chrome_bin or not self._chrome_args:
             try:
@@ -301,7 +321,7 @@ class BrowserManager:
             stderr=subprocess.DEVNULL,
         )
         cdp_url = f"http://localhost:{self._port}"
-        for _ in range(20):
+        for _ in range(30):
             try:
                 self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)  # type: ignore[union-attr]
                 logger.info(
@@ -400,6 +420,9 @@ class BrowserManager:
                 capture_output=True,
             )
             await asyncio.sleep(2.0)
+
+        # Remove singleton lock files left by the killed process
+        self._clear_chrome_singletons()
 
         # Launch Chrome with persistent user-data-dir
         self._user_data_dir.mkdir(parents=True, exist_ok=True)
