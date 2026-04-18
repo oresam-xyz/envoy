@@ -42,7 +42,7 @@ _BODY_FINGERPRINT_RE = re.compile(r"instant job alert", re.IGNORECASE)
 
 # Field extraction patterns
 _JOB_ID_RE = re.compile(r"\bJob\s+(\d+)", re.IGNORECASE)
-_COMPANY_RE = re.compile(r"Posted[ \t]+\d{1,2}[ \t]+\w+[ \t]+\d{4}[ \t]+by[ \t]+(.+)", re.IGNORECASE)
+_COMPANY_RE = re.compile(r"Posted[ \t]+\d{1,2}[ \t]+\w+[ \t]+\d{4}[ \t]+by[ \t]+([^<\n]+)", re.IGNORECASE)
 _DATE_RE = re.compile(r"Posted\s+(\d{1,2}\s+\w+\s+\d{4})", re.IGNORECASE)
 _LOCATION_RE = re.compile(r"^([A-Za-z][^\n]{2,50})(?:\n\s*)+Posted\s+\d", re.MULTILINE)
 # (?<!\w) ensures we don't match "PR000737" or other ref numbers embedded in words

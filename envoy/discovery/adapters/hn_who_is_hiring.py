@@ -383,6 +383,7 @@ class HNWhoIsHiringAdapter(BaseDiscoveryAdapter):
                 "contact_email": contact_email,
                 "contact_confidence": contact_confidence,
                 "company_website": company_website,
+                "text": plain_text[:4000],
             },
         )
 
