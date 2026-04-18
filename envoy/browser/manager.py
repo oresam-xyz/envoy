@@ -70,10 +70,20 @@ class BrowserManager:
         context = browser.contexts[0] if browser.contexts else await browser.new_context()
 
         _BLANK = {"", "about:blank", "chrome://new-tab-page/"}
+        blank_page = None
         for page in context.pages:
-            if page.url not in _BLANK and not page.is_closed():
+            if page.is_closed():
+                continue
+            if page.url not in _BLANK:
                 await self._apply_stealth(page)
                 return page
+            if blank_page is None:
+                blank_page = page
+
+        # Reuse an existing blank/new-tab page rather than spawning another window
+        if blank_page is not None:
+            await self._apply_stealth(blank_page)
+            return blank_page
 
         page = await context.new_page()
         await self._apply_stealth(page)
@@ -160,6 +170,8 @@ class BrowserManager:
         ]
         if self._headless:
             chrome_args.append("--headless=new")
+        else:
+            chrome_args.append("--start-minimized")
 
         chrome_candidates = [
             "google-chrome",
