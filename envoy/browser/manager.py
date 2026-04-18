@@ -82,10 +82,20 @@ class BrowserManager:
 
         # Reuse an existing blank/new-tab page rather than spawning another window
         if blank_page is not None:
+            logger.debug(
+                "BrowserManager.get_page: reusing blank tab (url=%r) — caller should navigate immediately",
+                blank_page.url,
+                extra={"phase": "browser", "action": "reuse_blank_tab"},
+            )
             await self._apply_stealth(blank_page)
             return blank_page
 
+        logger.warning(
+            "BrowserManager.get_page: no existing page found — opening new blank tab",
+            extra={"phase": "browser", "action": "new_tab"},
+        )
         page = await context.new_page()
+        await self._minimize_window(page)
         await self._apply_stealth(page)
         return page
 
@@ -97,6 +107,42 @@ class BrowserManager:
             await stealth_async(page)
         except Exception:
             pass  # stealth not installed or failed — continue without it
+
+    @staticmethod
+    async def _minimize_window(page: "Page") -> None:
+        """Minimize the Chrome window that owns this page via CDP.
+
+        Keeps discovery tabs from popping to the foreground when new blank
+        tabs are created. Best-effort — never raises.
+        """
+        try:
+            cdp = await page.context.new_cdp_session(page)
+            try:
+                target_info = await cdp.send("Target.getTargetInfo")
+                target_id = target_info["targetInfo"]["targetId"]
+                window_info = await cdp.send(
+                    "Browser.getWindowForTarget", {"targetId": target_id}
+                )
+                await cdp.send(
+                    "Browser.setWindowBounds",
+                    {
+                        "windowId": window_info["windowId"],
+                        "bounds": {"windowState": "minimized"},
+                    },
+                )
+                logger.debug(
+                    "BrowserManager: minimized window %d for new tab",
+                    window_info["windowId"],
+                    extra={"phase": "browser", "action": "window_minimized"},
+                )
+            finally:
+                await cdp.detach()
+        except Exception as exc:
+            logger.debug(
+                "BrowserManager: could not minimize window (%s) — continuing",
+                exc,
+                extra={"phase": "browser", "action": "minimize_failed"},
+            )
 
     @staticmethod
     async def humanize(page: "Page", scroll: bool = True) -> None:

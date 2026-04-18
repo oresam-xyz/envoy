@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 from envoy.ats.base import ATSAdapter, ATSBlockedError, ATSSessionExpiredError
 from envoy.ats.schemas import ApplicationResult, FilledForm, FormSpec
@@ -104,15 +105,17 @@ class CareerJunctionATSAdapter(ATSAdapter):
         board_token = (
             filled_form.form_spec.board_token if filled_form.form_spec else None
         )
-        if board_token == "third_party":
+        if board_token and (board_token == "third_party" or board_token.startswith("third_party:")):
+            redirect_domain = board_token.split(":", 1)[1] if ":" in board_token else "unknown"
             logger.info(
-                "CareerJunction: third-party apply — staying at awaiting_approval job_id=%s",
-                job.get("id"),
-                extra={"phase": "ats", "action": "submit_third_party_skip"},
+                "CareerJunction: third-party apply skip job_id=%s redirect_domain=%s",
+                job.get("id"), redirect_domain,
+                extra={"phase": "ats", "action": "submit_third_party_skip",
+                       "redirect_domain": redirect_domain},
             )
             return ApplicationResult(
                 success=False,
-                notes="CJ third-party apply — external ATS requires manual completion",
+                notes=f"CJ third-party apply → {redirect_domain}",
             )
         return asyncio.get_event_loop().run_until_complete(self._submit_async(job))
 
@@ -127,13 +130,33 @@ class CareerJunctionATSAdapter(ATSAdapter):
 
         await _ensure_session(page, apply_url)
 
-        # CJ apply-link pages have no screening questions — always return an empty
-        # native form spec.  Third-party detection happens in _submit_async by
-        # checking whether the post-submit URL is post-application-sent.
+        # Detect third-party apply: CJ marks these pages with a .third-party-apply
+        # element containing a link to the external ATS.
+        tp_el = page.locator(f".{_THIRD_PARTY_CLASS}").first
+        if await tp_el.count():
+            redirect_url = await tp_el.get_attribute("href") or ""
+            if not redirect_url:
+                anchor = tp_el.locator("a").first
+                redirect_url = (await anchor.get_attribute("href") or "") if await anchor.count() else ""
+            redirect_domain = urlparse(redirect_url).netloc or "unknown"
+            logger.info(
+                "CareerJunction get_form job_id=%s apply_type=third_party redirect_domain=%s",
+                job_id, redirect_domain,
+                extra={"phase": "ats", "action": "get_form", "job_id": job_id,
+                       "apply_type": "third_party", "redirect_domain": redirect_domain},
+            )
+            return FormSpec(
+                job_id=job.get("id", 0),
+                ats_type="careerjunction",
+                board_token=f"third_party:{redirect_domain}",
+                questions=[],
+            )
+
         logger.info(
-            "CareerJunction get_form job_id=%s",
+            "CareerJunction get_form job_id=%s apply_type=native",
             job_id,
-            extra={"phase": "ats", "action": "get_form", "job_id": job_id},
+            extra={"phase": "ats", "action": "get_form", "job_id": job_id,
+                   "apply_type": "native"},
         )
 
         return FormSpec(
@@ -192,14 +215,29 @@ class CareerJunctionATSAdapter(ATSAdapter):
             )
             return ApplicationResult(success=True, adapter="careerjunction")
 
+        final_url = page.url
+        redirect_domain = urlparse(final_url).netloc
+        is_external = _APPLY_HOST not in redirect_domain.lower()
+        if is_external:
+            logger.info(
+                "CareerJunction: third-party ATS detected at submit job_id=%s redirect_domain=%s url=%r",
+                job_db_id, redirect_domain, final_url,
+                extra={"phase": "ats", "action": "third_party_ats_detected",
+                       "redirect_domain": redirect_domain, "job_id": job_db_id},
+            )
+            return ApplicationResult(
+                success=False,
+                notes=f"CJ third-party → {redirect_domain} (URL: {final_url})",
+            )
+
         logger.warning(
             "CareerJunction: no confirmation page after submit job_id=%s url=%r",
-            job_db_id, page.url,
+            job_db_id, final_url,
             extra={"phase": "ats", "action": "submit_no_confirmation"},
         )
         return ApplicationResult(
             success=False,
-            notes=f"No confirmation after submit — final URL: {page.url}",
+            notes=f"No confirmation after submit — final URL: {final_url}",
         )
 
 
