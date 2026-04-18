@@ -474,6 +474,13 @@ class EmailMonitor:
                 company_name = dict(outreach_row).get("company_name") or ""
                 contact_email = dict(outreach_row).get("contact_email") or ""
                 self._db.update_outreach_status(outreach_id, "bounced")
+                self._db.create_review_item(
+                    "outreach_bounced",
+                    {"company_name": company_name, "contact_email": contact_email},
+                    entity_id=outreach_id,
+                    entity_table="outreach_log",
+                    reason=f"Delivery failed to {contact_email}",
+                )
                 self._notifier.notify(
                     "bounced",
                     parsed.get("subject", ""),
@@ -596,13 +603,33 @@ class EmailMonitor:
             return
 
         if payload is None:
-            # Rejection or no response warranted — mark replied and move on
+            # No response warranted (OOO, analysis failure) — mark replied and move on
             try:
                 outreach_id = dict(outreach_row)["id"]  # type: ignore[arg-type]
                 self._db.update_outreach_status(outreach_id, "replied")
             except Exception:
                 pass
             return
+
+        # Advance application state based on reply intent — both rejection and
+        # interview requests are facts at receipt time, not on ack approval.
+        _reply_category = (
+            "rejection" if payload.get("is_rejection_ack") or payload.get("is_decline")
+            else "interview_invite" if payload.get("analysis", {}).get("wants_to_schedule")
+            else None
+        )
+        if _reply_category:
+            try:
+                raw_meta = json.loads(dict(outreach_row).get("raw_json") or "{}")  # type: ignore[arg-type]
+                _app_id = raw_meta.get("app_id")
+                if _app_id:
+                    self._advance_application_state(_app_id, _reply_category)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to advance outreach application state (%s): %s",
+                    _reply_category, exc,
+                    extra={"phase": "email_monitor", "action": "outreach_reply_state"},
+                )
 
         # If the reply redirects to a job URL and we're not declining, feed the
         # URL into the discovery pipeline so it gets scored and queued.
