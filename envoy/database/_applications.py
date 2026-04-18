@@ -51,7 +51,7 @@ class _ApplicationsMixin:
     # create a phantom duplicate (mirrors the 4406 case).
     _ACTIVE_STATES = frozenset({
         "pending", "form_fetched", "needs_input", "ready_to_submit",
-        "awaiting_approval", "submitted",
+        "awaiting_approval", "submitted", "ats_blocked",
     })
 
     def create_application(
@@ -67,8 +67,8 @@ class _ApplicationsMixin:
         """Create a new application record. Returns the application id.
 
         Idempotent: if an active application (pending / form_fetched /
-        needs_input / ready_to_submit / awaiting_approval) already exists for
-        this job_id, its id is returned without creating a duplicate row.
+        needs_input / ready_to_submit / awaiting_approval / ats_blocked) already
+        exists for this job_id, its id is returned without creating a duplicate row.
         This guards against concurrent orchestrator cycles both calling
         create_application for the same job before either has committed.
         """

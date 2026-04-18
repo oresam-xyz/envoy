@@ -14,9 +14,12 @@ Prerequisites (one-time):
   - Log in to careerjunction.co.za in Chrome or Firefox.
 
 Submit behaviour:
-  - native applies:      clicks ApplyNow, waits for success redirect, returns success=True.
-  - third_party applies: returns success=False so the job stays in awaiting_approval for
-                         the user to complete manually at the external ATS.
+  - All CJ apply-link pages show a CV confirmation step first.
+  - Clicks "Continue to application" on that step and waits for the
+    post-application-sent redirect → success=True.
+  - If an integrated employer opens a new external ATS tab instead, the original
+    tab also lands on post-application-sent — treated as success (CJ records it).
+  - If no success redirect within timeout → success=False (stays awaiting_approval).
 
 Session check note: CJ always uses "Search Jobs" as the page title regardless of the
 URL loaded — title-based login detection is unreliable.  The adapter checks for login
@@ -47,15 +50,21 @@ _APPLY_PATH_PREFIX = "/application/apply-link/"
 _ERROR_URL_FRAGMENT = "/error"
 
 # Selectors
+# The apply-link page has a CV confirmation step; this is the submit button on that page.
+_CONTINUE_BTN = 'button:has-text("Continue to application")'
+# Legacy — used on old integrated ATS pages that embed a screened form after continue.
 _APPLY_BTN = 'input[name="ApplyNow"]'
 _THIRD_PARTY_CLASS = "third-party-apply"
 _PROFILE_EMAIL_INPUT = 'input[name="JobApplication.Email"]'
 
 _NAV_TIMEOUT = 15_000    # ms
-_CONFIRM_TIMEOUT = 12_000  # ms — wait for success redirect after clicking ApplyNow
+_CONFIRM_TIMEOUT = 12_000  # ms — wait for success redirect after clicking Continue
 
 _LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
-_SUCCESS_URL_SIGNALS = ("/applied", "/success", "/thank", "/confirmation", "/complete")
+_SUCCESS_URL_SIGNALS = (
+    "/post-application-sent",  # current CJ success redirect
+    "/applied", "/success", "/thank", "/confirmation", "/complete",  # legacy / fallback
+)
 _SUCCESS_TITLE_SIGNALS = (
     "application submitted",
     "successfully applied",
@@ -118,21 +127,19 @@ class CareerJunctionATSAdapter(ATSAdapter):
 
         await _ensure_session(page, apply_url)
 
-        # Detect apply type from button class
-        btn_class = await page.get_attribute(_APPLY_BTN, "class") or ""
-        apply_type = "third_party" if _THIRD_PARTY_CLASS in btn_class else "native"
-
+        # CJ apply-link pages have no screening questions — always return an empty
+        # native form spec.  Third-party detection happens in _submit_async by
+        # checking whether the post-submit URL is post-application-sent.
         logger.info(
-            "CareerJunction get_form job_id=%s apply_type=%s",
+            "CareerJunction get_form job_id=%s",
             job_id,
-            apply_type,
             extra={"phase": "ats", "action": "get_form", "job_id": job_id},
         )
 
         return FormSpec(
             job_id=job.get("id", 0),
             ats_type="careerjunction",
-            board_token=apply_type,  # "third_party" or "native"
+            board_token="native",
             questions=[],
         )
 
@@ -145,15 +152,15 @@ class CareerJunctionATSAdapter(ATSAdapter):
 
         await _ensure_session(page, apply_url)
 
-        # Click ApplyNow
-        btn = page.locator(_APPLY_BTN)
+        # Click "Continue to application" on the CV confirmation step
+        btn = page.locator(_CONTINUE_BTN)
         if not await btn.count():
             raise ATSBlockedError(
-                f"CareerJunction: ApplyNow button not found — url={apply_url!r} job_id={job_db_id}"
+                f"CareerJunction: 'Continue to application' button not found — url={apply_url!r} job_id={job_db_id}"
             )
 
         logger.debug(
-            "CareerJunction: clicking ApplyNow job_id=%s url=%r",
+            "CareerJunction: clicking Continue to application job_id=%s url=%r",
             job_db_id, apply_url,
             extra={"phase": "ats", "action": "submit_click"},
         )
