@@ -6,10 +6,11 @@ After=network.target envoy-dashboard.service
 [Service]
 Type=oneshot
 WorkingDirectory=%h/Documents/projects/job-agent
-ExecStart=%h/Documents/projects/job-agent/.venv/bin/python -m envoy.email.run
+ExecStart=%h/Documents/projects/job-agent/.venv/bin/python -m envoy.orchestrator --steps email_monitor
 
 Environment=HOME=%h
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HSA_OVERRIDE_GFX_VERSION=10.3.0
 EnvironmentFile=%h/.envoy/env
 
 StandardOutput=journal

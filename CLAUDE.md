@@ -235,6 +235,7 @@ Both the alert adapter and discovery adapter for the same board must produce ide
 
 ## Constraints — Always Follow
 
+- **systemd unit files must stay in sync** — the live units are in `~/.config/systemd/user/`. The repo copies are in `systemd/`. Whenever you edit a unit file in either location, immediately copy it to the other and run `systemctl --user daemon-reload`. After any unit change: verify with `diff ~/.config/systemd/user/<name> systemd/<name>`.
 - **Commit messages must reflect actual code changes** — run `git diff --staged` and read the changed files before writing any commit message. Memory, conversation context, and prior assumptions are not a substitute for reading the diff. The source code is the truth.
 - Python 3.11+
 - Never introduce dependencies that require paid API tiers
