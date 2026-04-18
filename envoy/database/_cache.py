@@ -181,7 +181,6 @@ class _CacheMixin:
                 ).fetchone()
                 if row:
                     live_stats = {
-                        "discovered": row["cnt"],
                         "new": row["cnt"],
                     }
 

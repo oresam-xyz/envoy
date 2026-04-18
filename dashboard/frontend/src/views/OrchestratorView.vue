@@ -22,6 +22,7 @@ interface RunSummary {
   retried?: number
   retry_failed?: number
   applied?: number
+  prepped?: number
   needs_input?: number
   apply_failed?: number
   emails_processed?: number
@@ -84,8 +85,8 @@ const STAGES = [
     label: 'APPLYING',
     icon: '▶',
     desc: 'Submit applications up to daily limit',
-    statKeys: ['applied', 'apply_failed'],
-    statLabels: ['submitted', 'failed'],
+    statKeys: ['prepped', 'applied', 'apply_failed'],
+    statLabels: ['prepped', 'submitted', 'failed'],
     triggerable: true,
   },
   {
@@ -247,7 +248,7 @@ function eventToLine(event: RunEvent): TerminalLine {
       ...base,
       prefix: '✓',
       prefixClass: 'text-cyber-green',
-      text: `Run complete  new=${p.new ?? '?'} · scored=${p.rescored ?? '?'} · applied=${p.applied ?? '?'}${p.emails_processed != null ? ` · emails=${p.emails_processed}` : ''}`,
+      text: `Run complete  new=${p.new ?? '?'} · pending=${p.pending_grading ?? '?'} · prepped=${p.prepped ?? '?'} · submitted=${p.applied ?? '?'}${p.emails_processed != null ? ` · emails=${p.emails_processed}` : ''}`,
       textClass: 'text-cyber-green font-bold',
     }
   }
@@ -308,6 +309,8 @@ function applyEvent(event: RunEvent) {
     case 'application_event':
       if (p.state === 'submitted') {
         liveStats.value = { ...liveStats.value, applied: (liveStats.value.applied ?? 0) + 1 }
+      } else if (p.state === 'awaiting_approval') {
+        liveStats.value = { ...liveStats.value, prepped: (liveStats.value.prepped ?? 0) + 1 }
       } else if (p.state === 'needs_input') {
         liveStats.value = { ...liveStats.value, needs_input: (liveStats.value.needs_input ?? 0) + 1 }
       }
@@ -779,7 +782,7 @@ function logTimestamp(iso: string): string {
       </div>
       <div class="grid grid-cols-3 sm:grid-cols-6 gap-3">
         <div
-          v-for="[label, key] in [['Fetched','discovered'],['New','new'],['Scored','rescored'],['Applied','applied'],['Emails','emails_processed']]"
+          v-for="[label, key] in [['Fetched','discovered'],['New','new'],['Pending','pending_grading'],['Prepped','prepped'],['Applied','applied'],['Emails','emails_processed']]"
           :key="label"
           class="text-center"
         >
@@ -880,8 +883,9 @@ function logTimestamp(iso: string): string {
             <th class="text-left px-3 py-2 font-normal">Duration</th>
             <th class="text-left px-3 py-2 font-normal">Status</th>
             <th class="text-right px-3 py-2 font-normal">New</th>
-            <th class="text-right px-3 py-2 font-normal">Scored</th>
-            <th class="text-right px-3 py-2 font-normal">Applied</th>
+            <th class="text-right px-3 py-2 font-normal">Pending</th>
+            <th class="text-right px-3 py-2 font-normal">Prepped</th>
+            <th class="text-right px-3 py-2 font-normal">Submitted</th>
             <th class="text-right px-5 py-2 font-normal">Errors</th>
           </tr>
         </thead>
@@ -899,7 +903,8 @@ function logTimestamp(iso: string): string {
               <span class="font-bold" :class="statusColor(run.status)">{{ run.status.toUpperCase() }}</span>
             </td>
             <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.new ?? '—' }}</td>
-            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.pending_grading ?? run.summary?.rescored ?? '—' }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.pending_grading ?? '—' }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.prepped ?? '—' }}</td>
             <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.applied ?? '—' }}</td>
             <td class="px-5 py-2.5 text-right">
               <span v-if="run.errors?.length" class="text-cyber-magenta font-bold">{{ run.errors.length }}</span>

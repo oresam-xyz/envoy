@@ -459,6 +459,13 @@ class ApplicationRunner:
             self._db.update_application_state(app_id, "awaiting_approval")
             # Mark as agent-approved so the sweep can pick it up for auto-submit.
             self._db.set_agent_approved(app_id)
+            from envoy.events import emit as _emit
+            _emit("application_event", {
+                "job_id": job_id,
+                "title": job.get("title") or "",
+                "company": job.get("company") or "",
+                "state": "awaiting_approval",
+            })
 
             # Auto-submit if the adapter supports it and the setting is on.
             # ATSBlockedError propagates to outer run() → ats_blocked handling.

@@ -411,7 +411,7 @@ class Orchestrator:
         discovery_summary: dict = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 0}
         scoring_summary: dict = {"rescored": 0, "disqualified": 0, "pending_grading": 0}
         email_monitor_processed: int = 0
-        retried = retry_failed = applied = needs_input = apply_failed = 0
+        retried = retry_failed = applied = prepped = needs_input = apply_failed = 0
         sweep_submitted = sweep_failed = 0
 
         self._tracker.start_run(steps=steps)
@@ -628,7 +628,7 @@ class Orchestrator:
 
                     if _should("applying"):
                         self._tracker.start_stage("applying")
-                        applied, needs_input, apply_failed = self._apply_to_candidates(runner)
+                        applied, prepped, needs_input, apply_failed = self._apply_to_candidates(runner)
                         if apply_failed:
                             self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
 
@@ -656,6 +656,7 @@ class Orchestrator:
                 "retried": retried,
                 "retry_failed": retry_failed,
                 "applied": applied,
+                "prepped": prepped,
                 "needs_input": needs_input,
                 "apply_failed": apply_failed,
                 "sweep_submitted": sweep_submitted,
@@ -980,7 +981,7 @@ class Orchestrator:
                     result.append(buckets[k].pop(0))
         return result
 
-    def _apply_to_candidates(self, runner: ApplicationRunner) -> tuple[int, int, int]:
+    def _apply_to_candidates(self, runner: ApplicationRunner) -> tuple[int, int, int, int]:
         """Apply to qualifying jobs up to the daily limit."""
         submitted_today = self._db.get_submitted_today()
         # Read limit from DB settings so set_setting() changes take effect without restart.
@@ -1001,7 +1002,7 @@ class Orchestrator:
                     "max_per_day": max_per_day,
                 },
             )
-            return 0, 0, 0
+            return 0, 0, 0, 0
 
         jobs = self._interleave_by_board(self._db.get_applicable_jobs(limit=remaining))
         logger.info(
@@ -1015,6 +1016,7 @@ class Orchestrator:
         )
 
         applied = 0
+        prepped = 0
         needs_input = 0
         failed = 0
 
@@ -1139,7 +1141,8 @@ class Orchestrator:
                     if max_per_company > 0 and company and source not in _recruiter_sources:
                         company_app_counts[company] = company_app_counts.get(company, 0) + 1
                 elif result == "awaiting_approval":
-                    # Proposal prepped — count against per-company cap and consume one bid.
+                    prepped += 1
+                    # Count against per-company cap and consume one bid.
                     if max_per_company > 0 and company and source not in _recruiter_sources:
                         company_app_counts[company] = company_app_counts.get(company, 0) + 1
                     if ats_type in bid_budgets:
@@ -1193,7 +1196,7 @@ class Orchestrator:
             if self._cancelled():
                 break
 
-        return applied, needs_input, failed
+        return applied, prepped, needs_input, failed
 
 
 # ------------------------------------------------------------------
