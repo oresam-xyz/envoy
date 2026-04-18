@@ -102,6 +102,8 @@ interface CredentialEntry {
   is_set: boolean
   inputValue: string
   showValue: boolean
+  revealedValue: string
+  revealing: boolean
   clearing: boolean
   saving: boolean
 }
@@ -124,10 +126,12 @@ async function loadCredentials() {
   const data = await res.json()
   credentialsAvailable.value = data.available
   if (data.available) {
-    credentials.value = data.keys.map((k: Omit<CredentialEntry, 'inputValue' | 'showValue' | 'clearing' | 'saving'>) => ({
+    credentials.value = data.keys.map((k: Omit<CredentialEntry, 'inputValue' | 'showValue' | 'revealedValue' | 'revealing' | 'clearing' | 'saving'>) => ({
       ...k,
       inputValue: '',
       showValue: false,
+      revealedValue: '',
+      revealing: false,
       clearing: false,
       saving: false,
     }))
@@ -147,6 +151,7 @@ async function saveCredential(entry: CredentialEntry) {
       entry.is_set = true
       entry.inputValue = ''
       entry.showValue = false
+      entry.revealedValue = ''
       showToast(`${entry.label} saved`, 'success')
     } else {
       const err = await res.json()
@@ -159,12 +164,41 @@ async function saveCredential(entry: CredentialEntry) {
   }
 }
 
+async function toggleReveal(entry: CredentialEntry) {
+  if (entry.showValue) {
+    entry.showValue = false
+    entry.revealedValue = ''
+    return
+  }
+  if (!entry.is_set) {
+    entry.showValue = true
+    return
+  }
+  entry.revealing = true
+  try {
+    const res = await fetch(`/api/credentials/${entry.key}/reveal`)
+    if (res.ok) {
+      const data = await res.json()
+      entry.revealedValue = data.value
+      entry.showValue = true
+    } else {
+      showToast('Failed to reveal credential', 'error')
+    }
+  } catch {
+    showToast('Network error', 'error')
+  } finally {
+    entry.revealing = false
+  }
+}
+
 async function clearCredential(entry: CredentialEntry) {
   const res = await fetch(`/api/credentials/${entry.key}`, { method: 'DELETE' })
   if (res.ok) {
     entry.is_set = false
     entry.clearing = false
     entry.inputValue = ''
+    entry.revealedValue = ''
+    entry.showValue = false
     showToast(`${entry.label} cleared`, 'success')
   } else {
     showToast('Failed to clear credential', 'error')
@@ -1199,16 +1233,28 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
               <div class="cred-input-group">
                 <div class="cred-input-wrap">
                   <input
+                    v-if="entry.showValue && entry.revealedValue"
+                    :key="entry.key + '-revealed'"
+                    :value="entry.revealedValue"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    class="cred-input"
+                    readonly
+                  />
+                  <input
+                    v-else
+                    :key="entry.key + '-input'"
                     v-model="entry.inputValue"
                     :type="entry.showValue ? 'text' : 'password'"
-                    autocomplete="new-password"
+                    :autocomplete="entry.showValue ? 'off' : 'new-password'"
                     spellcheck="false"
                     class="cred-input"
                     :placeholder="entry.is_set ? '••••••••' : 'Enter value'"
                     @keydown.enter="saveCredential(entry)"
                   />
-                  <button type="button" class="cred-eye" :title="entry.showValue ? 'Hide' : 'Show'" @click="entry.showValue = !entry.showValue">
-                    {{ entry.showValue ? '🙈' : '👁' }}
+                  <button type="button" class="cred-eye" :title="entry.showValue ? 'Hide' : 'Show'" :disabled="entry.revealing" @click="toggleReveal(entry)">
+                    {{ entry.revealing ? '…' : entry.showValue ? '🙈' : '👁' }}
                   </button>
                 </div>
                 <button type="button" class="cred-btn-save" :disabled="!entry.inputValue || entry.saving" @click="saveCredential(entry)">

@@ -235,6 +235,7 @@ Both the alert adapter and discovery adapter for the same board must produce ide
 
 ## Constraints — Always Follow
 
+- **Credentials must be wired to the dashboard** — whenever a new `CredentialsStore` key is introduced anywhere in the codebase, add a matching entry to `_KNOWN_CREDENTIALS` in `dashboard/api/routes/credentials.py` in the same commit. Pick the most specific existing category or create a new one. A credential that exists only in code but not in the dashboard is invisible to the user and will never get set.
 - **systemd unit files must stay in sync** — the live units are in `~/.config/systemd/user/`. The repo copies are in `systemd/`. Whenever you edit a unit file in either location, immediately copy it to the other and run `systemctl --user daemon-reload`. After any unit change: verify with `diff ~/.config/systemd/user/<name> systemd/<name>`.
 - **Commit messages must reflect actual code changes** — run `git diff --staged` and read the changed files before writing any commit message. Memory, conversation context, and prior assumptions are not a substitute for reading the diff. The source code is the truth.
 - Python 3.11+

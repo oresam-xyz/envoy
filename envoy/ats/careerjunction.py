@@ -60,6 +60,24 @@ _PROFILE_EMAIL_INPUT = 'input[name="JobApplication.Email"]'
 
 _NAV_TIMEOUT = 15_000    # ms
 _CONFIRM_TIMEOUT = 12_000  # ms — wait for success redirect after clicking Continue
+_LOGIN_PAGE_URL = "https://www.careerjunction.co.za/login"
+_LOGIN_TIMEOUT = 20_000   # ms — login page nav + post-submit redirect
+
+# Login form selectors — tried in order; CJ uses ASP.NET-style PascalCase names
+_EMAIL_SELECTORS = (
+    'input[type="email"]',
+    'input[name*="Email"]',
+    'input[id*="Email"]',
+    'input[name*="email"]',
+)
+_PASSWORD_SELECTOR = 'input[type="password"]'
+_SUBMIT_SELECTORS = (
+    'button[type="submit"]',
+    'input[type="submit"]',
+    'button:has-text("Sign in")',
+    'button:has-text("Login")',
+    'button:has-text("Log in")',
+)
 
 _LOGIN_URL_SIGNALS = ("/login", "/sign-in", "/signin", "/auth/")
 _SUCCESS_URL_SIGNALS = (
@@ -115,6 +133,7 @@ class CareerJunctionATSAdapter(ATSAdapter):
             )
             return ApplicationResult(
                 success=False,
+                redirect_domain=redirect_domain,
                 notes=f"CJ third-party apply → {redirect_domain}",
             )
         return asyncio.get_event_loop().run_until_complete(self._submit_async(job))
@@ -227,6 +246,7 @@ class CareerJunctionATSAdapter(ATSAdapter):
             )
             return ApplicationResult(
                 success=False,
+                redirect_domain=redirect_domain,
                 notes=f"CJ third-party → {redirect_domain} (URL: {final_url})",
             )
 
@@ -286,18 +306,109 @@ async def _check_page_ok(page, apply_url: str) -> None:
 
 
 async def _ensure_session(page, apply_url: str) -> None:
-    """Check the session and attempt Firefox cookie injection if Chrome is not logged in."""
+    """Check session; fall back to Firefox cookies then credential-based auto-login."""
     try:
         await _check_page_ok(page, apply_url)
+        return
     except ATSSessionExpiredError:
-        ff_cookies = read_firefox_cookies("careerjunction.co.za")
-        if ff_cookies and verify_session_httpx(ff_cookies, apply_url):
-            logger.info(
-                "CareerJunction: Chrome not logged in — injecting Firefox cookies and retrying",
-                extra={"phase": "ats", "action": "session_firefox_fallback"},
-            )
-            await inject_into_playwright(page, ff_cookies, "careerjunction.co.za")
-            await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
-            await _check_page_ok(page, apply_url)  # raises if still expired
-        else:
-            raise
+        pass
+
+    # 1. Firefox cookie injection
+    ff_cookies = read_firefox_cookies("careerjunction.co.za")
+    if ff_cookies and verify_session_httpx(ff_cookies, apply_url):
+        logger.info(
+            "CareerJunction: Chrome not logged in — injecting Firefox cookies and retrying",
+            extra={"phase": "ats", "action": "session_firefox_fallback"},
+        )
+        await inject_into_playwright(page, ff_cookies, "careerjunction.co.za")
+        await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
+        try:
+            await _check_page_ok(page, apply_url)
+            return
+        except ATSSessionExpiredError:
+            pass
+
+    # 2. Credential-based auto-login
+    await _auto_login(page, apply_url)
+
+
+async def _auto_login(page, apply_url: str) -> None:
+    """Log in via stored careerjunction_email / careerjunction_password credentials.
+
+    Navigates to the CJ login page, fills the form, submits, then navigates back
+    to apply_url and verifies the session.  Raises ATSSessionExpiredError if
+    credentials are absent or login fails so the caller can create a review item.
+    """
+    from envoy.credentials.store import CredentialsStore
+
+    try:
+        store = CredentialsStore()
+        email = store.get("careerjunction_email")
+        password = store.get("careerjunction_password")
+    except Exception:
+        email = password = None
+
+    if not email or not password:
+        raise ATSSessionExpiredError(
+            "careerjunction",
+            "CareerJunction: session expired and no credentials stored for auto-login",
+        )
+
+    logger.info(
+        "CareerJunction: attempting credential-based auto-login",
+        extra={"phase": "ats", "action": "auto_login_attempt"},
+    )
+
+    await page.goto(_LOGIN_PAGE_URL, timeout=_LOGIN_TIMEOUT, wait_until="domcontentloaded")
+
+    email_el = None
+    for sel in _EMAIL_SELECTORS:
+        email_el = await page.query_selector(sel)
+        if email_el:
+            break
+    if not email_el:
+        raise ATSSessionExpiredError(
+            "careerjunction",
+            f"CareerJunction: auto-login failed — email field not found on {page.url}",
+        )
+    await email_el.fill(email)
+
+    pwd_el = await page.query_selector(_PASSWORD_SELECTOR)
+    if not pwd_el:
+        raise ATSSessionExpiredError(
+            "careerjunction",
+            f"CareerJunction: auto-login failed — password field not found on {page.url}",
+        )
+    await pwd_el.fill(password)
+
+    submit_el = None
+    for sel in _SUBMIT_SELECTORS:
+        submit_el = await page.query_selector(sel)
+        if submit_el:
+            break
+    if not submit_el:
+        raise ATSSessionExpiredError(
+            "careerjunction",
+            f"CareerJunction: auto-login failed — submit button not found on {page.url}",
+        )
+    await submit_el.click()
+
+    # Wait for redirect away from the login page
+    try:
+        await page.wait_for_url(
+            lambda url: not any(s in url.lower() for s in _LOGIN_URL_SIGNALS),
+            timeout=_LOGIN_TIMEOUT,
+        )
+    except Exception:
+        raise ATSSessionExpiredError(
+            "careerjunction",
+            f"CareerJunction: auto-login failed — still on login page after submit: {page.url}",
+        )
+
+    logger.info(
+        "CareerJunction: auto-login succeeded",
+        extra={"phase": "ats", "action": "auto_login_success"},
+    )
+
+    await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
+    await _check_page_ok(page, apply_url)  # raises ATSSessionExpiredError if still not authed

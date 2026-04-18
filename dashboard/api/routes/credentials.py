@@ -21,10 +21,17 @@ _KNOWN_CREDENTIALS: list[dict[str, str]] = [
     {"key": "gmail_refresh_token",           "label": "Refresh Token",    "category": "Gmail"},
     {"key": "discord_webhook_url",           "label": "Webhook URL",      "category": "Notifications"},
     {"key": "twocaptcha_api_key",            "label": "API Key",          "category": "CAPTCHA (2captcha)"},
+    {"key": "careerjunction_email",          "label": "Email",            "category": "Job Boards"},
+    {"key": "careerjunction_password",       "label": "Password",         "category": "Job Boards"},
     {"key": "executive_placements_username", "label": "Username",         "category": "Job Boards"},
     {"key": "executive_placements_password", "label": "Password",         "category": "Job Boards"},
     {"key": "offerzen_email",                "label": "Email",            "category": "Job Boards"},
     {"key": "offerzen_password",             "label": "Password",         "category": "Job Boards"},
+    {"key": "freelancer_auth_hash",          "label": "Auth Hash (GETAFREE_AUTH_HASH_V2)", "category": "Freelancer.com"},
+    {"key": "freelancer_xsrf_token",         "label": "XSRF Token",           "category": "Freelancer.com"},
+    {"key": "freelancer_user_id",            "label": "User ID",              "category": "Freelancer.com"},
+    {"key": "twine_auth_cookie",             "label": "Auth Cookie",          "category": "Twine"},
+    {"key": "twine_sid_cookie",              "label": "Session Cookie (sid)",  "category": "Twine"},
     {"key": "github_token",                  "label": "Personal Access Token", "category": "GitHub"},
     {"key": "gitlab_token",                  "label": "Personal Access Token", "category": "GitLab"},
 ]
@@ -71,6 +78,19 @@ async def list_credentials() -> dict[str, Any]:
         for cred in _KNOWN_CREDENTIALS
     ]
     return {"available": available, "keys": keys_with_status}
+
+
+# ------------------------------------------------------------------
+# GET /api/credentials/{key}/reveal
+# ------------------------------------------------------------------
+
+@router.get("/{key}/reveal")
+async def reveal_credential(key: str) -> dict[str, Any]:
+    store = _check_available()
+    value = store.get(key)
+    if value is None:
+        raise HTTPException(status_code=404, detail=f"Credential '{key}' is not set.")
+    return {"key": key, "value": value}
 
 
 # ------------------------------------------------------------------
