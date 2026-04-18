@@ -495,6 +495,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
                    score
             FROM jobs
             WHERE (salary_min IS NOT NULL OR salary_max IS NOT NULL)
+              AND COALESCE(salary_period, 'annual') != 'fixed'
               AND status != 'disqualified' {_xs}
             """,
             _xp,
