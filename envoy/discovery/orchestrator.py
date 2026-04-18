@@ -63,12 +63,14 @@ class DiscoveryOrchestrator:
     def run(self, limit: int | None = None) -> DiscoverySummary:
         """Run discovery and return an aggregated summary.
 
-        Four-pass execution:
-          Pass 1 — primary adapters fetch concurrently (network I/O in parallel).
-          Pass 2 — primary results handled sequentially (single DB writer;
-                   also writes board tokens enabling secondaries).
-          Pass 3 — secondary adapters fetch concurrently.
-          Pass 4 — secondary results handled sequentially.
+        Execution order:
+          Pass 1a — non-browser primary adapters fetch concurrently (network I/O in parallel).
+          Pass 1b — browser primary adapters fetch serially (shared Chrome, no cross-thread races).
+          Pass 2  — all primary results handled sequentially (single DB writer;
+                    also writes board tokens enabling secondaries).
+          Pass 3a — non-browser secondary adapters fetch concurrently.
+          Pass 3b — browser secondary adapters fetch serially.
+          Pass 4  — all secondary results handled sequentially.
 
         Args:
             limit: Stop after this many new jobs have been stored. None = unlimited.
@@ -79,17 +81,32 @@ class DiscoveryOrchestrator:
             self._config, browser=self._browser, db=self._db, llm=None
         )
 
+        # Browser-requiring adapters (e.g. Indeed, Upwork) share a single Chrome
+        # instance via BrowserManager. Running them concurrently in different threads
+        # creates separate asyncio event loops that race on the same Playwright objects,
+        # causing spurious CDP reconnects and blank Chrome windows. Separate them out
+        # and run them serially after the non-browser concurrent batch.
+        browser_primaries = [a for a in primaries if getattr(a, "requires_browser", False)]
+        non_browser_primaries = [a for a in primaries if not getattr(a, "requires_browser", False)]
+        browser_secondaries = [a for a in secondaries if getattr(a, "requires_browser", False)]
+        non_browser_secondaries = [a for a in secondaries if not getattr(a, "requires_browser", False)]
+
         logger.info(
-            "Starting discovery: %d primary, %d secondary adapter(s) (max_workers=%d, limit=%s)",
+            "Starting discovery: %d primary (%d browser), %d secondary (%d browser) adapter(s) "
+            "(max_workers=%d, limit=%s)",
             len(primaries),
+            len(browser_primaries),
             len(secondaries),
+            len(browser_secondaries),
             max_workers,
             limit if limit is not None else "unlimited",
             extra={"phase": "discovery", "action": "start"},
         )
 
-        # Pass 1: fetch primaries concurrently
-        primary_results = self._fetch_concurrent(primaries, max_workers, summary)
+        # Pass 1a: fetch non-browser primaries concurrently
+        primary_results = self._fetch_concurrent(non_browser_primaries, max_workers, summary)
+        # Pass 1b: fetch browser primaries serially (avoid cross-thread Playwright races)
+        primary_results += self._fetch_serial(browser_primaries, summary)
 
         # Pass 2: handle primary results sequentially
         for name, jobs, skip_enrichment in primary_results:
@@ -123,7 +140,8 @@ class DiscoveryOrchestrator:
 
         # Pass 3: fetch secondaries concurrently (board tokens now in DB)
         if limit is None or summary.new < limit:
-            secondary_results = self._fetch_concurrent(secondaries, max_workers, summary)
+            secondary_results = self._fetch_concurrent(non_browser_secondaries, max_workers, summary)
+            secondary_results += self._fetch_serial(browser_secondaries, summary)
 
             # Pass 4: handle secondary results sequentially
             for name, jobs, skip_enrichment in secondary_results:
@@ -256,6 +274,56 @@ class DiscoveryOrchestrator:
                     )
                     summary.adapter_errors[name] = str(exc)
 
+        return results
+
+    def _fetch_serial(
+        self,
+        adapters: list[BaseDiscoveryAdapter],
+        summary: DiscoverySummary,
+    ) -> list[tuple[str, list, bool]]:
+        """Fetch from adapters one at a time (for browser-sharing adapters).
+
+        Browser-using adapters must not run concurrently — they share a single
+        Chrome instance via BrowserManager. Running them in separate threads
+        creates multiple asyncio event loops that race on the same Playwright
+        objects, causing spurious CDP reconnects and blank Chrome windows.
+        """
+        results: list[tuple[str, list, bool]] = []
+        for adapter in adapters:
+            if self._rate_limiter.is_backed_off(adapter.name):
+                logger.warning(
+                    "Adapter %r is backed off from a prior rate-limit error — skipping",
+                    adapter.name,
+                    extra={"phase": "discovery", "action": "adapter_backed_off", "adapter": adapter.name},
+                )
+                summary.adapter_errors[adapter.name] = "backed off (429/503 from prior run)"
+                continue
+            self._rate_limiter.wait_for(adapter.name)
+            logger.info(
+                "Fetching from %s… (serial/browser)",
+                adapter.name,
+                extra={"phase": "discovery", "action": "adapter_start", "adapter": adapter.name},
+            )
+            try:
+                jobs = adapter.fetch()
+                results.append((adapter.name, jobs, adapter.skip_enrichment))
+            except Exception as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if status in (429, 503):
+                    _backoff_s = 300.0
+                    logger.warning(
+                        "Adapter %r received HTTP %s — backing off for %.0fs",
+                        adapter.name, status, _backoff_s,
+                        extra={"phase": "discovery", "action": "adapter_rate_limited",
+                               "adapter": adapter.name, "status": status},
+                    )
+                    self._rate_limiter.back_off(adapter.name, _backoff_s)
+                logger.error(
+                    "Adapter %r raised an exception during fetch — skipping: %s",
+                    adapter.name, exc,
+                    extra={"phase": "discovery", "action": "adapter_error"},
+                )
+                summary.adapter_errors[adapter.name] = str(exc)
         return results
 
     def _merge(self, summary: DiscoverySummary, result) -> None:

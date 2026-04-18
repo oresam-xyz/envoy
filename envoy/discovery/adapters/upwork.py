@@ -98,6 +98,7 @@ class UpworkAdapter(BaseDiscoveryAdapter):
     """
 
     name = "upwork"
+    requires_browser = True
 
     def __init__(
         self,

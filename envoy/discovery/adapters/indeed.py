@@ -119,6 +119,7 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
     """
 
     name = "indeed"
+    requires_browser = True
 
     def __init__(
         self,

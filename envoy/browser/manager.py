@@ -181,19 +181,30 @@ class BrowserManager:
     async def is_responsive(self, timeout: float = 5.0) -> bool:
         """Return True if the CDP-connected Chrome is alive and responding.
 
-        Opens a blank context, fetches the title with a tight timeout, and
-        closes the context. Safe to call before any long browser operation.
+        Pings an existing page rather than opening a new context, so it never
+        creates blank tabs as a side effect.
         """
         if self._browser is None or not self._browser.is_connected():
             return False
         try:
             async def _ping() -> None:
-                ctx = await self._browser.new_context()  # type: ignore[union-attr]
-                try:
+                ctx = (
+                    self._browser.contexts[0]  # type: ignore[union-attr]
+                    if self._browser.contexts  # type: ignore[union-attr]
+                    else None
+                )
+                if ctx is None:
+                    return
+                pages = [p for p in ctx.pages if not p.is_closed()]
+                if pages:
+                    await pages[0].title()
+                else:
+                    # No existing page — open one, ping, close it
                     page = await ctx.new_page()
-                    await page.title()
-                finally:
-                    await ctx.close()
+                    try:
+                        await page.title()
+                    finally:
+                        await page.close()
 
             await asyncio.wait_for(_ping(), timeout=timeout)
             return True
@@ -266,10 +277,10 @@ class BrowserManager:
             import shutil
             if shutil.which("pkill"):
                 subprocess.run(
-                    ["pkill", "-f", f"remote-debugging-port={self._port}"],
+                    ["pkill", "-KILL", "-f", f"remote-debugging-port={self._port}"],
                     capture_output=True,
                 )
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(2.0)
 
         # Ensure we have a binary + args — build from config if Chrome was external
         if not self._chrome_bin or not self._chrome_args:
@@ -351,10 +362,44 @@ class BrowserManager:
             return
         except Exception as exc:
             logger.warning(
-                "CDP connection failed (%s) — launching Chrome",
+                "CDP connection failed (%s) — refreshing Playwright before resorting to Chrome restart",
                 exc,
                 extra={"phase": "browser", "action": "cdp_connect_failed"},
             )
+
+        # The Playwright instance may be stale (its underlying asyncio event loop was
+        # closed when a prior asyncio.run() finished in another thread). Recreate it
+        # and retry before killing Chrome — Chrome itself is likely still running fine.
+        try:
+            await self._playwright.stop()
+        except Exception:
+            pass
+        self._playwright = await async_playwright().start()
+        try:
+            self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)
+            logger.info(
+                "Connected to Chrome via CDP after Playwright refresh",
+                extra={"phase": "browser", "action": "cdp_reconnect", "port": self._port},
+            )
+            return
+        except Exception as exc:
+            logger.warning(
+                "CDP still failed after Playwright refresh (%s) — Chrome is not running, "
+                "killing any zombie on port %d and launching",
+                exc,
+                self._port,
+                extra={"phase": "browser", "action": "cdp_reconnect_failed"},
+            )
+
+        # Kill any Chrome already holding the debug port — if we don't, the new
+        # process can't bind it and opens a normal (blank-tab) window instead.
+        import shutil
+        if shutil.which("pkill"):
+            subprocess.run(
+                ["pkill", "-KILL", "-f", f"remote-debugging-port={self._port}"],
+                capture_output=True,
+            )
+            await asyncio.sleep(2.0)
 
         # Launch Chrome with persistent user-data-dir
         self._user_data_dir.mkdir(parents=True, exist_ok=True)

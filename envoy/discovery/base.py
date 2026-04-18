@@ -67,6 +67,7 @@ class BaseDiscoveryAdapter(ABC):
     name: str = ""  # subclasses must override
     skip_enrichment: bool = False  # set True for synthetic/test adapters (e.g. mock_board)
     secondary: bool = False  # True = runs after primaries; reads board tokens from DB
+    requires_browser: bool = False  # True = needs BrowserManager; run serially, not concurrently
 
     # Subclasses may override these to tune per-source thresholds
     block_threshold: int = _BLOCK_THRESHOLD
