@@ -402,6 +402,13 @@ class Orchestrator:
 
         ``steps=None`` runs every stage. Pass a set of stage IDs to skip the rest,
         e.g. ``{"scoring"}`` runs only the scoring stage.
+
+        Smart chaining (full-cycle mode only, i.e. steps=None):
+        - Scoring is skipped when discovery found no new jobs AND there are no
+          previously-unscored jobs in the DB.
+        - Retry+applying is skipped when there are no qualifying jobs and no
+          stuck applications (needs_input / stalled) that could be unblocked.
+        Explicit --steps always overrides this logic.
         """
         def _should(stage: str) -> bool:
             return steps is None or stage in steps
@@ -428,7 +435,23 @@ class Orchestrator:
                     discovery_summary = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 1}
                     logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
 
-            if _should("scoring"):
+            # Smart chain: skip scoring when there is nothing to score.
+            # Only applies in full-cycle mode; explicit --steps always runs the stage.
+            _scoring_needed = True
+            if steps is None and _should("scoring"):
+                new_jobs = discovery_summary.get("new", 0)
+                if new_jobs == 0:
+                    unscored_count: int = self._db._conn.execute(
+                        "SELECT COUNT(*) FROM jobs WHERE scored_at IS NULL AND status != 'disqualified'"
+                    ).fetchone()[0]
+                    if unscored_count == 0:
+                        _scoring_needed = False
+                        logger.info(
+                            "Smart chain: no new or unscored jobs — skipping scoring",
+                            extra={"phase": "orchestrator", "action": "smart_chain_skip_scoring"},
+                        )
+
+            if _should("scoring") and _scoring_needed:
                 if self._cancelled():
                     self._tracker.cancel_run()
                     return summary
@@ -591,7 +614,24 @@ class Orchestrator:
                         self._tracker.add_error("hn_outreach_drafts", str(exc))
                         logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})
 
-            if _should("retry") or _should("applying"):
+            # Smart chain: skip retry+applying when there is nothing actionable.
+            # Only applies in full-cycle mode; explicit --steps always runs the stage.
+            _apply_needed = True
+            if steps is None and (_should("retry") or _should("applying")):
+                has_applicable = bool(self._db.get_applicable_jobs(limit=1))
+                has_stuck = bool(
+                    self._db.get_needs_input_applications()
+                    or self._db.get_stalled_form_fetched_applications()
+                    or self._db.get_stalled_pending_applications()
+                )
+                if not has_applicable and not has_stuck:
+                    _apply_needed = False
+                    logger.info(
+                        "Smart chain: no qualifying jobs or stuck applications — skipping apply",
+                        extra={"phase": "orchestrator", "action": "smart_chain_skip_applying"},
+                    )
+
+            if (_should("retry") or _should("applying")) and _apply_needed:
                 if self._cancelled():
                     self._tracker.cancel_run()
                     return summary
