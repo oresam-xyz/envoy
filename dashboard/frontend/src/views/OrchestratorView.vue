@@ -536,6 +536,18 @@ function currentStageSince(stageId: string): string | null {
 }
 
 // When multiple runs are active, returns the run_id executing a given stage (for labelling)
+// Returns true when the given stage ran (or the run was a full cycle with steps=null)
+function runHadStage(run: OrchestratorRun, stageId: string): boolean {
+  return run.steps === null || (run.steps?.includes(stageId) ?? false)
+}
+
+// Show stat for a run only if the stage that produces it was actually executed
+function runStat(run: OrchestratorRun, stageId: string, key: string): string {
+  if (!runHadStage(run, stageId)) return '—'
+  const v = (run.summary as any)?.[key]
+  return v !== undefined && v !== null ? String(v) : '—'
+}
+
 function stageRunId(stageId: string): number | null {
   const activeRuns = status.value?.active_runs ?? (activeRun.value ? [activeRun.value] : [])
   if (activeRuns.length <= 1) return null
@@ -876,16 +888,18 @@ function logTimestamp(iso: string): string {
       <div class="px-5 py-3 border-b border-cyan-900/20">
         <h2 class="font-cyber font-bold text-xs tracking-widest text-gray-400">RUN HISTORY</h2>
       </div>
+      <div class="overflow-x-auto overflow-y-auto" style="max-height: 420px;">
       <table class="w-full text-xs font-mono">
         <thead>
           <tr class="border-b border-cyan-900/10 text-gray-600 text-[10px] tracking-widest uppercase">
             <th class="text-left px-5 py-2 font-normal">Started</th>
             <th class="text-left px-3 py-2 font-normal">Duration</th>
-            <th class="text-left px-3 py-2 font-normal">Status</th>
+            <th class="text-left px-3 py-2 font-normal">Status / Stages</th>
             <th class="text-right px-3 py-2 font-normal">New</th>
+            <th class="text-right px-3 py-2 font-normal">Disqual</th>
             <th class="text-right px-3 py-2 font-normal">Pending</th>
-            <th class="text-right px-3 py-2 font-normal">Prepped</th>
             <th class="text-right px-3 py-2 font-normal">Submitted</th>
+            <th class="text-right px-3 py-2 font-normal">Emails</th>
             <th class="text-right px-5 py-2 font-normal">Errors</th>
           </tr>
         </thead>
@@ -900,19 +914,31 @@ function logTimestamp(iso: string): string {
             </td>
             <td class="px-3 py-2.5 text-gray-500">{{ runDuration(run) ?? (run.status === 'running' ? '…' : '—') }}</td>
             <td class="px-3 py-2.5">
-              <span class="font-bold" :class="statusColor(run.status)">{{ run.status.toUpperCase() }}</span>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-bold" :class="statusColor(run.status)">{{ run.status.toUpperCase() }}</span>
+                <!-- Stage badges — only shown for targeted (non-full-cycle) runs -->
+                <template v-if="run.steps !== null && run.steps?.length">
+                  <span
+                    v-for="s in run.steps"
+                    :key="s"
+                    class="px-1 py-px rounded text-[9px] font-bold tracking-wide border border-gray-700/60 text-gray-500"
+                  >{{ s }}</span>
+                </template>
+              </div>
             </td>
-            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.new ?? '—' }}</td>
-            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.pending_grading ?? '—' }}</td>
-            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.prepped ?? '—' }}</td>
-            <td class="px-3 py-2.5 text-right text-gray-400">{{ run.summary?.applied ?? '—' }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ runStat(run, 'discovery', 'new') }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ runStat(run, 'scoring', 'disqualified') }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ runStat(run, 'scoring', 'pending_grading') }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ runStat(run, 'applying', 'applied') }}</td>
+            <td class="px-3 py-2.5 text-right text-gray-400">{{ runStat(run, 'email_monitor', 'emails_processed') }}</td>
             <td class="px-5 py-2.5 text-right">
               <span v-if="run.errors?.length" class="text-cyber-magenta font-bold">{{ run.errors.length }}</span>
-              <span v-else class="text-gray-700">0</span>
+              <span v-else class="text-gray-700">—</span>
             </td>
           </tr>
         </tbody>
       </table>
+      </div>
     </div>
 
   </div>

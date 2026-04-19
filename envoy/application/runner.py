@@ -975,12 +975,26 @@ class ApplicationRunner:
                     "submit_awaiting_approval: platform maintenance for app_id=%s job_id=%s: %s",
                     app_id, job_id, exc,
                 )
+                if self._notifier is not None:
+                    self._notifier.notify(
+                        "submit_maintenance",
+                        f"{job.get('ats_type') or 'unknown'} — {exc}",
+                        job.get("title") or "",
+                        job.get("company") or "",
+                    )
                 return "awaiting_approval"
-            except Exception:
+            except Exception as exc:
                 logger.warning(
                     "submit_awaiting_approval: submit failed for app_id=%s job_id=%s",
                     app_id, job_id, exc_info=True,
                 )
+                if self._notifier is not None:
+                    self._notifier.notify(
+                        "submit_failed",
+                        f"{job.get('ats_type') or 'unknown'} — {type(exc).__name__}",
+                        job.get("title") or "",
+                        job.get("company") or "",
+                    )
                 return "awaiting_approval"
 
             if submit_result.success:
@@ -1053,6 +1067,13 @@ class ApplicationRunner:
                     "submit_awaiting_approval: adapter returned success=False for app_id=%s: %s",
                     app_id, submit_result.notes,
                 )
+                if self._notifier is not None:
+                    self._notifier.notify(
+                        "submit_failed",
+                        f"{job.get('ats_type') or 'unknown'} — {submit_result.notes or 'no details'}",
+                        job.get("title") or "",
+                        job.get("company") or "",
+                    )
                 return "awaiting_approval"
 
         finally:

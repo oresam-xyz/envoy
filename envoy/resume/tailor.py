@@ -26,6 +26,8 @@ def _jaccard(a: str, b: str) -> float:
 if TYPE_CHECKING:
     from envoy.llm.client import LLMClient
 
+from envoy.llm.client import truncate_to_tokens
+
 logger = logging.getLogger("envoy.resume.tailor")
 
 # Keywords that identify a project as belonging to a given domain.
@@ -158,7 +160,7 @@ def select_projects(
     projects_text = "\n".join(lines)
 
     job_title = job.get("title", "")
-    job_desc = (job.get("description") or "")[:500]
+    job_desc = truncate_to_tokens(job.get("description") or "")[:500]
 
     prompt = (
         f"Job title: {job_title}\n"
@@ -436,7 +438,7 @@ def tailor(
     result = copy.deepcopy(structured)
 
     job_title = job.get("title", "")
-    job_desc = (job.get("description") or "")[:800]
+    job_desc = truncate_to_tokens(job.get("description") or "")[:800]
 
     # LLM call(s) 1+: rewrite summary with graded retry loop
     new_summary = _tailor_summary(structured, job_title, job_desc, llm, grader_llm=grader_llm, quality_log=quality_log)

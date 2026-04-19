@@ -56,6 +56,9 @@ class BrowserManager:
         # loop is detected we must recreate the lock and reset browser state so
         # _connect() can reconnect to the already-running Chrome without a pkill.
         self._owning_loop: object = None
+        # Pages that already have a framenavigated listener attached — avoids
+        # double-registering when get_page() returns the same page object twice.
+        self._nav_listener_pages: set[int] = set()
 
     def _reset_for_new_loop(self) -> None:
         """Reset asyncio-loop-bound state when a new event loop is detected.
@@ -111,6 +114,7 @@ class BrowserManager:
             if page.url not in _BLANK:
                 await self._minimize_window(page)
                 await self._apply_stealth(page)
+                self._attach_nav_listener(page)
                 return page
             if blank_page is None:
                 blank_page = page
@@ -124,6 +128,7 @@ class BrowserManager:
             )
             await self._minimize_window(blank_page)
             await self._apply_stealth(blank_page)
+            self._attach_nav_listener(blank_page)
             return blank_page
 
         logger.warning(
@@ -133,6 +138,7 @@ class BrowserManager:
         page = await context.new_page()
         await self._minimize_window(page)
         await self._apply_stealth(page)
+        self._attach_nav_listener(page)
         return page
 
     @staticmethod
@@ -145,12 +151,38 @@ class BrowserManager:
             pass  # stealth not installed or failed — continue without it
 
     @staticmethod
-    async def _minimize_window(page: "Page") -> None:
-        """Minimize the Chrome window that owns this page via CDP.
+    def _capture_active_wid() -> "str | None":
+        """Return the X11 window ID that currently has focus, or None."""
+        try:
+            import shutil
+            if shutil.which("xdotool"):
+                r = subprocess.run(
+                    ["xdotool", "getactivewindow"],
+                    capture_output=True, text=True, timeout=1,
+                )
+                return r.stdout.strip() or None
+        except Exception:
+            pass
+        return None
 
-        Keeps discovery tabs from popping to the foreground when new blank
-        tabs are created. Best-effort — never raises.
+    @staticmethod
+    def _restore_focus(wid: str) -> None:
+        """Give keyboard focus back to a window captured by _capture_active_wid."""
+        try:
+            subprocess.run(
+                ["xdotool", "windowfocus", "--sync", wid],
+                capture_output=True, timeout=1,
+            )
+        except Exception:
+            pass
+
+    async def _minimize_window(self, page: "Page") -> None:
+        """Minimize the Chrome window that owns this page via CDP, then restore
+        focus to whichever window was active before.  Best-effort — never raises.
         """
+        # Capture focus BEFORE Chrome might raise its window
+        active_wid = self._capture_active_wid()
+
         try:
             cdp = await page.context.new_cdp_session(page)
             try:
@@ -167,7 +199,7 @@ class BrowserManager:
                     },
                 )
                 logger.debug(
-                    "BrowserManager: minimized window %d for new tab",
+                    "BrowserManager: minimized window %d",
                     window_info["windowId"],
                     extra={"phase": "browser", "action": "window_minimized"},
                 )
@@ -179,6 +211,49 @@ class BrowserManager:
                 exc,
                 extra={"phase": "browser", "action": "minimize_failed"},
             )
+
+        # Restore focus immediately after minimizing
+        if active_wid:
+            self._restore_focus(active_wid)
+
+    def _attach_nav_listener(self, page: "Page") -> None:
+        """Register a framenavigated listener that re-minimizes Chrome and
+        restores focus after every top-level navigation on this page.
+
+        Idempotent — safe to call multiple times for the same page object.
+        """
+        pid = id(page)
+        if pid in self._nav_listener_pages:
+            return
+        self._nav_listener_pages.add(pid)
+
+        async def _on_navigated(frame) -> None:
+            if frame.parent_frame is not None:
+                return  # sub-frame navigation — ignore
+            active_wid = self._capture_active_wid()
+            try:
+                cdp = await page.context.new_cdp_session(page)
+                try:
+                    target_info = await cdp.send("Target.getTargetInfo")
+                    target_id = target_info["targetInfo"]["targetId"]
+                    window_info = await cdp.send(
+                        "Browser.getWindowForTarget", {"targetId": target_id}
+                    )
+                    await cdp.send(
+                        "Browser.setWindowBounds",
+                        {
+                            "windowId": window_info["windowId"],
+                            "bounds": {"windowState": "minimized"},
+                        },
+                    )
+                finally:
+                    await cdp.detach()
+            except Exception:
+                pass
+            if active_wid:
+                self._restore_focus(active_wid)
+
+        page.on("framenavigated", lambda frame: asyncio.ensure_future(_on_navigated(frame)))
 
     async def _minimize_after_launch(self) -> None:
         """Minimize all open Chrome windows immediately after a fresh launch.

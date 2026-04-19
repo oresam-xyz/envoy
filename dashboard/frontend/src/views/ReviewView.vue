@@ -75,6 +75,7 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   attention_email: 'Email',
   unknown_ats:       'New ATS Needed',
   outreach_bounced:  'Bounced',
+  system_alert:      'System Alert',
 }
 
 const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
@@ -84,6 +85,7 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
   session_expired:  'session_expired',
   ats_blocked:       'ats_blocked',
   outreach_bounced:  'outreach_bounced',
+  system_alert:      'system_alert',
 }
 
 function mapReviewItem(r: ReviewItem): QueueItem {
@@ -95,14 +97,18 @@ function mapReviewItem(r: ReviewItem): QueueItem {
       ? String(p?.board ?? 'Unknown ATS')
       : r.type === 'outreach_bounced'
         ? String(p?.company_name ?? `#${r.entity_id}`)
-        : (p?.company_name as string ?? `#${r.entity_id}`)
+        : r.type === 'system_alert'
+          ? String(p?.alert_key ?? 'System Alert').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+          : (p?.company_name as string ?? `#${r.entity_id}`)
   const subtitle = r.type === 'session_expired'
     ? 'Session expired — re-login required'
     : r.type === 'ats_blocked'
       ? 'Bot detection — resolve in Chrome'
       : r.type === 'outreach_bounced'
         ? `Delivery failed — ${String(p?.contact_email ?? '')}`
-        : (p?.to as string ?? '')
+        : r.type === 'system_alert'
+          ? String(p?.message ?? '')
+          : (p?.to as string ?? '')
   return {
     key:       `review_${r.id}`,
     kind,
@@ -174,6 +180,7 @@ const KIND_PRIORITY: Record<QueueItemKind, number> = {
   inbound_reply:    4,
   interview_slot:    4,
   outreach_bounced:  2,
+  system_alert:      1,
 }
 
 // ── Merged, sorted, filtered, paged list ─────────────────────────
@@ -524,6 +531,7 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   interview_slot:    'color:#888;border-color:rgba(136,136,136,0.4)',
   outreach_bounced:  'color:#ff6d00;border-color:rgba(255,109,0,0.4)',
+  system_alert:      'color:#e040fb;border-color:rgba(224,64,251,0.4)',
 }
 
 function relTime(iso: string): string {
@@ -951,6 +959,26 @@ onMounted(fetchAll)
             </div>
           </template>
 
+          <!-- ── system_alert ───────────────────────────────────── -->
+          <template v-else-if="selected.kind === 'system_alert'">
+            <div>
+              <div class="font-cyber" style="color:#e040fb;">⚠ System Alert</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ String((asReview(selected).payload_original as any).alert_key ?? '').replace(/_/g, ' ') }}
+              </div>
+            </div>
+            <div>
+              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
+                {{ (asReview(selected).payload_original as any).message }}
+              </p>
+            </div>
+            <div v-if="(asReview(selected).payload_original as any).action">
+              <p class="text-xs font-mono" style="color:#ffab00;">
+                → {{ (asReview(selected).payload_original as any).action }}
+              </p>
+            </div>
+          </template>
+
           <!-- ── outreach_bounced ─────────────────────────────── -->
           <template v-else-if="selected.kind === 'outreach_bounced'">
             <div>
@@ -1105,6 +1133,16 @@ onMounted(fetchAll)
             >DISMISS</button>
           </template>
 
+          <!-- system_alert action -->
+          <template v-else-if="selected.kind === 'system_alert' && asReview(selected).status === 'pending'">
+            <button
+              @click="approveReview"
+              :disabled="actionPending"
+              class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+              style="background:rgba(224,64,251,0.1);color:#e040fb;border:1px solid rgba(224,64,251,0.4);"
+            >{{ actionPending ? '…' : 'ACKNOWLEDGE' }}</button>
+          </template>
+
           <!-- session_expired action -->
           <template v-else-if="selected.kind === 'session_expired' && asReview(selected).status === 'pending'">
             <button
@@ -1134,7 +1172,7 @@ onMounted(fetchAll)
           </template>
 
           <!-- resolved review item -->
-          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','outreach_bounced'].includes(selected.kind)">
+          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','outreach_bounced','system_alert'].includes(selected.kind)">
             <span
               class="text-xs font-mono uppercase tracking-widest"
               :class="asReview(selected).status === 'approved' ? 'text-cyber-green' : 'text-gray-500'"

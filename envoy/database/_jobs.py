@@ -215,6 +215,26 @@ class _JobsMixin:
             (source, title_lower, f"-{window_days} days"),
         ).fetchone()
 
+    def get_job_by_company_title(self, company: str, title: str) -> sqlite3.Row | None:
+        """Return an existing canonical job matching company + title (case-insensitive).
+
+        Used by the inbound email path to detect duplicates against jobs that may
+        not have a dedup_hash (e.g. manually-entered jobs). Prefers non-disqualified
+        rows; returns the most recently discovered match.
+        """
+        return self._conn.execute(
+            """
+            SELECT id, source, title, company, discovered_at
+              FROM jobs
+             WHERE LOWER(TRIM(company)) = LOWER(TRIM(?))
+               AND LOWER(TRIM(title))   = LOWER(TRIM(?))
+               AND canonical_job_id IS NULL
+             ORDER BY disqualified ASC, discovered_at DESC
+             LIMIT 1
+            """,
+            (company, title),
+        ).fetchone()
+
     def get_external_ids_by_source(self, source: str) -> set[str]:
         """Return the set of all external_ids stored for a given source adapter."""
         rows = self._conn.execute(

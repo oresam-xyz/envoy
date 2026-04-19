@@ -62,11 +62,12 @@ def _row_to_job_summary(row) -> dict[str, Any]:
         "role_type": row["role_type"] if "role_type" in keys else "unknown",
         "day_rate": row["day_rate"] if "day_rate" in keys else None,
         "email_status": row["app_email_status"] if "app_email_status" in keys else None,
+        "submitted_at": row["app_submitted_at"] if "app_submitted_at" in keys else None,
     }
 
 
 _APP_SUBQUERY = """
-    SELECT job_id, state, email_status, MAX(id) AS latest_id
+    SELECT job_id, state, email_status, applied_at, MAX(id) AS latest_id
     FROM applications GROUP BY job_id
 """
 
@@ -75,9 +76,9 @@ _APP_SUBQUERY = """
 async def list_jobs(
     page: int = Query(1, ge=1),
     per_page: int = Query(50, ge=1, le=200),
-    source: str | None = None,
+    source: list[str] = Query(default=[]),
     ats_type: str | None = None,
-    status: str | None = None,
+    status: list[str] = Query(default=[]),
     min_score: float | None = None,
     search: str | None = None,
     role_type: str | None = None,
@@ -90,8 +91,9 @@ async def list_jobs(
     params: list[Any] = []
 
     if source:
-        conditions.append("j.source = ?")
-        params.append(source)
+        placeholders = ",".join("?" * len(source))
+        conditions.append(f"j.source IN ({placeholders})")
+        params.extend(source)
     if ats_type:
         conditions.append("j.ats_type = ?")
         params.append(ats_type)
@@ -102,8 +104,9 @@ async def list_jobs(
         conditions.append("(j.title LIKE ? OR COALESCE(c.name, j.company) LIKE ?)")
         params.extend([f"%{search}%", f"%{search}%"])
     if status:
-        conditions.append("COALESCE(a.state, 'pending') = ?")
-        params.append(status)
+        placeholders = ",".join("?" * len(status))
+        conditions.append(f"COALESCE(a.state, 'pending') IN ({placeholders})")
+        params.extend(status)
     if role_type:
         conditions.append("j.role_type = ?")
         params.append(role_type)
@@ -134,7 +137,8 @@ async def list_jobs(
                COALESCE(c.name, j.company) AS company_name,
                COALESCE(a.state, 'pending') AS app_state,
                j.status AS job_status,
-               a.email_status AS app_email_status
+               a.email_status AS app_email_status,
+               a.applied_at AS app_submitted_at
         FROM jobs j
         LEFT JOIN companies c ON j.company_id = c.id
         LEFT JOIN ({_APP_SUBQUERY}) a ON a.job_id = j.id

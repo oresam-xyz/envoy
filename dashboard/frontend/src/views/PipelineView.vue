@@ -53,13 +53,100 @@ const availableSources = ref<{ value: string; label: string }[]>([])
 
 // Filters
 const search = ref('')
-const source = ref('')
+const selectedSources = ref<string[]>([])
 const atsType = ref('')
 const roleType = ref('')
 const emailStatusFilter = ref('')
-const stateFilter = ref('')
+const selectedStates = ref<string[]>([])
 const minScore = ref<number | null>(null)
 const page = ref(1)
+
+// Source popover
+const sourcePopoverOpen = ref(false)
+// State popover
+const statePopoverOpen = ref(false)
+
+// Sort state
+type SortDir = 'asc' | 'desc'
+const sortCol = ref<string | null>(null)
+const sortDir = ref<SortDir>('desc')
+
+function toggleSort(col: string) {
+  if (sortCol.value !== col) {
+    sortCol.value = col
+    sortDir.value = 'desc'
+  } else if (sortDir.value === 'desc') {
+    sortDir.value = 'asc'
+  } else {
+    sortCol.value = null
+    sortDir.value = 'desc'
+  }
+}
+
+function sortArrow(col: string): string {
+  if (sortCol.value !== col) return ''
+  return sortDir.value === 'asc' ? ' ▲' : ' ▼'
+}
+
+function thSortClass(col: string): string {
+  return sortCol.value === col
+    ? 'text-cyber-cyan cursor-pointer select-none'
+    : 'text-gray-500 cursor-pointer select-none hover:text-gray-300'
+}
+
+// Column visibility
+const ALL_PIPELINE_COLS = ['title', 'company', 'score', 'role_type', 'ats', 'discovered', 'state', 'email', 'submitted'] as const
+type PipelineCol = typeof ALL_PIPELINE_COLS[number]
+const DEFAULT_VISIBLE_COLS = new Set<PipelineCol>(['title', 'company', 'score', 'role_type', 'ats', 'discovered', 'state', 'email', 'submitted'])
+const visibleCols = ref<Set<PipelineCol>>(new Set(DEFAULT_VISIBLE_COLS))
+const colsPopoverOpen = ref(false)
+
+const COL_LABELS: Record<PipelineCol, string> = {
+  title: 'Title', company: 'Company', score: 'Score',
+  role_type: 'Role Type', ats: 'ATS', discovered: 'Discovered',
+  state: 'State', email: 'Email', submitted: 'Submitted',
+}
+
+function toggleCol(col: PipelineCol) {
+  const s = new Set(visibleCols.value)
+  if (s.has(col)) { if (s.size > 1) s.delete(col) } else { s.add(col) }
+  visibleCols.value = s
+  localStorage.setItem('pipeline_cols', JSON.stringify([...s]))
+}
+
+// Column resize
+const colWidths = ref<Record<string, number>>({})
+let _resizeCol = ''
+let _resizeStartX = 0
+let _resizeStartW = 0
+
+function startResize(e: MouseEvent, col: string) {
+  e.preventDefault()
+  _resizeCol = col
+  _resizeStartX = e.clientX
+  _resizeStartW = colWidths.value[col] ?? 120
+  document.addEventListener('mousemove', onResizeMove)
+  document.addEventListener('mouseup', stopResize)
+}
+function onResizeMove(e: MouseEvent) {
+  const delta = e.clientX - _resizeStartX
+  const w = Math.max(60, _resizeStartW + delta)
+  colWidths.value = { ...colWidths.value, [_resizeCol]: w }
+}
+function stopResize() {
+  document.removeEventListener('mousemove', onResizeMove)
+  document.removeEventListener('mouseup', stopResize)
+  localStorage.setItem('pipeline_col_widths', JSON.stringify(colWidths.value))
+}
+function resetColWidth(col: string) {
+  const w = { ...colWidths.value }
+  delete w[col]
+  colWidths.value = w
+  localStorage.setItem('pipeline_col_widths', JSON.stringify(w))
+}
+function thStyle(col: string): Record<string, string> {
+  return colWidths.value[col] ? { width: colWidths.value[col] + 'px', minWidth: colWidths.value[col] + 'px' } : {}
+}
 
 const _TAB_STATES: Record<string, { label: string; value: string }[]> = {
   applied: [
@@ -172,19 +259,35 @@ function fmtValue(v: unknown): string {
 
 // ── data loading ───────────────────────────────────────────────
 
+// Sorted view of fetched jobs (client-side)
+const sortedJobs = computed(() => {
+  if (!sortCol.value) return jobs.value
+  const col = sortCol.value
+  const dir = sortDir.value === 'asc' ? 1 : -1
+  return [...jobs.value].sort((a, b) => {
+    const av = (a as Record<string, unknown>)[col]
+    const bv = (b as Record<string, unknown>)[col]
+    if (av == null && bv == null) return 0
+    if (av == null) return 1
+    if (bv == null) return -1
+    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir
+    return String(av).localeCompare(String(bv)) * dir
+  })
+})
+
 async function loadJobs() {
   loading.value = true
   const params = new URLSearchParams({
     page: String(page.value),
     per_page: String(PER_PAGE),
   })
-  if (search.value)             params.set('search', search.value)
-  if (source.value)             params.set('source', source.value)
-  if (atsType.value)            params.set('ats_type', atsType.value)
-  if (roleType.value)           params.set('role_type', roleType.value)
-  if (emailStatusFilter.value)  params.set('email_status', emailStatusFilter.value)
-  if (stateFilter.value)        params.set('status', stateFilter.value)
-  if (minScore.value !== null)  params.set('min_score', String(minScore.value))
+  if (search.value)                params.set('search', search.value)
+  selectedSources.value.forEach(s => params.append('source', s))
+  if (atsType.value)               params.set('ats_type', atsType.value)
+  if (roleType.value)              params.set('role_type', roleType.value)
+  if (emailStatusFilter.value)     params.set('email_status', emailStatusFilter.value)
+  selectedStates.value.forEach(s => params.append('status', s))
+  if (minScore.value !== null)     params.set('min_score', String(minScore.value))
   if (activeTab.value !== 'all' && activeTab.value !== 'qualifying') {
     params.set('stage', activeTab.value)
   }
@@ -386,13 +489,12 @@ watch(search, () => {
 
 watch(activeTab, (newTab) => {
   page.value = 1
-  // Set per-tab defaults for stateFilter and minScore, then reload once
-  stateFilter.value = newTab === 'applied' ? 'submitted' : ''
-  minScore.value    = newTab === 'qualifying' ? qualifyingThreshold.value : null
+  selectedStates.value = newTab === 'applied' ? ['submitted'] : []
+  minScore.value = newTab === 'qualifying' ? qualifyingThreshold.value : null
   loadJobs()
 })
 
-watch([source, atsType, roleType, emailStatusFilter, stateFilter, minScore], () => {
+watch([selectedSources, selectedStates, atsType, roleType, emailStatusFilter, minScore], () => {
   page.value = 1
   loadJobs()
 })
@@ -430,7 +532,15 @@ onMounted(async () => {
 
   // Apply per-tab filter defaults
   if (activeTab.value === 'qualifying') minScore.value = qualifyingThreshold.value
-  if (activeTab.value === 'applied')    stateFilter.value = 'submitted'
+  if (activeTab.value === 'applied')    selectedStates.value = ['submitted']
+
+  // Restore localStorage preferences
+  try {
+    const savedCols = localStorage.getItem('pipeline_cols')
+    if (savedCols) visibleCols.value = new Set(JSON.parse(savedCols) as PipelineCol[])
+    const savedWidths = localStorage.getItem('pipeline_col_widths')
+    if (savedWidths) colWidths.value = JSON.parse(savedWidths)
+  } catch { /* ignore */ }
 
   await loadJobs()
 
@@ -459,17 +569,35 @@ onMounted(async () => {
         />
       </div>
 
-      <div class="space-y-1">
+      <div class="space-y-1 relative">
         <label class="text-xs text-gray-500 font-cyber tracking-wide">Source</label>
-        <select
-          v-model="source"
-          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
+        <button
+          class="w-full text-left bg-gray-950 border rounded px-3 py-1.5 text-xs font-mono transition-colors"
+          :class="selectedSources.length ? 'border-cyber-cyan/60 text-cyber-cyan' : 'border-cyan-900/40 text-gray-400 hover:border-cyan-700'"
+          @click="sourcePopoverOpen = !sourcePopoverOpen"
         >
-          <option value="">All</option>
-          <option v-for="src in availableSources" :key="src.value" :value="src.value">
+          {{ selectedSources.length ? `${selectedSources.length} selected` : 'All sources' }}
+        </button>
+        <div
+          v-if="sourcePopoverOpen"
+          class="absolute left-0 right-0 top-full mt-1 z-30 bg-gray-900 border border-cyan-900/40 rounded shadow-lg max-h-56 overflow-y-auto"
+        >
+          <label
+            v-for="src in availableSources" :key="src.value"
+            class="flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-cyan-900/10 text-xs font-mono text-gray-300"
+          >
+            <input
+              type="checkbox"
+              :value="src.value"
+              v-model="selectedSources"
+              class="accent-cyber-cyan"
+            />
             {{ src.label }}
-          </option>
-        </select>
+          </label>
+          <div v-if="selectedSources.length" class="border-t border-cyan-900/30 px-3 py-1.5">
+            <button class="text-xs text-gray-600 hover:text-cyber-cyan font-cyber tracking-wide transition-colors" @click="selectedSources = []">Clear</button>
+          </div>
+        </div>
       </div>
 
       <div class="space-y-1">
@@ -507,17 +635,35 @@ onMounted(async () => {
         </select>
       </div>
 
-      <div v-if="activeTab === 'applied' || activeTab === 'active'" class="space-y-1">
+      <div v-if="activeTab === 'applied' || activeTab === 'active'" class="space-y-1 relative">
         <label class="text-xs text-gray-500 font-cyber tracking-wide">State</label>
-        <select
-          v-model="stateFilter"
-          class="w-full bg-gray-950 border border-cyan-900/40 rounded px-3 py-1.5 text-sm text-gray-100 focus:outline-none focus:border-cyber-cyan font-mono"
+        <button
+          class="w-full text-left bg-gray-950 border rounded px-3 py-1.5 text-xs font-mono transition-colors"
+          :class="selectedStates.length ? 'border-cyber-cyan/60 text-cyber-cyan' : 'border-cyan-900/40 text-gray-400 hover:border-cyan-700'"
+          @click="statePopoverOpen = !statePopoverOpen"
         >
-          <option value="">All</option>
-          <option v-for="opt in _TAB_STATES[activeTab]" :key="opt.value" :value="opt.value">
+          {{ selectedStates.length ? selectedStates.join(', ') : 'All states' }}
+        </button>
+        <div
+          v-if="statePopoverOpen"
+          class="absolute left-0 right-0 top-full mt-1 z-30 bg-gray-900 border border-cyan-900/40 rounded shadow-lg"
+        >
+          <label
+            v-for="opt in _TAB_STATES[activeTab]" :key="opt.value"
+            class="flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-cyan-900/10 text-xs font-mono text-gray-300"
+          >
+            <input
+              type="checkbox"
+              :value="opt.value"
+              v-model="selectedStates"
+              class="accent-cyber-cyan"
+            />
             {{ opt.label }}
-          </option>
-        </select>
+          </label>
+          <div v-if="selectedStates.length" class="border-t border-cyan-900/30 px-3 py-1.5">
+            <button class="text-xs text-gray-600 hover:text-cyber-cyan font-cyber tracking-wide transition-colors" @click="selectedStates = []">Clear</button>
+          </div>
+        </div>
       </div>
 
       <div class="space-y-1">
@@ -581,37 +727,84 @@ onMounted(async () => {
       </div>
 
       <!-- Job table -->
-      <div class="flex-1 overflow-y-auto">
-        <table class="w-full text-sm border-collapse">
+      <div class="flex-1 overflow-y-auto" @click.self="sourcePopoverOpen = false; statePopoverOpen = false; colsPopoverOpen = false">
+        <table class="w-full text-sm border-collapse table-fixed">
           <thead class="sticky top-0 bg-gray-900 border-b border-cyan-900/40 z-10">
             <tr>
-              <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Title</th>
-              <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Company</th>
-              <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Score</th>
+              <th v-if="visibleCols.has('title')" :style="thStyle('title')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('title')" @click="toggleSort('title')">
+                Title{{ sortArrow('title') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'title')" @dblclick.stop="resetColWidth('title')"></span>
+              </th>
+              <th v-if="visibleCols.has('company')" :style="thStyle('company')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('company_name')" @click="toggleSort('company_name')">
+                Company{{ sortArrow('company_name') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'company')" @dblclick.stop="resetColWidth('company')"></span>
+              </th>
+              <th v-if="visibleCols.has('score')" :style="thStyle('score')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('score')" @click="toggleSort('score')">
+                Score{{ sortArrow('score') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'score')" @dblclick.stop="resetColWidth('score')"></span>
+              </th>
               <!-- Discovery columns -->
               <template v-if="showDiscoveryColumns">
-                <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Role Type</th>
-                <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">ATS</th>
-                <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Discovered</th>
+                <th v-if="visibleCols.has('role_type')" :style="thStyle('role_type')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('role_type')" @click="toggleSort('role_type')">
+                  Role Type{{ sortArrow('role_type') }}
+                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'role_type')" @dblclick.stop="resetColWidth('role_type')"></span>
+                </th>
+                <th v-if="visibleCols.has('ats')" :style="thStyle('ats')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('ats_type')" @click="toggleSort('ats_type')">
+                  ATS{{ sortArrow('ats_type') }}
+                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'ats')" @dblclick.stop="resetColWidth('ats')"></span>
+                </th>
+                <th v-if="visibleCols.has('discovered')" :style="thStyle('discovered')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('discovered_at')" @click="toggleSort('discovered_at')">
+                  Discovered{{ sortArrow('discovered_at') }}
+                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'discovered')" @dblclick.stop="resetColWidth('discovered')"></span>
+                </th>
               </template>
               <!-- Applied/active columns -->
               <template v-if="showAppliedColumns">
-                <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">State</th>
-                <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Email</th>
-                <th class="text-left px-4 py-3 text-xs text-gray-500 font-cyber font-medium tracking-widest uppercase">Submitted</th>
+                <th v-if="visibleCols.has('state')" :style="thStyle('state')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('status')" @click="toggleSort('status')">
+                  State{{ sortArrow('status') }}
+                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'state')" @dblclick.stop="resetColWidth('state')"></span>
+                </th>
+                <th v-if="visibleCols.has('email')" :style="thStyle('email')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('email_status')" @click="toggleSort('email_status')">
+                  Email{{ sortArrow('email_status') }}
+                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'email')" @dblclick.stop="resetColWidth('email')"></span>
+                </th>
+                <th v-if="visibleCols.has('submitted')" :style="thStyle('submitted')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('submitted_at')" @click="toggleSort('submitted_at')">
+                  Submitted{{ sortArrow('submitted_at') }}
+                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'submitted')" @dblclick.stop="resetColWidth('submitted')"></span>
+                </th>
               </template>
+              <!-- Columns toggle button -->
+              <th class="relative text-right px-2 py-3 w-24">
+                <button
+                  class="text-xs font-cyber tracking-wide px-2 py-1 rounded border transition-colors"
+                  :class="colsPopoverOpen ? 'border-cyber-cyan/60 text-cyber-cyan bg-cyber-cyan/5' : 'border-gray-700 text-gray-600 hover:border-gray-500 hover:text-gray-400'"
+                  @click.stop="colsPopoverOpen = !colsPopoverOpen; sourcePopoverOpen = false; statePopoverOpen = false"
+                >Columns</button>
+                <div
+                  v-if="colsPopoverOpen"
+                  class="absolute right-0 top-full mt-1 z-30 bg-gray-900 border border-cyan-900/40 rounded shadow-lg w-36"
+                >
+                  <label
+                    v-for="col in ALL_PIPELINE_COLS" :key="col"
+                    class="flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-cyan-900/10 text-xs font-mono text-gray-300"
+                  >
+                    <input type="checkbox" :checked="visibleCols.has(col)" @change="toggleCol(col)" class="accent-cyber-cyan" />
+                    {{ COL_LABELS[col] }}
+                  </label>
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody>
             <tr
-              v-for="job in jobs"
+              v-for="job in sortedJobs"
               :key="job.id"
               class="border-b border-cyan-900/20 hover:bg-cyan-900/10 cursor-pointer transition-colors"
               @click="openRow(job)"
             >
-              <td class="px-4 py-3 text-gray-100 max-w-[220px] truncate">{{ job.title }}</td>
-              <td class="px-4 py-3 text-gray-300 max-w-[150px] truncate font-cyber tracking-wide">{{ job.company_name }}</td>
-              <td class="px-4 py-3">
+              <td v-if="visibleCols.has('title')" class="px-4 py-3 text-gray-100 truncate">{{ job.title }}</td>
+              <td v-if="visibleCols.has('company')" class="px-4 py-3 text-gray-300 truncate font-cyber tracking-wide">{{ job.company_name }}</td>
+              <td v-if="visibleCols.has('score')" class="px-4 py-3">
                 <span
                   class="inline-block rounded px-2 py-0.5 text-xs font-mono font-semibold tabular-nums"
                   :class="scorePillClass(job.score)"
@@ -621,7 +814,7 @@ onMounted(async () => {
               </td>
               <!-- Discovery columns -->
               <template v-if="showDiscoveryColumns">
-                <td class="px-4 py-3">
+                <td v-if="visibleCols.has('role_type')" class="px-4 py-3">
                   <span
                     v-if="job.role_type && job.role_type !== 'unknown'"
                     class="inline-block rounded px-2 py-0.5 text-xs font-mono"
@@ -629,18 +822,18 @@ onMounted(async () => {
                   >{{ job.role_type.replace('_', ' ') }}</span>
                   <span v-else class="text-gray-700 text-xs font-mono">—</span>
                 </td>
-                <td class="px-4 py-3 text-gray-500 text-xs font-mono">{{ job.ats_type ?? '—' }}</td>
-                <td class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.discovered_at) }}</td>
+                <td v-if="visibleCols.has('ats')" class="px-4 py-3 text-gray-500 text-xs font-mono">{{ job.ats_type ?? '—' }}</td>
+                <td v-if="visibleCols.has('discovered')" class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.discovered_at) }}</td>
               </template>
               <!-- Applied/active columns -->
               <template v-if="showAppliedColumns">
-                <td class="px-4 py-3">
+                <td v-if="visibleCols.has('state')" class="px-4 py-3">
                   <span
                     class="inline-block rounded px-2 py-0.5 text-xs font-mono"
                     :class="stateBadgeClass(job.status)"
                   >{{ job.status }}</span>
                 </td>
-                <td class="px-4 py-3">
+                <td v-if="visibleCols.has('email')" class="px-4 py-3">
                   <span
                     v-if="job.email_status"
                     class="inline-block rounded px-2 py-0.5 text-xs font-mono"
@@ -648,12 +841,13 @@ onMounted(async () => {
                   >{{ job.email_status }}</span>
                   <span v-else class="text-gray-700 text-xs font-mono">—</span>
                 </td>
-                <td class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.discovered_at) }}</td>
+                <td v-if="visibleCols.has('submitted')" class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.submitted_at ?? null) }}</td>
               </template>
+              <td></td>
             </tr>
 
             <tr v-if="!loading && jobs.length === 0">
-              <td colspan="6" class="px-4 py-12 text-center text-gray-600 font-mono">No jobs found</td>
+              <td colspan="10" class="px-4 py-12 text-center text-gray-600 font-mono">No jobs found</td>
             </tr>
           </tbody>
         </table>

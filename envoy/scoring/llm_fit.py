@@ -15,6 +15,8 @@ import json
 import logging
 import re
 
+from envoy.llm.client import truncate_to_tokens
+
 logger = logging.getLogger("envoy.scoring.llm_fit")
 
 # Languages where scoring wrong (i.e. candidate doesn't have them) must be caught.
@@ -375,7 +377,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
     if len(desc) < _MIN_DESCRIPTION_LENGTH:
         return {**_FALLBACK, "reasoning": "skipped: description too short"}
 
-    desc_trimmed = desc[:_DESCRIPTION_CHAR_LIMIT]
+    desc_trimmed = truncate_to_tokens(desc)[:_DESCRIPTION_CHAR_LIMIT]
 
     # Build preference section
     prefs = preferences_to_words(weights) if weights else {}

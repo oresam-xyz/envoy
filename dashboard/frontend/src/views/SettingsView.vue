@@ -520,7 +520,7 @@ async function loadLlmCost() {
 // Target Companies
 // ------------------------------------------------------------------
 const targetCompanies = ref<TargetCompany[]>([])
-const tcAddForm = reactive({ name: '', domain: '', careers_url: '', ats_type: '', ats_token: '' })
+const tcAddForm = reactive({ name: '' })
 const tcAddLoading = ref(false)
 const tcDetectingId = ref<number | null>(null)
 
@@ -536,16 +536,10 @@ async function addTargetCompany() {
     const res = await fetch('/api/target-companies', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: tcAddForm.name.trim(),
-        domain: tcAddForm.domain.trim() || null,
-        careers_url: tcAddForm.careers_url.trim() || null,
-        ats_type: tcAddForm.ats_type || null,
-        ats_token: tcAddForm.ats_token.trim() || null,
-      }),
+      body: JSON.stringify({ name: tcAddForm.name.trim() }),
     })
     if (res.ok) {
-      Object.assign(tcAddForm, { name: '', domain: '', careers_url: '', ats_type: '', ats_token: '' })
+      tcAddForm.name = ''
       await loadTargetCompanies()
       showToast('Company added', 'success')
     }
@@ -578,7 +572,29 @@ async function redetectAts(company: TargetCompany) {
   }
 }
 
-onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadLlmCost(); loadTargetCompanies() })
+// ------------------------------------------------------------------
+// Gmail OAuth re-authentication
+// ------------------------------------------------------------------
+function startGmailAuth() {
+  window.location.href = '/api/oauth/gmail/start'
+}
+
+onMounted(() => {
+  loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadLlmCost(); loadTargetCompanies()
+
+  const params = new URLSearchParams(window.location.search)
+  const gmailAuth = params.get('gmail_auth')
+  if (gmailAuth === 'success') {
+    showToast('Gmail re-authenticated — refresh token saved', 'success')
+    activeTab.value = 'credentials'
+    window.history.replaceState({}, '', window.location.pathname)
+  } else if (gmailAuth === 'error') {
+    const reason = params.get('reason') ?? 'unknown error'
+    showToast(`Gmail auth failed: ${reason}`, 'error')
+    activeTab.value = 'credentials'
+    window.history.replaceState({}, '', window.location.pathname)
+  }
+})
 </script>
 
 <template>
@@ -766,37 +782,12 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
           <p class="text-xs text-gray-500 leading-relaxed">Pin companies to monitor directly. Greenhouse, Lever, and SmartRecruiters boards are fetched automatically on the next discovery run.</p>
 
           <!-- Add form -->
-          <div class="grid grid-cols-2 gap-3">
+          <div class="flex gap-3">
             <input
               v-model="tcAddForm.name"
-              placeholder="Company name *"
-              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
-            />
-            <input
-              v-model="tcAddForm.domain"
-              placeholder="Domain (e.g. stripe.com)"
-              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
-            />
-          </div>
-          <input
-            v-model="tcAddForm.careers_url"
-            placeholder="Careers URL — triggers ATS auto-detection"
-            class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
-          />
-          <div class="grid grid-cols-2 gap-3">
-            <select
-              v-model="tcAddForm.ats_type"
-              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 focus:outline-none focus:border-cyber-cyan/60 w-full"
-            >
-              <option value="">ATS type (auto-detect)</option>
-              <option value="greenhouse">Greenhouse</option>
-              <option value="lever">Lever</option>
-              <option value="smartrecruiters">SmartRecruiters</option>
-            </select>
-            <input
-              v-model="tcAddForm.ats_token"
-              placeholder="Board token / slug (optional override)"
-              class="bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60 w-full"
+              placeholder="Company name"
+              @keyup.enter="addTargetCompany"
+              class="flex-1 bg-gray-900 border border-gray-700 rounded px-3 py-1.5 text-sm text-gray-200 placeholder-gray-600 focus:outline-none focus:border-cyber-cyan/60"
             />
           </div>
           <button
@@ -1220,6 +1211,21 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
         </div>
 
         <template v-else>
+          <!-- Gmail OAuth re-authentication -->
+          <div class="mb-6 border border-gray-800 rounded p-4">
+            <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">Gmail Actions</h3>
+            <div class="flex items-center gap-4">
+              <button type="button" class="cred-btn-save" @click="startGmailAuth">
+                Re-authenticate Gmail
+              </button>
+              <span class="text-xs text-gray-500 font-mono">
+                Opens Google OAuth consent and stores a new refresh token.
+                Requires <code class="text-cyber-cyan">http://localhost:8000/api/oauth/gmail/callback</code>
+                to be an authorized redirect URI in your Google Cloud Console OAuth app.
+              </span>
+            </div>
+          </div>
+
           <div v-for="(entries, category) in credentialsByCategory" :key="category" class="mb-6">
             <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">{{ category }}</h3>
             <div v-for="entry in entries" :key="entry.key" class="cred-row">
@@ -1270,6 +1276,7 @@ onMounted(() => { loadSettings(); loadCredentials(); loadBidBudgets(); loadSourc
               </div>
             </div>
           </div>
+
         </template>
       </div>
 

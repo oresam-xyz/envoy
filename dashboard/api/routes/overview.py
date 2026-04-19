@@ -350,7 +350,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
             }
             for r in rows
             if r["source"] not in _disabled_sources
-        ]
+        ][:10]
     except Exception:
         pass
 
@@ -435,7 +435,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         disqualifier_hit_rates = [
             {"signal": k, "count": v, "pct": round(v / total_disq, 4)}
             for k, v in sorted(signal_counts.items(), key=lambda x: -x[1])
-        ]
+        ][:5]
     except Exception:
         pass
 

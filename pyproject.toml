@@ -19,6 +19,7 @@ dependencies = [
     "striprtf>=0.0.26",
     "beautifulsoup4>=4.12",
     "ddgs>=9.0.0",
+    "tiktoken>=0.7",
 ]
 
 [project.optional-dependencies]
@@ -36,6 +37,7 @@ email = [
     "google-api-python-client>=2.100",
     "google-auth>=2.20",
     "google-auth-httplib2>=0.2",
+    "google-auth-oauthlib>=1.0",
 ]
 mcp = [
     "mcp[cli]>=1.0",

@@ -27,6 +27,18 @@ import subprocess
 import time
 from datetime import datetime, timezone, timedelta
 
+import tiktoken as _tiktoken
+
+_TOKENISER = _tiktoken.get_encoding("cl100k_base")
+
+
+def truncate_to_tokens(text: str, max_tokens: int = 10_000) -> str:
+    """Cap text to max_tokens (cl100k_base). No-op for normal JDs; guards against pathological inputs."""
+    tokens = _TOKENISER.encode(text)
+    if len(tokens) <= max_tokens:
+        return text
+    return _TOKENISER.decode(tokens[:max_tokens])
+
 logger = logging.getLogger("envoy.llm.client")
 
 # ---------------------------------------------------------------------------

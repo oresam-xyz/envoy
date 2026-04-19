@@ -164,7 +164,7 @@ class _CacheMixin:
         ).fetchone()
 
         recent = self._conn.execute(
-            "SELECT id, started_at, completed_at, status, errors_json, summary_json, stage_timings_json "
+            "SELECT id, started_at, completed_at, status, errors_json, summary_json, stage_timings_json, steps_json "
             "FROM orchestrator_runs ORDER BY started_at DESC LIMIT 20"
         ).fetchall()
 

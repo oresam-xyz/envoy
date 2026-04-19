@@ -23,6 +23,7 @@ from envoy.email.classifier import EmailClassifier
 from envoy.email.gmail_client import GmailClient, GmailClientError
 from envoy.email.inbound_parser import InboundOutreachParser, extract_document_text
 from envoy.email.notifier import DiscordNotifier
+from envoy.discovery.dedup import compute_dedup_hash
 from envoy.email.outreach_reply_drafter import OutreachReplyDrafter
 
 if TYPE_CHECKING:
@@ -915,44 +916,65 @@ class EmailMonitor:
         # --- Step 4: draft reply ---
         draft = self._inbound_parser.generate_reply(parsed, extracted, tier)
 
-        # --- Step 5: create job record ---
+        # --- Step 5: create job record (deduplicated) ---
         _, sender_email = parseaddr(parsed.get("sender") or "")
         sender_email = sender_email.lower() or (parsed.get("sender") or "")[:200]
 
         role_title = extracted.get("role_title") or "Inbound Opportunity"
         company = extracted.get("company")
 
-        try:
-            job_id = self._db.upsert_job(
-                source="inbound_email",
-                external_id=f"inbound_{parsed['message_id']}",
-                title=role_title,
-                company=company,
-                location=extracted.get("location"),
-                remote=bool(extracted.get("remote")),
-                ats_type="inbound_email",
-                salary_min=extracted.get("salary_min"),
-                salary_max=extracted.get("salary_max"),
-                salary_currency=extracted.get("currency"),
-                description=parsed.get("body", "")[:5000],
-                raw_json={
-                    "inbound": True,
-                    "sender": parsed.get("sender"),
-                    "message_id": parsed["message_id"],
-                    "tier": tier,
-                    "tech_stack": extracted.get("tech_stack", []),
-                    "notes": extracted.get("notes", ""),
-                },
-                via_inbound_email=True,
-                inbound_sender=sender_email,
-            )
-        except Exception as exc:
-            logger.warning(
-                "Failed to upsert inbound job: %s",
-                exc,
+        # Dedup: inbound emails about the same role must not create extra job rows.
+        # Check by hash first (catches prior inbound jobs), then by company+title
+        # (catches manually-entered jobs and cross-source rows with no hash set).
+        dedup_hash = compute_dedup_hash(company or "", role_title, "")
+        existing_job = self._db.get_job_by_dedup_hash(dedup_hash)
+        if existing_job is None and company:
+            existing_job = self._db.get_job_by_company_title(company, role_title)
+
+        if existing_job is not None:
+            job_id = existing_job["id"]
+            logger.info(
+                "Inbound email matched existing job %d (%s @ %s) — reusing, no new row",
+                job_id,
+                role_title,
+                company,
                 extra={"phase": "email_monitor", "action": "inbound_outreach"},
             )
-            return "unknown"
+        else:
+            try:
+                job_id = self._db.upsert_job(
+                    source="inbound_email",
+                    external_id=f"inbound_{parsed['message_id']}",
+                    title=role_title,
+                    company=company,
+                    location=extracted.get("location"),
+                    remote=bool(extracted.get("remote")),
+                    ats_type="inbound_email",
+                    salary_min=extracted.get("salary_min"),
+                    salary_max=extracted.get("salary_max"),
+                    salary_currency=extracted.get("currency"),
+                    description=parsed.get("body", "")[:5000],
+                    raw_json={
+                        "inbound": True,
+                        "sender": parsed.get("sender"),
+                        "message_id": parsed["message_id"],
+                        "tier": tier,
+                        "tech_stack": extracted.get("tech_stack", []),
+                        "notes": extracted.get("notes", ""),
+                    },
+                    via_inbound_email=True,
+                    inbound_sender=sender_email,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to upsert inbound job: %s",
+                    exc,
+                    extra={"phase": "email_monitor", "action": "inbound_outreach"},
+                )
+                return "unknown"
+            # Store the hash so subsequent emails about this role are caught by
+            # the fast hash path rather than falling through to the title scan.
+            self._db.update_job_dedup_hash(job_id, dedup_hash, None)
 
         # --- Step 6: review queue item ---
         original_subject = (parsed.get("subject") or "").strip()

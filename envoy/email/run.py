@@ -73,6 +73,26 @@ def poll_email(config: AppConfig, db: DatabaseTracker) -> list[dict]:
             exc,
             extra={"phase": "email", "action": "init_error"},
         )
+        missing = any(
+            credentials_store.get(k) is None
+            for k in ("gmail_client_id", "gmail_client_secret", "gmail_refresh_token")
+        )
+        alert_key = "gmail_auth_missing" if missing else "gmail_auth_invalid"
+        message = (
+            "Gmail credentials not set: gmail_client_id, gmail_client_secret, "
+            "or gmail_refresh_token is missing."
+            if missing
+            else f"Gmail authentication failed: {exc}"
+        )
+        if db.get_pending_system_alert(alert_key) is None:
+            db.create_review_item(
+                "system_alert",
+                {
+                    "alert_key": alert_key,
+                    "message": message,
+                    "action": "Re-authenticate Gmail in Settings → Credentials",
+                },
+            )
         return []
 
     try:

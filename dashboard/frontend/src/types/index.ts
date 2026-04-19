@@ -90,6 +90,7 @@ export interface JobSummary {
   role_type: string
   day_rate: number | null
   email_status: string | null
+  submitted_at: string | null
 }
 
 export interface SignalResult {
@@ -353,7 +354,7 @@ export interface ScoringWeights {
 
 export interface ReviewItem {
   id: number
-  type: 'outreach_draft' | 'inbound_reply' | 'interview_slot' | 'session_expired'
+  type: 'outreach_draft' | 'inbound_reply' | 'interview_slot' | 'session_expired' | 'system_alert'
   entity_id: number | null
   entity_table: string | null
   payload_original: Record<string, unknown>
@@ -394,6 +395,7 @@ export type QueueItemKind =
   | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)
   | 'unknown_ats'      // UnknownAtsApp (state: unknown_ats — CJ third-party redirect)
   | 'outreach_bounced' // ReviewItem.type === 'outreach_bounced'
+  | 'system_alert'     // ReviewItem.type === 'system_alert'
 
 export interface QueueItem {
   key: string        // "review_1" | "blocked_5" | "approval_7" | "email_3"

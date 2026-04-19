@@ -40,6 +40,10 @@ _NOTIFY_MAP: dict[str, tuple[str, str, bool]] = {
     "submitted":          ("✈️", "Application Submitted", False),
     # Application runner — ATS blocked during submission
     "ats_blocked":        ("🚫", "ATS Blocked",           False),
+    # Application runner — adapter.submit() returned success=False or raised
+    "submit_failed":      ("❌", "Submit Failed",         False),
+    # Application runner — platform temporarily unavailable
+    "submit_maintenance": ("🔧", "Platform Maintenance",  False),
     # Phase 11a — inbound recruiter outreach tiers
     "inbound_referred":    ("🎯", "Inbound — Referred",     True),
     "inbound_high_intent": ("📨", "Inbound — High Intent",  False),

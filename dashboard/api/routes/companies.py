@@ -60,6 +60,9 @@ def _summary(row, job_count: int) -> dict[str, Any]:
     }
 
 
+_COMPANY_SORT_COLS = {"name", "last_refreshed", "company_match_score"}
+
+
 @router.get("")
 async def list_companies(
     page: int = Query(1, ge=1),
@@ -68,6 +71,9 @@ async def list_companies(
     min_rating: float | None = None,
     source_type: str | None = None,
     has_signals: str | None = None,
+    sort_by: str = Query("company_match_score"),
+    sort_dir: str = Query("desc"),
+    enriched: str | None = None,
     db: DatabaseTracker = Depends(get_db),
 ):
     conn = db._conn
@@ -107,6 +113,14 @@ async def list_companies(
         conditions.append(
             "(c.risk_signals IS NULL OR c.risk_signals = '[]' OR c.risk_signals = 'null')"
         )
+    if enriched == "yes":
+        conditions.append("c.last_refreshed IS NOT NULL")
+    elif enriched == "no":
+        conditions.append("c.last_refreshed IS NULL")
+
+    sort_col = sort_by if sort_by in _COMPANY_SORT_COLS else "company_match_score"
+    direction = "ASC" if sort_dir.lower() == "asc" else "DESC"
+    order_clause = f"ORDER BY c.{sort_col} {direction} NULLS LAST"
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
@@ -123,7 +137,7 @@ async def list_companies(
                (SELECT COUNT(*) FROM jobs WHERE company_id = c.id AND source = 'outreach') AS outreach_job_count
         FROM companies c
         {where}
-        ORDER BY c.company_match_score DESC NULLS LAST, c.name ASC
+        {order_clause}
         LIMIT ? OFFSET ?
         """,
         params + [per_page, offset],

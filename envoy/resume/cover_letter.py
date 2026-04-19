@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
     from envoy.llm.client import LLMClient
 
+from envoy.llm.client import truncate_to_tokens
+
 logger = logging.getLogger("envoy.resume.cover_letter")
 
 _BANNED = [
@@ -89,7 +91,7 @@ def generate_cover_letter(
     """
     job_title = job.get("title", "")
     company_name = job.get("company") or job.get("company_name") or ""
-    job_desc_excerpt = (job.get("description") or "")[:2500]
+    job_desc_excerpt = truncate_to_tokens(job.get("description") or "")[:2500]
 
     # Use local grader when available; fall back to main llm
     _grader = grader_llm or llm
@@ -478,7 +480,7 @@ def generate_freelance_proposal(
     platform_label = _PLATFORM_LABELS.get(job.get("source") or "", "a freelance platform")
 
     # Use a larger excerpt so requirements and embedded questions are visible to the LLM.
-    job_desc_excerpt = (job.get("description") or "")[:1500]
+    job_desc_excerpt = truncate_to_tokens(job.get("description") or "")[:1500]
     brief_questions = _extract_brief_questions(job_desc_excerpt)
 
     first_name = profile.preferred_name or profile.first_name or "Sam"

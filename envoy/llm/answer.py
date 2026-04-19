@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from envoy.candidate.profile import CandidateProfile
     from envoy.llm.client import LLMClient
 
+from envoy.llm.client import truncate_to_tokens
+
 logger = logging.getLogger("envoy.llm.answer")
 
 # Banned words and surgical replacements — kept in sync with cover_letter.py.
@@ -127,7 +129,7 @@ def generate_answer(
     """
     company = job.get("company") or "the company"
     title = job.get("title") or "this role"
-    description_excerpt = (job.get("description") or "")[:800]
+    description_excerpt = truncate_to_tokens(job.get("description") or "")[:800]
 
     # Only include profile fields that are actually set — omitting a field
     # is safer than passing "not specified", which can prompt hallucination.

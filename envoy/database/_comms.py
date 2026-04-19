@@ -213,6 +213,16 @@ class _CommsMixin:
         )
         self._conn.commit()
 
+    def get_pending_system_alert(self, alert_key: str) -> sqlite3.Row | None:
+        """Return an existing pending system_alert with this alert_key, or None."""
+        return self._conn.execute(
+            """SELECT id FROM review_queue
+                WHERE type = 'system_alert' AND status = 'pending'
+                  AND json_extract(payload_original, '$.alert_key') = ?
+                LIMIT 1""",
+            (alert_key,),
+        ).fetchone()
+
     # ------------------------------------------------------------------
     # Outreach log
     # ------------------------------------------------------------------

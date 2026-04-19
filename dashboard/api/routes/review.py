@@ -110,6 +110,9 @@ async def approve_item(
                     status_code=400,
                     detail="Cannot retry — no blocked_from_state recorded for this application",
                 )
+    elif item_type == "system_alert":
+        db.resolve_review_item(review_id, "resolved")
+        return {"ok": True}
 
     db.resolve_review_item(review_id, "approved")
     return {"ok": True}
