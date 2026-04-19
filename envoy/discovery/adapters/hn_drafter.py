@@ -344,7 +344,7 @@ def _tailor_cv_for_job(
             return None
         job = dict(job_row)
 
-        portfolio_items = db.get_portfolio_items() or []
+        portfolio_items = [dict(r) for r in db.get_portfolio_items() or []]
         selected_projects = select_projects(portfolio_items, job, llm)
 
         tailored = tailor(structured_resume, job, None, selected_projects, llm)

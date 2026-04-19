@@ -316,7 +316,7 @@ class Orchestrator:
             self._db,
             candidate,
             self._adapters,
-            None,
+            self._llm,
             self._notifier,
             config=self._config.limits,
         )
@@ -614,7 +614,7 @@ class Orchestrator:
                         self._db,
                         candidate,
                         self._adapters,
-                        None,   # llm_client: Phase 12 — LLM prep goes through MCP
+                        self._llm,
                         self._notifier,
                         config=self._config.limits,
                         grader_llm_client=None,
@@ -701,7 +701,7 @@ class Orchestrator:
             self._db,
             candidate,
             self._adapters,
-            None,   # llm_client: Phase 12 — LLM prep goes through MCP
+            self._llm,
             self._notifier,
             config=self._config.limits,
             grader_llm_client=None,
@@ -743,7 +743,7 @@ class Orchestrator:
             self._db,
             candidate,
             self._adapters,
-            None,   # llm_client: Phase 12 — LLM prep goes through MCP
+            self._llm,
             self._notifier,
             config=self._config.limits,
             grader_llm_client=None,
