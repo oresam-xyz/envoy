@@ -190,7 +190,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
     # Unknown ATS — no adapter matched apply_url
     unknown_ats_rows = conn.execute(
         """
-        SELECT a.id, a.job_id,
+        SELECT a.id, a.job_id, a.notes,
                j.title AS job_title,
                COALESCE(c.name, j.company) AS company_name,
                j.apply_url, j.score
@@ -202,6 +202,11 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
         """
     ).fetchall()
 
+    def _parse_redirect_domain(notes: str | None) -> str | None:
+        if notes and notes.startswith("cj_redirect:"):
+            return notes.split(":", 1)[1]
+        return None
+
     unknown_ats = [
         {
             "id": r["id"],
@@ -210,6 +215,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
             "company_name": r["company_name"],
             "apply_url": r["apply_url"],
             "score": r["score"],
+            "redirect_domain": _parse_redirect_domain(r["notes"]),
         }
         for r in unknown_ats_rows
     ]
@@ -435,6 +441,134 @@ async def reject_application(
         )
         conn.commit()
     return {"state": "rejected"}
+
+
+# ------------------------------------------------------------------
+# POST /api/applications/{id}/state  (manual state override)
+# ------------------------------------------------------------------
+
+class SetStateBody(BaseModel):
+    new_state: str
+    notes: str | None = None
+
+
+@router.post("/{app_id}/state")
+async def set_application_state(
+    app_id: int,
+    body: SetStateBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Force-set an application to any valid state, bypassing the DAG.
+
+    Used for manual corrections from the dashboard. Writes to status_history.
+    """
+    row = db._conn.execute(
+        "SELECT id FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    try:
+        db.force_application_state(app_id, body.new_state, body.notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"id": app_id, "state": body.new_state}
+
+
+# ------------------------------------------------------------------
+# Interview rounds CRUD  /api/applications/{id}/interview-rounds
+# ------------------------------------------------------------------
+
+class InterviewRoundBody(BaseModel):
+    round_number: int = 1
+    interview_type: str | None = None
+    scheduled_at: str | None = None
+    interviewer_name: str | None = None
+    interviewer_role: str | None = None
+    status: str = "scheduled"
+    outcome: str | None = None
+    feedback: str | None = None
+
+
+def _round_to_dict(row: Any) -> dict:
+    return {
+        "id": row["id"],
+        "application_id": row["application_id"],
+        "round_number": row["round_number"],
+        "interview_type": row["interview_type"],
+        "scheduled_at": row["scheduled_at"],
+        "interviewer_name": row["interviewer_name"],
+        "interviewer_role": row["interviewer_role"],
+        "status": row["status"],
+        "outcome": row["outcome"],
+        "feedback": row["feedback"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+@router.get("/{app_id}/interview-rounds")
+async def list_interview_rounds(app_id: int, db: DatabaseTracker = Depends(get_db)):
+    row = db._conn.execute(
+        "SELECT id FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    rounds = db.get_interview_rounds(app_id)
+    return [_round_to_dict(r) for r in rounds]
+
+
+@router.post("/{app_id}/interview-rounds")
+async def create_interview_round(
+    app_id: int,
+    body: InterviewRoundBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    row = db._conn.execute(
+        "SELECT id FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    round_id = db.save_interview_round(app_id, body.model_dump())
+    created = db._conn.execute(
+        "SELECT * FROM interview_rounds WHERE id = ?", (round_id,)
+    ).fetchone()
+    return _round_to_dict(created)
+
+
+@router.put("/{app_id}/interview-rounds/{round_id}")
+async def update_interview_round(
+    app_id: int,
+    round_id: int,
+    body: InterviewRoundBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    row = db._conn.execute(
+        "SELECT id FROM interview_rounds WHERE id = ? AND application_id = ?",
+        (round_id, app_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Interview round not found")
+    db.update_interview_round(round_id, body.model_dump(exclude_unset=True))
+    updated = db._conn.execute(
+        "SELECT * FROM interview_rounds WHERE id = ?", (round_id,)
+    ).fetchone()
+    return _round_to_dict(updated)
+
+
+@router.delete("/{app_id}/interview-rounds/{round_id}")
+async def delete_interview_round(
+    app_id: int,
+    round_id: int,
+    db: DatabaseTracker = Depends(get_db),
+):
+    row = db._conn.execute(
+        "SELECT id FROM interview_rounds WHERE id = ? AND application_id = ?",
+        (round_id, app_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Interview round not found")
+    db.delete_interview_round(round_id)
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------

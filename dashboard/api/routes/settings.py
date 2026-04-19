@@ -465,6 +465,7 @@ def _delete_applications(conn: sqlite3.Connection) -> dict[str, int]:
         "email_log",           # FK → applications
         "outreach_log",        # FK → review_queue
         "review_queue",
+        "interview_rounds",    # FK → applications
         "blocked_questions",   # FK → applications + jobs
         "applications",        # → status_history cascades
         "orchestrator_runs",

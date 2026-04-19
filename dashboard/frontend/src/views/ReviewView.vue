@@ -2,26 +2,64 @@
 import { ref, computed, onMounted } from 'vue'
 import type {
   QueueItem, QueueItemKind,
-  ReviewItem, BlockedApplication, PendingApprovalApp, EmailLog,
+  ReviewItem, BlockedApplication, PendingApprovalApp, UnknownAtsApp, EmailLog,
 } from '../types/index'
 import { useOverviewStore } from '../stores/overview'
 
 const overviewStore = useOverviewStore()
 
 // ── Raw data stores (one per source) ─────────────────────────────
-const reviewItems  = ref<ReviewItem[]>([])
-const blockedApps  = ref<BlockedApplication[]>([])
-const pendingApps  = ref<PendingApprovalApp[]>([])
-const emailItems   = ref<EmailLog[]>([])
+const reviewItems    = ref<ReviewItem[]>([])
+const blockedApps    = ref<BlockedApplication[]>([])
+const pendingApps    = ref<PendingApprovalApp[]>([])
+const unknownAtsApps = ref<UnknownAtsApp[]>([])
+const emailItems     = ref<EmailLog[]>([])
 
 const loading = ref(true)
 const error   = ref<string | null>(null)
 
 // ── Cast helpers (type-safe panel access) ─────────────────────────
-function asReview(item: QueueItem)  { return item.data as ReviewItem }
-function asBlocked(item: QueueItem) { return item.data as BlockedApplication }
-function asPending(item: QueueItem) { return item.data as PendingApprovalApp }
-function asEmail(item: QueueItem)   { return item.data as EmailLog }
+function asReview(item: QueueItem)      { return item.data as ReviewItem }
+function asBlocked(item: QueueItem)     { return item.data as BlockedApplication }
+function asPending(item: QueueItem)     { return item.data as PendingApprovalApp }
+function asUnknownAts(item: QueueItem)  { return item.data as UnknownAtsApp }
+
+function atsNameFromDomain(domain: string | null): string {
+  if (!domain) return 'Unknown ATS'
+  const h = domain.toLowerCase().replace(/^www\./, '')
+  if (h.endsWith('.workday.com') || h.endsWith('.myworkdayjobs.com')) return 'Workday'
+  if (h === 'boards.greenhouse.io' || h.endsWith('.greenhouse.io')) return 'Greenhouse'
+  if (h === 'jobs.lever.co' || h.endsWith('.lever.co')) return 'Lever'
+  if (h === 'jobs.smartrecruiters.com' || h === 'careers.smartrecruiters.com') return 'SmartRecruiters'
+  if (h.includes('taleo.net')) return 'Taleo'
+  if (h.includes('icims.com')) return 'iCIMS'
+  if (h.includes('jobvite.com')) return 'Jobvite'
+  if (h.includes('ashbyhq.com')) return 'Ashby'
+  if (h.includes('dover.com')) return 'Dover'
+  if (h.includes('breezy.hr')) return 'Breezy HR'
+  if (h.includes('workable.com')) return 'Workable'
+  if (h.includes('recruitee.com')) return 'Recruitee'
+  if (h.includes('teamtailor.com')) return 'Teamtailor'
+  if (h.includes('pinpointhq.com')) return 'Pinpoint'
+  if (h.includes('bamboohr.com')) return 'BambooHR'
+  if (h.includes('personio.com') || h.includes('personio.de')) return 'Personio'
+  if (h.includes('rippling.com')) return 'Rippling'
+  if (h.includes('successfactors.com')) return 'SAP SuccessFactors'
+  if (h.includes('oracle.com') || h.includes('oraclecloud.com')) return 'Oracle HCM'
+  if (h.includes('adp.com')) return 'ADP'
+  if (h.includes('paylocity.com')) return 'Paylocity'
+  if (h.includes('paycom.com')) return 'Paycom'
+  if (h.includes('cornerstone')) return 'Cornerstone'
+  if (h.includes('indeed.com')) return 'Indeed'
+  if (h.includes('linkedin.com')) return 'LinkedIn'
+  if (h.includes('jazzhr.com')) return 'JazzHR'
+  if (h.includes('fountainhq.com')) return 'Fountain'
+  if (h.includes('comeet.com')) return 'Comeet'
+  if (h.includes('simplify.hr')) return 'Simplify HR'
+  if (h.includes('hireresolve')) return 'Hire Resolve'
+  return domain
+}
+function asEmail(item: QueueItem)       { return item.data as EmailLog }
 
 function isDraft(item: QueueItem)   { return item.kind === 'outreach_draft' || item.kind === 'inbound_reply' }
 
@@ -35,6 +73,8 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   blocked_app:     'Missing Answer',
   pending_approval:'Pending Approval',
   attention_email: 'Email',
+  unknown_ats:       'New ATS Needed',
+  outreach_bounced:  'Bounced',
 }
 
 const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
@@ -42,7 +82,8 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
   inbound_reply:    'inbound_reply',
   interview_slot:   'interview_slot',
   session_expired:  'session_expired',
-  ats_blocked:      'ats_blocked',
+  ats_blocked:       'ats_blocked',
+  outreach_bounced:  'outreach_bounced',
 }
 
 function mapReviewItem(r: ReviewItem): QueueItem {
@@ -52,12 +93,16 @@ function mapReviewItem(r: ReviewItem): QueueItem {
     ? String(p?.board ?? 'Unknown board')
     : r.type === 'ats_blocked'
       ? String(p?.board ?? 'Unknown ATS')
-      : (p?.company_name as string ?? `#${r.entity_id}`)
+      : r.type === 'outreach_bounced'
+        ? String(p?.company_name ?? `#${r.entity_id}`)
+        : (p?.company_name as string ?? `#${r.entity_id}`)
   const subtitle = r.type === 'session_expired'
     ? 'Session expired — re-login required'
     : r.type === 'ats_blocked'
       ? 'Bot detection — resolve in Chrome'
-      : (p?.to as string ?? '')
+      : r.type === 'outreach_bounced'
+        ? `Delivery failed — ${String(p?.contact_email ?? '')}`
+        : (p?.to as string ?? '')
   return {
     key:       `review_${r.id}`,
     kind,
@@ -105,16 +150,30 @@ function mapEmailLog(e: EmailLog): QueueItem {
   }
 }
 
+function mapUnknownAts(u: UnknownAtsApp): QueueItem {
+  return {
+    key:       `unknown_ats_${u.id}`,
+    kind:      'unknown_ats',
+    title:     u.job_title,
+    subtitle:  u.redirect_domain ? `→ ${u.redirect_domain}` : u.company_name,
+    timestamp: new Date().toISOString(),
+    badge:     KIND_BADGE.unknown_ats,
+    data:      u,
+  }
+}
+
 // ── Kind priority (lower = shown first) ──────────────────────────
 const KIND_PRIORITY: Record<QueueItemKind, number> = {
   pending_approval: 0,
   blocked_app:      1,
   session_expired:  1,
   ats_blocked:      1,
-  attention_email:  2,
-  outreach_draft:   3,
-  inbound_reply:    3,
-  interview_slot:   3,
+  unknown_ats:      2,
+  attention_email:  3,
+  outreach_draft:   4,
+  inbound_reply:    4,
+  interview_slot:    4,
+  outreach_bounced:  2,
 }
 
 // ── Merged, sorted, filtered, paged list ─────────────────────────
@@ -127,6 +186,7 @@ const allItems = computed<QueueItem[]>(() => {
     ...reviewItems.value.map(mapReviewItem),
     ...blockedApps.value.map(mapBlockedApp),
     ...pendingApps.value.map(mapPendingApp),
+    ...unknownAtsApps.value.map(mapUnknownAts),
     ...emailItems.value.map(mapEmailLog),
   ]
   items.sort((a, b) => {
@@ -168,8 +228,9 @@ async function fetchBlocked() {
     const r = await fetch('/api/applications/blocked')
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     const data = await r.json()
-    blockedApps.value = data.blocked ?? []
-    pendingApps.value = data.pending_approval ?? []
+    blockedApps.value    = data.blocked ?? []
+    pendingApps.value    = data.pending_approval ?? []
+    unknownAtsApps.value = data.unknown_ats ?? []
   } catch { /* non-fatal */ }
 }
 
@@ -420,6 +481,27 @@ async function rejectPending(item: QueueItem) {
   }
 }
 
+async function dismissUnknownAts(item: QueueItem) {
+  actionPending.value = true
+  try {
+    const u = asUnknownAts(item)
+    const res = await fetch(`/api/applications/${u.id}/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    showToast('Dismissed')
+    closePanel()
+    await fetchBlocked()
+    overviewStore.fetch()
+  } catch (e: unknown) {
+    showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    actionPending.value = false
+  }
+}
+
 // ── Email actions ─────────────────────────────────────────────────
 async function dismissEmail(item: QueueItem) {
   const e = asEmail(item)
@@ -436,10 +518,12 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   blocked_app:      'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   session_expired:  'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   ats_blocked:      'color:#e040fb;border-color:rgba(224,64,251,0.4)',
+  unknown_ats:      'color:#ff6d00;border-color:rgba(255,109,0,0.4)',
   attention_email:  'color:#e040fb;border-color:rgba(224,64,251,0.25)',
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
-  interview_slot:   'color:#888;border-color:rgba(136,136,136,0.4)',
+  interview_slot:    'color:#888;border-color:rgba(136,136,136,0.4)',
+  outreach_bounced:  'color:#ff6d00;border-color:rgba(255,109,0,0.4)',
 }
 
 function relTime(iso: string): string {
@@ -497,11 +581,13 @@ onMounted(fetchAll)
             <option value="pending_approval">Pending Approval</option>
             <option value="blocked_app">Missing Answer</option>
             <option value="ats_blocked">ATS Blocked</option>
+            <option value="unknown_ats">New ATS Needed</option>
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
             <option value="inbound_reply">Inbound Reply</option>
             <option value="session_expired">Session Expired</option>
             <option value="interview_slot">Interview Slot</option>
+            <option value="outreach_bounced">Bounced</option>
           </select>
           <button
             @click="fetchAll"
@@ -865,6 +951,57 @@ onMounted(fetchAll)
             </div>
           </template>
 
+          <!-- ── outreach_bounced ─────────────────────────────── -->
+          <template v-else-if="selected.kind === 'outreach_bounced'">
+            <div>
+              <div class="font-cyber" style="color:#ff6d00;">📭 Delivery Failed</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ (asReview(selected).payload_original as any).company_name }}
+              </div>
+            </div>
+            <div>
+              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
+                The outreach email to
+                <strong style="color:#fff;">{{ (asReview(selected).payload_original as any).contact_email }}</strong>
+                could not be delivered. Google will retry for a limited time, then send a permanent failure notice.
+              </p>
+              <p class="text-xs font-mono mt-3" style="color:#666;">
+                Consider finding an alternative contact address, then dismiss this item.
+              </p>
+            </div>
+          </template>
+
+          <!-- ── unknown_ats ───────────────────────────────────── -->
+          <template v-else-if="selected.kind === 'unknown_ats'">
+            <div>
+              <div class="font-cyber" style="color:#ff6d00;">🔧 New ATS Needed</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ asUnknownAts(selected).company_name }}
+              </div>
+            </div>
+            <div>
+              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
+                CareerJunction redirected this application to an external ATS that we don't have an adapter for yet.
+              </p>
+              <div v-if="asUnknownAts(selected).redirect_domain" class="mt-3 px-3 py-2 rounded font-mono" style="background:rgba(255,109,0,0.08);border:1px solid rgba(255,109,0,0.3);color:#ff6d00;">
+                <div class="text-sm font-bold">{{ atsNameFromDomain(asUnknownAts(selected).redirect_domain) }}</div>
+                <div class="text-xs mt-0.5 opacity-60">{{ asUnknownAts(selected).redirect_domain }}</div>
+              </div>
+              <p class="text-xs font-mono mt-3" style="color:#666;">
+                Implement a new ATS adapter for this domain to enable auto-submit, then dismiss this item.
+              </p>
+            </div>
+            <div>
+              <a
+                :href="asUnknownAts(selected).apply_url"
+                target="_blank"
+                rel="noopener"
+                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors"
+                style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
+              >Open CJ apply link ↗</a>
+            </div>
+          </template>
+
           <!-- ── ats_blocked ────────────────────────────────────── -->
           <template v-else-if="selected.kind === 'ats_blocked'">
             <div>
@@ -949,6 +1086,16 @@ onMounted(fetchAll)
             </div>
           </template>
 
+          <!-- unknown_ats action -->
+          <template v-else-if="selected.kind === 'unknown_ats'">
+            <button
+              @click="dismissUnknownAts(selected)"
+              :disabled="actionPending"
+              class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+              style="background:rgba(255,109,0,0.1);color:#ff6d00;border:1px solid rgba(255,109,0,0.4);"
+            >{{ actionPending ? '…' : 'DISMISS' }}</button>
+          </template>
+
           <!-- attention_email action -->
           <template v-else-if="selected.kind === 'attention_email'">
             <button
@@ -987,7 +1134,7 @@ onMounted(fetchAll)
           </template>
 
           <!-- resolved review item -->
-          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked'].includes(selected.kind)">
+          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','outreach_bounced'].includes(selected.kind)">
             <span
               class="text-xs font-mono uppercase tracking-widest"
               :class="asReview(selected).status === 'approved' ? 'text-cyber-green' : 'text-gray-500'"

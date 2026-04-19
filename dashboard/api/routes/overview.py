@@ -222,7 +222,14 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         _xp,
     ).fetchone()[0]
     interviews = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE state = 'interview_scheduled'"
+        """
+        SELECT COUNT(DISTINCT a.id)
+        FROM applications a
+        WHERE a.state = 'interview_scheduled'
+           OR EXISTS (
+               SELECT 1 FROM interview_rounds ir WHERE ir.application_id = a.id
+           )
+        """
     ).fetchone()[0]
     offers = conn.execute(
         "SELECT COUNT(*) FROM applications WHERE state = 'offer_received'"
@@ -231,7 +238,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         "SELECT COUNT(*) FROM applications WHERE state = 'rejected'"
     ).fetchone()[0]
     blocked_count = conn.execute(
-        "SELECT COUNT(*) FROM applications WHERE state IN ('needs_input', 'awaiting_approval')"
+        "SELECT COUNT(*) FROM applications WHERE state IN ('needs_input', 'awaiting_approval', 'unknown_ats')"
     ).fetchone()[0]
 
     # needs_attention: unactioned emails that require candidate review

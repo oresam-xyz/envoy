@@ -1,13 +1,20 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import type { JobSummary, JobDetail, ApplicationDetail } from '../types'
+import type { JobSummary, JobDetail, ApplicationDetail, InterviewRound } from '../types'
 import SidePanel from '../components/SidePanel.vue'
 import ScoreBreakdown from '../components/ScoreBreakdown.vue'
 import EmailQueue from '../components/EmailQueue.vue'
 import { useOverviewStore } from '../stores/overview'
 
 type Tab = 'all' | 'qualifying' | 'discovered' | 'applied' | 'active'
+type DetailTab = 'details' | 'emails' | 'interviews'
+
+const ALL_STATES = [
+  'pending', 'form_fetched', 'needs_input', 'ready_to_submit', 'awaiting_approval',
+  'submitted', 'interview_scheduled', 'assessment_sent', 'offer_received',
+  'rejected', 'unknown_ats', 'ats_blocked',
+] as const
 
 const store = useOverviewStore()
 const route = useRoute()
@@ -77,7 +84,7 @@ const selectedJob = ref<JobDetail | null>(null)
 const selectedApp = ref<ApplicationDetail | null>(null)
 const panelOpen = ref(false)
 const panelLoading = ref(false)
-const detailTab = ref<'details' | 'emails'>('details')
+const detailTab = ref<DetailTab>('details')
 const emailCount = ref(0)
 
 const PER_PAGE = 50
@@ -204,6 +211,9 @@ async function openByJobId(jobId: number) {
   detailTab.value = 'details'
   emailCount.value = 0
   deleteConfirming.value = false
+  interviewRounds.value = []
+  editingRound.value = null
+  manualState.value = ''
   try {
     const jobRes = await fetch(`/api/jobs/${jobId}`)
     selectedJob.value = await jobRes.json()
@@ -211,6 +221,8 @@ async function openByJobId(jobId: number) {
     if (appId) {
       const appRes = await fetch(`/api/applications/${appId}`)
       selectedApp.value = await appRes.json()
+      manualState.value = selectedApp.value?.state ?? ''
+      await fetchInterviewRounds(appId)
     }
   } finally {
     panelLoading.value = false
@@ -228,10 +240,91 @@ function closePanel() {
   detailTab.value = 'details'
   emailCount.value = 0
   deleteConfirming.value = false
+  interviewRounds.value = []
+  editingRound.value = null
+  manualState.value = ''
+}
+
+async function fetchInterviewRounds(appId: number) {
+  try {
+    const res = await fetch(`/api/applications/${appId}/interview-rounds`)
+    interviewRounds.value = res.ok ? await res.json() : []
+  } catch { interviewRounds.value = [] }
+}
+
+async function setAppState() {
+  if (!selectedApp.value || !manualState.value) return
+  settingState.value = true
+  try {
+    const res = await fetch(`/api/applications/${selectedApp.value.id}/state`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ new_state: manualState.value }),
+    })
+    if (res.ok) {
+      selectedApp.value = { ...selectedApp.value, state: manualState.value }
+      loadJobs()
+      store.fetch()
+    }
+  } finally {
+    settingState.value = false
+  }
+}
+
+function startNewRound() {
+  const nextNum = interviewRounds.value.length
+    ? Math.max(...interviewRounds.value.map(r => r.round_number)) + 1
+    : 1
+  editingRound.value = { round_number: nextNum, status: 'scheduled' }
+}
+
+async function saveRound() {
+  if (!selectedApp.value || !editingRound.value) return
+  savingRound.value = true
+  try {
+    const isNew = !editingRound.value.id
+    const url = isNew
+      ? `/api/applications/${selectedApp.value.id}/interview-rounds`
+      : `/api/applications/${selectedApp.value.id}/interview-rounds/${editingRound.value.id}`
+    await fetch(url, {
+      method: isNew ? 'POST' : 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(editingRound.value),
+    })
+    editingRound.value = null
+    await fetchInterviewRounds(selectedApp.value.id)
+  } finally {
+    savingRound.value = false
+  }
+}
+
+async function deleteRound(roundId: number) {
+  if (!selectedApp.value) return
+  await fetch(`/api/applications/${selectedApp.value.id}/interview-rounds/${roundId}`, {
+    method: 'DELETE',
+  })
+  await fetchInterviewRounds(selectedApp.value.id)
+}
+
+function editRound(round: InterviewRound) {
+  editingRound.value = { ...round }
+}
+
+function cancelEdit() {
+  editingRound.value = null
 }
 
 const deleteConfirming = ref(false)
 const preparing = ref(false)
+
+// ── Interview rounds ────────────────────────────────────────────
+const interviewRounds = ref<InterviewRound[]>([])
+const editingRound = ref<Partial<InterviewRound> | null>(null)
+const savingRound = ref(false)
+
+// ── Manual state override ───────────────────────────────────────
+const manualState = ref('')
+const settingState = ref(false)
 
 async function prepareApp(jobId: number) {
   preparing.value = true
@@ -654,6 +747,14 @@ onMounted(async () => {
             Emails
             <span v-if="emailCount > 0" class="ml-1 text-gray-500 font-mono">({{ emailCount }})</span>
           </button>
+          <button
+            class="px-4 py-2 text-xs font-cyber font-medium tracking-wide border-b-2 transition-colors"
+            :class="detailTab === 'interviews' ? 'border-cyber-cyan text-cyber-cyan' : 'border-transparent text-gray-400 hover:text-gray-200'"
+            @click="detailTab = 'interviews'"
+          >
+            Interviews
+            <span v-if="interviewRounds.length > 0" class="ml-1 text-gray-500 font-mono">({{ interviewRounds.length }})</span>
+          </button>
         </div>
 
         <!-- Emails tab -->
@@ -663,11 +764,165 @@ onMounted(async () => {
           @count="emailCount = $event"
         />
 
+        <!-- Interviews tab -->
+        <template v-if="detailTab === 'interviews' && selectedApp">
+          <div class="space-y-3">
+            <!-- Add round button -->
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold">Interview Rounds</h4>
+              <button
+                v-if="!editingRound"
+                @click="startNewRound"
+                class="text-xs font-cyber font-medium tracking-wide px-3 py-1 rounded border transition-colors"
+                style="color:#00e5ff;border-color:rgba(0,229,255,0.4);background:rgba(0,229,255,0.06);"
+              >+ Add Round</button>
+            </div>
+
+            <!-- New / edit form -->
+            <div
+              v-if="editingRound"
+              class="rounded-lg p-3 space-y-2 text-xs"
+              style="background:rgba(0,229,255,0.04);border:1px solid rgba(0,229,255,0.2);"
+            >
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Round #</div>
+                  <input
+                    v-model.number="editingRound.round_number"
+                    type="number" min="1"
+                    class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan"
+                  />
+                </div>
+                <div>
+                  <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Type</div>
+                  <select
+                    v-model="editingRound.interview_type"
+                    class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan"
+                  >
+                    <option value="">—</option>
+                    <option value="recruiter_screen">Recruiter / Screening</option>
+                    <option value="phone_screen">Phone Screen</option>
+                    <option value="technical">Technical</option>
+                    <option value="behavioral">Behavioral</option>
+                    <option value="panel">Panel</option>
+                    <option value="final">Final</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Status</div>
+                  <select
+                    v-model="editingRound.status"
+                    class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan"
+                  >
+                    <option value="scheduled">Scheduled</option>
+                    <option value="completed">Completed</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Outcome</div>
+                  <select
+                    v-model="editingRound.outcome"
+                    class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan"
+                  >
+                    <option value="">—</option>
+                    <option value="pending">Pending</option>
+                    <option value="pass">Pass</option>
+                    <option value="fail">Fail</option>
+                    <option value="hold">Hold</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Scheduled</div>
+                  <input
+                    v-model="editingRound.scheduled_at"
+                    type="datetime-local"
+                    class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan"
+                  />
+                </div>
+                <div>
+                  <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Interviewer</div>
+                  <input
+                    v-model="editingRound.interviewer_name"
+                    type="text" placeholder="Name"
+                    class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan"
+                  />
+                </div>
+              </div>
+              <div>
+                <div class="text-[10px] text-gray-500 uppercase tracking-widest mb-1">Feedback / Notes</div>
+                <textarea
+                  v-model="editingRound.feedback"
+                  rows="4"
+                  placeholder="Interview notes, feedback received…"
+                  class="w-full bg-gray-800 border border-cyan-900/40 rounded px-2 py-1.5 font-mono text-gray-200 focus:outline-none focus:border-cyber-cyan resize-y text-xs"
+                />
+              </div>
+              <div class="flex gap-2 pt-1">
+                <button
+                  @click="saveRound"
+                  :disabled="savingRound"
+                  class="flex-1 py-1.5 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                  style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
+                >{{ savingRound ? 'SAVING…' : 'SAVE' }}</button>
+                <button
+                  @click="cancelEdit"
+                  class="px-4 py-1.5 text-xs font-cyber font-bold tracking-widest rounded transition-all"
+                  style="color:#888;border:1px solid #444;"
+                >CANCEL</button>
+              </div>
+            </div>
+
+            <!-- Round cards -->
+            <div v-if="interviewRounds.length === 0 && !editingRound" class="text-xs font-mono text-gray-600 py-4 text-center">
+              No interview rounds recorded yet
+            </div>
+            <div
+              v-for="round in interviewRounds"
+              :key="round.id"
+              class="rounded-lg p-3 space-y-2"
+              style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);"
+            >
+              <!-- Round header -->
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="text-[10px] font-bold font-cyber tracking-widest px-1.5 py-0.5 rounded"
+                    style="background:rgba(0,229,255,0.1);color:#00e5ff;border:1px solid rgba(0,229,255,0.3);">
+                    R{{ round.round_number }}
+                  </span>
+                  <span v-if="round.interview_type" class="text-xs font-mono text-gray-400">
+                    {{ round.interview_type.replace('_', ' ') }}
+                  </span>
+                  <span
+                    v-if="round.outcome"
+                    class="text-[9px] font-mono font-bold uppercase tracking-widest px-1.5 py-0.5 rounded"
+                    :style="round.outcome === 'pass' ? 'color:#39ff14;border:1px solid rgba(57,255,20,0.4);background:rgba(57,255,20,0.06);'
+                          : round.outcome === 'fail' ? 'color:#e040fb;border:1px solid rgba(224,64,251,0.4);background:rgba(224,64,251,0.06);'
+                          : round.outcome === 'hold' ? 'color:#ffab00;border:1px solid rgba(255,171,0,0.4);background:rgba(255,171,0,0.06);'
+                          : 'color:#888;border:1px solid #444;'"
+                  >{{ round.outcome }}</span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[9px] font-mono text-gray-600 uppercase">{{ round.status }}</span>
+                  <button @click="editRound(round)" class="text-[10px] font-mono text-gray-600 hover:text-cyber-cyan transition-colors">edit</button>
+                  <button @click="deleteRound(round.id)" class="text-[10px] font-mono text-gray-700 hover:text-cyber-magenta transition-colors">del</button>
+                </div>
+              </div>
+              <div v-if="round.scheduled_at" class="text-[10px] font-mono text-gray-600">
+                {{ new Date(round.scheduled_at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) }}
+                <span v-if="round.interviewer_name" class="ml-2 text-gray-700">· {{ round.interviewer_name }}</span>
+              </div>
+              <div v-if="round.feedback" class="text-xs font-mono text-gray-400 leading-relaxed whitespace-pre-wrap">{{ round.feedback }}</div>
+            </div>
+          </div>
+        </template>
+
         <!-- Details tab content -->
         <template v-if="detailTab === 'details'">
 
           <!-- Prepare Application (no active application, or stuck in an unprepped state) -->
-          <div v-if="!selectedApp || ['pending', 'rejected', 'unknown_ats'].includes(selectedApp.state)">
+          <div v-if="!selectedApp || selectedApp.state === 'pending'">
             <button
               class="w-full py-2 text-xs rounded border font-cyber font-medium tracking-wide transition-colors"
               :class="preparing
@@ -696,9 +951,23 @@ onMounted(async () => {
           <!-- Application state -->
           <div v-if="selectedApp" class="space-y-1.5 text-xs text-gray-300">
             <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-2">Application</h4>
-            <div class="flex items-center gap-2">
-              <span class="text-gray-600 w-24 font-cyber tracking-wide">State</span>
-              <span class="rounded px-2 py-0.5 font-mono" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-gray-600 w-24 font-cyber tracking-wide shrink-0">State</span>
+              <span class="rounded px-2 py-0.5 font-mono shrink-0" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
+              <div class="flex items-center gap-1 ml-auto">
+                <select
+                  v-model="manualState"
+                  class="text-[10px] font-mono bg-gray-800 border border-cyan-900/40 text-gray-300 px-1.5 py-1 rounded focus:outline-none focus:border-cyber-cyan"
+                >
+                  <option v-for="s in ALL_STATES" :key="s" :value="s">{{ s }}</option>
+                </select>
+                <button
+                  @click="setAppState"
+                  :disabled="settingState || manualState === selectedApp.state"
+                  class="text-[10px] font-cyber font-bold tracking-widest px-2 py-1 rounded transition-all disabled:opacity-30"
+                  style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.06);"
+                >{{ settingState ? '…' : 'Set' }}</button>
+              </div>
             </div>
             <div v-if="selectedApp.email_status" class="flex items-center gap-2">
               <span class="text-gray-600 w-24 font-cyber tracking-wide">Email</span>

@@ -299,70 +299,75 @@ async def list_unscored_jobs(limit: int = 50) -> list[dict]:
 # Pipeline trigger tools
 # ---------------------------------------------------------------------------
 
+def _bg(coro_or_fn, *args, label: str = "task") -> None:
+    """Schedule a sync callable as a fire-and-forget background task."""
+    async def _wrap():
+        try:
+            await asyncio.to_thread(coro_or_fn, *args)
+        except Exception:
+            logger.exception("background task %r failed", label)
+    asyncio.create_task(_wrap())
+
+
 @mcp.tool()
 async def run_discovery(limit: int | None = None) -> dict:
-    """Kick off job discovery across all enabled sources.
+    """Kick off job discovery across all enabled sources (fire-and-forget).
 
-    Returns {discovered, new, duplicates, companies_created, companies_updated, errors}.
+    Returns immediately with {"status": "started"}. Progress is logged to the
+    service journal.
     """
     from envoy.discovery.run import run_discovery as _run_discovery
 
     config, db = get_config_and_db()
-    # Pass None for browser — MCP server has no browser lifecycle
-    return await asyncio.to_thread(_run_discovery, config, db, None, limit)
+    _bg(lambda: _run_discovery(config, db, None, limit), label="run_discovery")
+    return {"status": "started"}
 
 
 @mcp.tool()
 async def run_scoring(force: bool = False) -> dict:
-    """Run the full two-pass scoring pipeline.
+    """Run the full two-pass scoring pipeline (fire-and-forget).
 
     Pass 1 (deterministic): disqualifier checks — disqualified jobs are persisted,
     qualifying jobs left with scored_at=NULL.
-    Pass 2 (LLM): ClaudeCliClient scores all unscored jobs (up to 50 per call).
-    Business hours suppression still applies to the LLM pass.
+    Pass 2 (LLM): scores up to 300 unscored jobs in parallel (4 workers).
 
-    Returns {rescored, disqualified, pending_grading, prefiltered, suppressed, failed}.
+    Returns immediately with {"status": "started"}. Progress is logged to the
+    service journal.
     Set force=True to re-score all jobs regardless of TTL or candidate hash.
     """
     from envoy.scoring.rescore import rescore_stale, score_unscored_jobs
     from envoy.llm.client import build_scoring_client
 
     config, db = get_config_and_db()
-    result = await asyncio.to_thread(rescore_stale, config, db, force)
 
-    llm_client = build_scoring_client(db=db)
-    if llm_client is not None:
-        llm_result = await asyncio.to_thread(score_unscored_jobs, config, db, llm_client)
-        result["rescored"] = llm_result["rescored"]
-        result["failed"] = result.get("failed", 0) + llm_result["failed"]
+    def _run():
+        rescore_stale(config, db, force)
+        llm_client = build_scoring_client(db=db)
+        if llm_client is not None:
+            score_unscored_jobs(config, db, llm_client)
 
-    return result
+    _bg(_run, label="run_scoring")
+    return {"status": "started"}
 
 
 @mcp.tool()
 async def run_email_monitor() -> dict:
-    """Poll the Gmail inbox for employer responses once.
+    """Poll the Gmail inbox for employer responses once (fire-and-forget).
 
-    Classifies incoming emails, links them to application records, persists
-    them to email_log, and fires Discord notifications for notable emails
-    (interview invites, offers, rejections, scheduling requests).
-
-    Returns {processed: N} where N is the number of messages handled.
-    Returns {processed: 0} if credentials are missing or no candidate email
-    is configured — never raises.
+    Returns immediately with {"status": "started"}.
     """
     def _poll():
         from envoy.email.run import poll_email
         config, db = get_config_and_db()
-        results = poll_email(config, db)
-        return {"processed": len(results)}
+        poll_email(config, db)
 
-    return await asyncio.to_thread(_poll)
+    _bg(_poll, label="run_email_monitor")
+    return {"status": "started"}
 
 
 @mcp.tool()
 async def run_cycle(steps: list[str] | None = None) -> dict:
-    """Run a full orchestrator cycle, or a subset of steps.
+    """Run a full orchestrator cycle, or a subset of steps (fire-and-forget).
 
     Valid steps: discovery, scoring, email_monitor, apply, retry, pph_notify,
                  hn_contact_lookup, hn_outreach_drafts.
@@ -378,17 +383,14 @@ async def run_cycle(steps: list[str] | None = None) -> dict:
       3. run_cycle(["apply"])
       4. list_applications("awaiting_approval") → approve_application()  ← Claude approves
 
-    When scoring.mode != "agent", the LLM client scores automatically and
-    auto_submit_enabled controls whether applications skip the approval gate.
-
-    The orchestrator is initialised lazily on first call — this is expensive
-    as it sets up browser automation and all ATS adapters.
+    Returns immediately with {"status": "started"}. Progress is logged to the
+    service journal.
     """
-    # Translate public aliases to internal stage names.
     _ALIASES = {"apply": "applying", "retry": "retry"}
     orch = get_orchestrator()
     step_set = {_ALIASES.get(s, s) for s in steps} if steps else None
-    return await asyncio.to_thread(orch.run_once, step_set)
+    _bg(orch.run_once, step_set, label=f"run_cycle({steps})")
+    return {"status": "started"}
 
 
 # ---------------------------------------------------------------------------

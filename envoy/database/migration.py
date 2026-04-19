@@ -1208,6 +1208,45 @@ def apply_outreach_thread_id_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_interview_rounds_migration(db_path)
+
+
+def apply_interview_rounds_migration(db_path: Path) -> None:
+    """Add interview_rounds table for per-round interview tracking.
+
+    Stores interview round data (type, scheduled date, interviewer, status,
+    outcome, feedback) keyed to an application. Multiple rounds per application
+    are supported via round_number.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS interview_rounds (
+                id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                application_id   INTEGER NOT NULL REFERENCES applications(id),
+                round_number     INTEGER NOT NULL DEFAULT 1,
+                interview_type   TEXT,
+                scheduled_at     TEXT,
+                interviewer_name TEXT,
+                interviewer_role TEXT,
+                status           TEXT NOT NULL DEFAULT 'scheduled',
+                outcome          TEXT,
+                feedback         TEXT,
+                created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_interview_rounds_application_id "
+            "ON interview_rounds(application_id)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def apply_target_companies_migration(db_path: Path) -> None:
     """Add target_companies table and rename orphaned jobs from removed adapters.

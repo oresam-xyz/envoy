@@ -228,6 +228,21 @@ export interface EmailLog {
   actioned: boolean
 }
 
+export interface InterviewRound {
+  id: number
+  application_id: number
+  round_number: number
+  interview_type: string | null    // recruiter_screen | phone_screen | technical | behavioral | panel | final | other
+  scheduled_at: string | null
+  interviewer_name: string | null
+  interviewer_role: string | null
+  status: string                   // scheduled | completed | cancelled
+  outcome: string | null           // pending | pass | fail | hold
+  feedback: string | null
+  created_at: string
+  updated_at: string
+}
+
 export interface ApplicationSummary {
   id: number
   job_id: number
@@ -358,6 +373,16 @@ export interface PendingApprovalApp {
   apply_url: string | null
 }
 
+export interface UnknownAtsApp {
+  id: number
+  job_id: number
+  job_title: string
+  company_name: string
+  apply_url: string
+  score: number
+  redirect_domain: string | null
+}
+
 export type QueueItemKind =
   | 'outreach_draft'   // ReviewItem.type === 'outreach_draft'
   | 'inbound_reply'    // ReviewItem.type === 'inbound_reply'
@@ -367,6 +392,8 @@ export type QueueItemKind =
   | 'blocked_app'      // BlockedApplication (state: needs_input)
   | 'pending_approval' // PendingApprovalApp (state: awaiting_approval)
   | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)
+  | 'unknown_ats'      // UnknownAtsApp (state: unknown_ats — CJ third-party redirect)
+  | 'outreach_bounced' // ReviewItem.type === 'outreach_bounced'
 
 export interface QueueItem {
   key: string        // "review_1" | "blocked_5" | "approval_7" | "email_3"

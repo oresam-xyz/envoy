@@ -511,6 +511,37 @@ class ApplicationRunner:
                             type(adapter).__name__,
                         )
                         return "submitted"
+                    elif submit_result.redirect_domain:
+                        # Third-party ATS redirect. Only mark unknown_ats if we have
+                        # no adapter for the redirect target — otherwise leave at
+                        # awaiting_approval so the candidate can apply manually.
+                        redirect_adapter = self._find_adapter(
+                            f"https://{submit_result.redirect_domain}/"
+                        )
+                        self._db._conn.execute(
+                            "UPDATE applications SET notes = ? WHERE id = ?",
+                            (f"cj_redirect:{submit_result.redirect_domain}", app_id),
+                        )
+                        self._db._conn.commit()
+                        if redirect_adapter is not None:
+                            logger.info(
+                                "Application %s → awaiting_approval (CJ redirect to %s, adapter %s exists, job_id=%s)",
+                                app_id, submit_result.redirect_domain, type(redirect_adapter).__name__, job_id,
+                            )
+                            return "awaiting_approval"
+                        self._db.update_application_state(app_id, "unknown_ats")
+                        if self._notifier is not None:
+                            self._notifier.notify(
+                                "unknown_ats",
+                                submit_result.redirect_domain,
+                                job.get("title") or "",
+                                job.get("company") or "",
+                            )
+                        logger.info(
+                            "Application %s → unknown_ats (CJ third-party redirect to %s, no adapter, job_id=%s)",
+                            app_id, submit_result.redirect_domain, job_id,
+                        )
+                        return "unknown_ats"
                     else:
                         logger.warning(
                             "Application %s auto-submit returned success=False (job_id=%s): %s",
@@ -989,6 +1020,34 @@ class ApplicationRunner:
                     app_id, job_id, type(adapter).__name__,
                 )
                 return "submitted"
+            elif submit_result.redirect_domain:
+                redirect_adapter = self._find_adapter(
+                    f"https://{submit_result.redirect_domain}/"
+                )
+                self._db._conn.execute(
+                    "UPDATE applications SET notes = ? WHERE id = ?",
+                    (f"cj_redirect:{submit_result.redirect_domain}", app_id),
+                )
+                self._db._conn.commit()
+                if redirect_adapter is not None:
+                    logger.info(
+                        "submit_awaiting_approval: app_id=%s → awaiting_approval (CJ redirect to %s, adapter %s exists)",
+                        app_id, submit_result.redirect_domain, type(redirect_adapter).__name__,
+                    )
+                    return "awaiting_approval"
+                self._db.update_application_state(app_id, "unknown_ats")
+                if self._notifier is not None:
+                    self._notifier.notify(
+                        "unknown_ats",
+                        submit_result.redirect_domain,
+                        job.get("title") or "",
+                        job.get("company") or "",
+                    )
+                logger.info(
+                    "submit_awaiting_approval: app_id=%s → unknown_ats (CJ redirect to %s, no adapter)",
+                    app_id, submit_result.redirect_domain,
+                )
+                return "unknown_ats"
             else:
                 logger.warning(
                     "submit_awaiting_approval: adapter returned success=False for app_id=%s: %s",

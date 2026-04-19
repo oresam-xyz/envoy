@@ -157,7 +157,7 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     }
 
 
-def score_unscored_jobs(config, db, llm_client, batch_size: int = 50) -> dict:
+def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
     """LLM-score jobs that passed the deterministic disqualifier (scored_at IS NULL).
 
     Called by the orchestrator when self._llm is a live ClaudeCliClient
@@ -168,11 +168,13 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 50) -> dict:
         config:     AppConfig
         db:         DatabaseTracker
         llm_client: ClaudeCliClient instance (never None — callers guard this)
-        batch_size: max jobs per invocation (default 50, prevents runaway runs)
+        batch_size: max jobs per invocation (default 300)
 
     Returns:
         {"rescored": int, "failed": int}
     """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from envoy.candidate.profile import load_profile
     from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
     from envoy.scoring.utils import row_to_job, row_to_company
@@ -202,10 +204,13 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 50) -> dict:
         logger.info("score_unscored_jobs: no unscored jobs")
         return {"rescored": 0, "failed": 0}
 
-    logger.info("score_unscored_jobs: LLM-grading %d job(s)", len(rows))
-    rescored = failed = 0
+    logger.info("score_unscored_jobs: LLM-grading %d job(s) with 4 workers", len(rows))
 
-    for row in rows:
+    _db_lock = threading.Lock()
+    rescored = failed = 0
+    _counters_lock = threading.Lock()
+
+    def _score_one(row) -> bool:
         job_id = row["id"]
         try:
             job     = row_to_job(row)
@@ -215,8 +220,7 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 50) -> dict:
 
             if result.get("_transient_error"):
                 logger.warning("score_unscored_jobs: transient LLM error for job_id=%d — skipping", job_id)
-                failed += 1
-                continue
+                return False
 
             fit_score       = max(0.0, min(1.0, float(result.get("fit_score", 0.5))))
             interview_score = max(0.0, min(1.0, float(result.get("interview_score", 0.5))))
@@ -238,24 +242,35 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 50) -> dict:
                 ],
             }
 
-            db.update_job_score(
-                job_id, final_score, breakdown, "active", None,
-                scored_at=True, score_candidate_hash=c_hash,
-            )
-            db.update_job_role_type(
-                job_id, role_type,
-                result.get("day_rate"),
-                result.get("contract_length"),
-                result.get("inside_ir35"),
-            )
-            rescored += 1
-
-            if rescored % 10 == 0:
-                emit("scoring_progress", {"rescored": rescored, "pending_grading": len(rows) - rescored - failed, "total": len(rows)})
+            with _db_lock:
+                db.update_job_score(
+                    job_id, final_score, breakdown, "active", None,
+                    scored_at=True, score_candidate_hash=c_hash,
+                )
+                db.update_job_role_type(
+                    job_id, role_type,
+                    result.get("day_rate"),
+                    result.get("contract_length"),
+                    result.get("inside_ir35"),
+                )
+            return True
 
         except Exception:
             logger.exception("score_unscored_jobs: failed for job_id=%d", job_id)
-            failed += 1
+            return False
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        futures = {executor.submit(_score_one, row): row["id"] for row in rows}
+        for future in as_completed(futures):
+            ok = future.result()
+            with _counters_lock:
+                if ok:
+                    rescored += 1
+                else:
+                    failed += 1
+                done = rescored + failed
+            if done % 10 == 0:
+                emit("scoring_progress", {"rescored": rescored, "pending_grading": len(rows) - done, "total": len(rows)})
 
     logger.info("score_unscored_jobs: rescored=%d failed=%d", rescored, failed)
     return {"rescored": rescored, "failed": failed}

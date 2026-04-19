@@ -67,7 +67,7 @@ def _in_business_hours(
 # Claude CLI backend
 # ---------------------------------------------------------------------------
 
-_CLAUDE_MODEL = "claude-sonnet-4-6"
+_CLAUDE_MODEL = "claude-haiku-4-5-20251001"
 _CLAUDE_TIMEOUT = 120.0
 # Shorter retry delays than Groq — failures here are transient CLI errors,
 # not API rate limits (Claude Code handles throttling internally).
@@ -104,6 +104,7 @@ class ClaudeCliClient:
             "-p", prompt,
             "--output-format", "json",
             "--max-turns", "1",
+            "--model", self._model,
         ]
 
         last_exc: Exception | None = None

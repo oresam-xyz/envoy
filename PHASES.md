@@ -55,6 +55,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 4h.4  | Auto-Submit — Submit Failure Notifications | Pending | High   |
 | 4h.5  | Auto-Submit — Retry Backoff + Cap    | Pending     | High     |
 | 4h.6  | Auto-Submit — Jobicy Delegator UI Override | Pending | High   |
+| 4h.7  | Auto-Submit — Jobicy Native Apply Form     | Pending | Low    |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4c.1  | Tailor + Cover Letter Context Sharing | Pending    | Normal   |
@@ -2859,6 +2860,25 @@ See Phase 4a.2 for implementation.
 **Dependencies:** Phase 4h — complete. `_build_auto_submit_sources()` dynamic scan fix — complete (2026-04-17).
 
 **Caveats:** Setting the per-source Jobicy override to `off` will prevent auto-submit even when the resolved adapter is capable. This is intentional — the override is a global off-switch for the source, not a per-resolved-adapter toggle.
+
+---
+
+### Phase 4h.7 — Auto-Submit: Jobicy Native Apply Form
+
+**What it does:** Handles Jobicy listings where the employer has opted to host the apply form on Jobicy itself (no redirect to an external ATS). The current `JobicyATSAdapter` assumes a "Continue as Guest" → new-tab redirect flow; it raises `ATSBlockedError` when no new tab appears because the employer's form is rendered inline instead.
+
+**Design decision needed:** Three listings confirmed as Jobicy-native (Twilio/app 139, Rithum/app 90, Thumbtack/app 84 — discovered April 2026). One (Samsara/app 89) resolves to Greenhouse via the existing delegator path. The native form structure is unconfirmed — inspect the live Jobicy listing DOM to determine field structure before designing the adapter.
+
+**Options to resolve:**
+1. Extend `JobicyATSAdapter._get_form_async()` — detect when no new tab opens (timeout on `expect_page`) and fall back to scraping the inline form on the same page.
+2. Separate `JobicyNativeATSAdapter` — cleaner separation of concerns, but requires a second `detect()` pass (hard to distinguish at URL level since both use `jobicy.com`).
+3. Stop at `awaiting_approval` — treat Jobicy-native as manual-only (same as Upwork/Indeed), since volume is low and the form structure varies per employer.
+
+**Recommendation:** Inspect a live listing's DOM first (e.g. `https://jobicy.com/jobs/141381-software-engineer-5`) before committing to an approach. If the inline form is a standard multi-field HTML form, option 1 is lowest friction. If it's dynamically loaded per-employer, option 3 may be more pragmatic.
+
+**Dependencies:** Phase 4h.6 (Jobicy Delegator UI Override) — pending. `JobicyATSAdapter` (`envoy/ats/jobicy.py`) — complete.
+
+**Caveats:** Volume is low — 3 confirmed native-form listings out of 13 Jobicy `unknown_ats` apps. The 9 expired listings (HTTP 410) were rejected rather than reset. Reassess priority if Jobicy-native volume grows significantly.
 
 ---
 

@@ -30,7 +30,7 @@ _STATE_TRANSITIONS: dict[str, set[str]] = {
     "form_fetched":         {"needs_input", "ready_to_submit", "rejected"},
     "needs_input":          {"ready_to_submit", "form_fetched"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
-    "awaiting_approval":    {"submitted", "rejected"},
+    "awaiting_approval":    {"submitted", "rejected", "unknown_ats"},
     "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
     "assessment_sent":      {"rejected", "interview_scheduled"},
     "interview_scheduled":  {"rejected", "offer_received"},
@@ -333,6 +333,90 @@ class _ApplicationsMixin:
                 "UPDATE applications SET adapter = ? WHERE id = ?",
                 (adapter, application_id),
             )
+        self._conn.commit()
+
+    def force_application_state(
+        self,
+        application_id: int,
+        new_state: ApplicationState,
+        notes: str | None = None,
+    ) -> None:
+        """Force-set an application to any valid state, bypassing the DAG.
+
+        Used for manual dashboard overrides. Still writes to status_history.
+        """
+        if new_state not in VALID_APPLICATION_STATES:
+            raise ValueError(f"Unknown application state: {new_state!r}")
+        now = _now()
+        self._conn.execute(
+            "UPDATE applications SET state = ?, last_updated = ? WHERE id = ?",
+            (new_state, now, application_id),
+        )
+        self._conn.execute(
+            "INSERT INTO status_history (application_id, status, changed_at, notes)"
+            " VALUES (?, ?, ?, ?)",
+            (application_id, new_state, now, notes or "manual override"),
+        )
+        self._conn.commit()
+
+    # ── Interview round CRUD ──────────────────────────────────────────
+
+    def save_interview_round(self, application_id: int, data: dict) -> int:
+        """Insert a new interview round. Returns the new row id."""
+        now = _now()
+        cur = self._conn.execute(
+            """
+            INSERT INTO interview_rounds
+                (application_id, round_number, interview_type, scheduled_at,
+                 interviewer_name, interviewer_role, status, outcome, feedback,
+                 created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                application_id,
+                data.get("round_number", 1),
+                data.get("interview_type"),
+                data.get("scheduled_at"),
+                data.get("interviewer_name"),
+                data.get("interviewer_role"),
+                data.get("status", "scheduled"),
+                data.get("outcome"),
+                data.get("feedback"),
+                now,
+                now,
+            ),
+        )
+        self._conn.commit()
+        return cur.lastrowid
+
+    def get_interview_rounds(self, application_id: int) -> list[sqlite3.Row]:
+        """Return all interview rounds for an application, ordered by round number."""
+        return self._conn.execute(
+            "SELECT * FROM interview_rounds WHERE application_id = ?"
+            " ORDER BY round_number ASC, id ASC",
+            (application_id,),
+        ).fetchall()
+
+    def update_interview_round(self, round_id: int, data: dict) -> None:
+        """Update only the fields present in data, plus updated_at."""
+        allowed = {
+            "round_number", "interview_type", "scheduled_at",
+            "interviewer_name", "interviewer_role", "status", "outcome", "feedback",
+        }
+        fields = {k: v for k, v in data.items() if k in allowed}
+        if not fields:
+            return
+        set_clause = ", ".join(f"{k} = ?" for k in fields)
+        values = list(fields.values()) + [_now(), round_id]
+        self._conn.execute(
+            f"UPDATE interview_rounds SET {set_clause}, updated_at = ? WHERE id = ?",  # noqa: S608
+            values,
+        )
+        self._conn.commit()
+
+    def delete_interview_round(self, round_id: int) -> None:
+        """Delete a single interview round row."""
+        self._conn.execute("DELETE FROM interview_rounds WHERE id = ?", (round_id,))
         self._conn.commit()
 
     def save_blocked_questions(

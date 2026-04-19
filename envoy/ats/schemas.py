@@ -64,6 +64,7 @@ class ApplicationResult:
     notes: str | None = None
     external_id: str | None = None  # adapter-assigned submission ID (e.g. Lever response ID)
     adapter: str | None = None      # adapter name (e.g. "email", "hire_resolve")
+    redirect_domain: str | None = None  # set when CJ third-party redirects to an external ATS
 
 
 @dataclass
