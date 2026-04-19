@@ -203,6 +203,8 @@ class GreenhouseAdapter(ATSAdapter):
                     await _try_fill(page, f"#{name}", filled_form.cover_letter or str(value))
                 elif name == "resume_text":
                     await _try_fill(page, f"#{name}", str(value))
+                elif name == "candidate-location":
+                    await _fill_location_autocomplete(page, str(value))
                 else:
                     # Detect field type from the FormSpec if available
                     ftype = _get_field_type(filled_form, name)
@@ -542,6 +544,63 @@ async def _fill_select(page, field_name: str, value: str | list) -> None:
             "GreenhouseAdapter._fill_select: field=%r value=%r error=%s",
             field_name, value, exc,
             extra={"phase": "ats", "action": "fill_select_error"},
+        )
+
+
+async def _fill_location_autocomplete(page, city: str) -> None:
+    """Fill the Greenhouse built-in location autocomplete (#candidate-location).
+
+    The field uses a react-select autocomplete that fetches suggestions as the
+    user types. We type the city, wait for at least one option to appear, then
+    click it. Falls back to accepting the typed text if no suggestions appear.
+    """
+    try:
+        el = page.locator("#candidate-location")
+        if not await el.count():
+            return
+        await el.scroll_into_view_if_needed()
+        await el.click()
+        await el.fill(city)
+        await el.evaluate(
+            """(el, v) => {
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+                if (setter) setter.call(el, v);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            }""",
+            city,
+        )
+        # Wait for autocomplete suggestions
+        try:
+            await page.wait_for_selector(
+                "#react-select-candidate-location-listbox [role='option']",
+                timeout=4_000,
+            )
+            opt = page.locator(
+                "#react-select-candidate-location-listbox [role='option']"
+            ).first
+            if await opt.count():
+                await opt.click()
+                logger.debug(
+                    "GreenhouseAdapter._fill_location_autocomplete: selected suggestion for %r",
+                    city,
+                    extra={"phase": "ats", "action": "location_autocomplete_click"},
+                )
+                return
+        except Exception:
+            pass
+        # Fallback: accept typed text via Enter
+        await el.press("Enter")
+        logger.debug(
+            "GreenhouseAdapter._fill_location_autocomplete: typed %r (no suggestion)",
+            city,
+            extra={"phase": "ats", "action": "location_autocomplete_enter"},
+        )
+    except Exception as exc:
+        logger.debug(
+            "GreenhouseAdapter._fill_location_autocomplete: city=%r error=%s",
+            city, exc,
+            extra={"phase": "ats", "action": "location_autocomplete_error"},
         )
 
 

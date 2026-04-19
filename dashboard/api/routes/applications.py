@@ -115,7 +115,8 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
                bq.required,
                bq.options_json,
                bq.suggested_answer,
-               bq.status AS bq_status
+               bq.status AS bq_status,
+               bq.reasoning
         FROM applications a
         LEFT JOIN jobs j ON a.job_id = j.id
         LEFT JOIN companies c ON j.company_id = c.id
@@ -158,6 +159,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
                 "options": options,
                 "suggested_answer": r["suggested_answer"],
                 "status": r["bq_status"],
+                "reasoning": r["reasoning"],
             }
         )
 
@@ -422,17 +424,17 @@ async def reject_application(
     body: RejectBody,
     db: DatabaseTracker = Depends(get_db),
 ):
-    """Reject a manual-mode application."""
+    """Reject an application that is awaiting approval or blocked on missing answers."""
     conn = db._conn
     row = conn.execute(
         "SELECT id, state FROM applications WHERE id = ?", (app_id,)
     ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Application not found")
-    if (row["state"] or "pending") != "awaiting_approval":
+    if (row["state"] or "pending") not in ("awaiting_approval", "needs_input"):
         raise HTTPException(
             status_code=400,
-            detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
+            detail=f"Application is in state '{row['state']}', expected awaiting_approval or needs_input",
         )
     db.update_application_state(app_id, "rejected")
     if body.notes:

@@ -298,6 +298,8 @@ class OutreachConfig(BaseModel):
     min_signal_confidence: float = 0.75   # MemberEvent (0.75) or skill-match CreateEvent (0.85)
     min_company_score: float = 0.5        # company_match_score gate
     outreach_cooldown_days: int = 90      # skip if outreach job exists within N days
+    collaboration_enabled: bool = False   # cold outreach to early-stage GitHub-seeded orgs
+    collaboration_min_confidence: float = 0.65  # includes ReleaseEvent/PublicEvent signals
 
 
 class LLMConfig(BaseModel):
@@ -411,6 +413,7 @@ def load_config_from_db(db, config_path: str | Path = "config.yaml") -> AppConfi
 
     # Proactive outreach
     cfg.outreach.enabled = get("outreach.enabled", cfg.outreach.enabled)
+    cfg.outreach.collaboration_enabled = get("outreach.collaboration_enabled", cfg.outreach.collaboration_enabled)
 
     # Source health auto-suppression
     cfg.scoring.source_auto_disable = get("scoring.source_auto_disable", cfg.scoring.source_auto_disable)

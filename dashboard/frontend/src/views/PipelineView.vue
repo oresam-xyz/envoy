@@ -176,8 +176,15 @@ const emailCount = ref(0)
 
 const PER_PAGE = 50
 
-const showDiscoveryColumns = computed(() => activeTab.value === 'all' || activeTab.value === 'discovered' || activeTab.value === 'qualifying')
-const showAppliedColumns = computed(() => activeTab.value === 'applied' || activeTab.value === 'active')
+function tabCount(tab: Tab): number | null {
+  const d = store.data
+  if (!d) return null
+  if (tab === 'all') return d.discovered
+  if (tab === 'applied') return d.applied
+  if (tab === 'active') return (d.interviews ?? 0) + (d.offers ?? 0)
+  if (tab === 'discovered') return Math.max(0, d.discovered - (d.applied ?? 0) - (d.interviews ?? 0) - (d.offers ?? 0))
+  return null
+}
 
 // ── helpers ────────────────────────────────────────────────────
 
@@ -722,6 +729,7 @@ onMounted(async () => {
           </template>
           <template v-else>
             {{ tab === 'active' ? 'Interview / Offer' : tab.charAt(0).toUpperCase() + tab.slice(1) }}
+            <span v-if="tabCount(tab) !== null" class="ml-1 text-xs font-mono text-cyber-cyan/70">{{ tabCount(tab) }}</span>
           </template>
         </button>
       </div>
@@ -743,36 +751,30 @@ onMounted(async () => {
                 Score{{ sortArrow('score') }}
                 <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'score')" @dblclick.stop="resetColWidth('score')"></span>
               </th>
-              <!-- Discovery columns -->
-              <template v-if="showDiscoveryColumns">
-                <th v-if="visibleCols.has('role_type')" :style="thStyle('role_type')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('role_type')" @click="toggleSort('role_type')">
-                  Role Type{{ sortArrow('role_type') }}
-                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'role_type')" @dblclick.stop="resetColWidth('role_type')"></span>
-                </th>
-                <th v-if="visibleCols.has('ats')" :style="thStyle('ats')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('ats_type')" @click="toggleSort('ats_type')">
-                  ATS{{ sortArrow('ats_type') }}
-                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'ats')" @dblclick.stop="resetColWidth('ats')"></span>
-                </th>
-                <th v-if="visibleCols.has('discovered')" :style="thStyle('discovered')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('discovered_at')" @click="toggleSort('discovered_at')">
-                  Discovered{{ sortArrow('discovered_at') }}
-                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'discovered')" @dblclick.stop="resetColWidth('discovered')"></span>
-                </th>
-              </template>
-              <!-- Applied/active columns -->
-              <template v-if="showAppliedColumns">
-                <th v-if="visibleCols.has('state')" :style="thStyle('state')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('status')" @click="toggleSort('status')">
-                  State{{ sortArrow('status') }}
-                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'state')" @dblclick.stop="resetColWidth('state')"></span>
-                </th>
-                <th v-if="visibleCols.has('email')" :style="thStyle('email')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('email_status')" @click="toggleSort('email_status')">
-                  Email{{ sortArrow('email_status') }}
-                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'email')" @dblclick.stop="resetColWidth('email')"></span>
-                </th>
-                <th v-if="visibleCols.has('submitted')" :style="thStyle('submitted')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('submitted_at')" @click="toggleSort('submitted_at')">
-                  Submitted{{ sortArrow('submitted_at') }}
-                  <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'submitted')" @dblclick.stop="resetColWidth('submitted')"></span>
-                </th>
-              </template>
+              <th v-if="visibleCols.has('role_type')" :style="thStyle('role_type')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('role_type')" @click="toggleSort('role_type')">
+                Role Type{{ sortArrow('role_type') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'role_type')" @dblclick.stop="resetColWidth('role_type')"></span>
+              </th>
+              <th v-if="visibleCols.has('ats')" :style="thStyle('ats')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('ats_type')" @click="toggleSort('ats_type')">
+                ATS{{ sortArrow('ats_type') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'ats')" @dblclick.stop="resetColWidth('ats')"></span>
+              </th>
+              <th v-if="visibleCols.has('discovered')" :style="thStyle('discovered')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('discovered_at')" @click="toggleSort('discovered_at')">
+                Discovered{{ sortArrow('discovered_at') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'discovered')" @dblclick.stop="resetColWidth('discovered')"></span>
+              </th>
+              <th v-if="visibleCols.has('state')" :style="thStyle('state')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('status')" @click="toggleSort('status')">
+                State{{ sortArrow('status') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'state')" @dblclick.stop="resetColWidth('state')"></span>
+              </th>
+              <th v-if="visibleCols.has('email')" :style="thStyle('email')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('email_status')" @click="toggleSort('email_status')">
+                Email{{ sortArrow('email_status') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'email')" @dblclick.stop="resetColWidth('email')"></span>
+              </th>
+              <th v-if="visibleCols.has('submitted')" :style="thStyle('submitted')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('submitted_at')" @click="toggleSort('submitted_at')">
+                Submitted{{ sortArrow('submitted_at') }}
+                <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'submitted')" @dblclick.stop="resetColWidth('submitted')"></span>
+              </th>
               <!-- Columns toggle button -->
               <th class="relative text-right px-2 py-3 w-24">
                 <button
@@ -812,37 +814,33 @@ onMounted(async () => {
                   {{ job.score != null ? job.score.toFixed(2) : '—' }}
                 </span>
               </td>
-              <!-- Discovery columns -->
-              <template v-if="showDiscoveryColumns">
-                <td v-if="visibleCols.has('role_type')" class="px-4 py-3">
-                  <span
-                    v-if="job.role_type && job.role_type !== 'unknown'"
-                    class="inline-block rounded px-2 py-0.5 text-xs font-mono"
-                    :class="roleTypeBadgeClass(job.role_type)"
-                  >{{ job.role_type.replace('_', ' ') }}</span>
-                  <span v-else class="text-gray-700 text-xs font-mono">—</span>
-                </td>
-                <td v-if="visibleCols.has('ats')" class="px-4 py-3 text-gray-500 text-xs font-mono">{{ job.ats_type ?? '—' }}</td>
-                <td v-if="visibleCols.has('discovered')" class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.discovered_at) }}</td>
-              </template>
-              <!-- Applied/active columns -->
-              <template v-if="showAppliedColumns">
-                <td v-if="visibleCols.has('state')" class="px-4 py-3">
-                  <span
-                    class="inline-block rounded px-2 py-0.5 text-xs font-mono"
-                    :class="stateBadgeClass(job.status)"
-                  >{{ job.status }}</span>
-                </td>
-                <td v-if="visibleCols.has('email')" class="px-4 py-3">
-                  <span
-                    v-if="job.email_status"
-                    class="inline-block rounded px-2 py-0.5 text-xs font-mono"
-                    :class="emailBadgeClass(job.email_status)"
-                  >{{ job.email_status }}</span>
-                  <span v-else class="text-gray-700 text-xs font-mono">—</span>
-                </td>
-                <td v-if="visibleCols.has('submitted')" class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.submitted_at ?? null) }}</td>
-              </template>
+              <td v-if="visibleCols.has('role_type')" class="px-4 py-3">
+                <span
+                  v-if="job.role_type && job.role_type !== 'unknown'"
+                  class="inline-block rounded px-2 py-0.5 text-xs font-mono"
+                  :class="roleTypeBadgeClass(job.role_type)"
+                >{{ job.role_type.replace('_', ' ') }}</span>
+                <span v-else class="text-gray-700 text-xs font-mono">—</span>
+              </td>
+              <td v-if="visibleCols.has('ats')" class="px-4 py-3 text-gray-500 text-xs font-mono">{{ job.ats_type ?? '—' }}</td>
+              <td v-if="visibleCols.has('discovered')" class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.discovered_at) }}</td>
+              <td v-if="visibleCols.has('state')" class="px-4 py-3">
+                <span
+                  v-if="job.status"
+                  class="inline-block rounded px-2 py-0.5 text-xs font-mono"
+                  :class="stateBadgeClass(job.status)"
+                >{{ job.status }}</span>
+                <span v-else class="text-gray-700 text-xs font-mono">—</span>
+              </td>
+              <td v-if="visibleCols.has('email')" class="px-4 py-3">
+                <span
+                  v-if="job.email_status"
+                  class="inline-block rounded px-2 py-0.5 text-xs font-mono"
+                  :class="emailBadgeClass(job.email_status)"
+                >{{ job.email_status }}</span>
+                <span v-else class="text-gray-700 text-xs font-mono">—</span>
+              </td>
+              <td v-if="visibleCols.has('submitted')" class="px-4 py-3 text-gray-600 text-xs tabular-nums font-mono">{{ fmtDate(job.submitted_at ?? null) }}</td>
               <td></td>
             </tr>
 

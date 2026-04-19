@@ -74,8 +74,8 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   pending_approval:'Pending Approval',
   attention_email: 'Email',
   unknown_ats:       'New ATS Needed',
-  outreach_bounced:  'Bounced',
   system_alert:      'System Alert',
+  collab_review:     'Collab Hand-off',
 }
 
 const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
@@ -84,8 +84,8 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
   interview_slot:   'interview_slot',
   session_expired:  'session_expired',
   ats_blocked:       'ats_blocked',
-  outreach_bounced:  'outreach_bounced',
   system_alert:      'system_alert',
+  collab_review:     'collab_review',
 }
 
 function mapReviewItem(r: ReviewItem): QueueItem {
@@ -95,20 +95,20 @@ function mapReviewItem(r: ReviewItem): QueueItem {
     ? String(p?.board ?? 'Unknown board')
     : r.type === 'ats_blocked'
       ? String(p?.board ?? 'Unknown ATS')
-      : r.type === 'outreach_bounced'
-        ? String(p?.company_name ?? `#${r.entity_id}`)
-        : r.type === 'system_alert'
+      : r.type === 'system_alert'
           ? String(p?.alert_key ?? 'System Alert').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
-          : (p?.company_name as string ?? `#${r.entity_id}`)
+          : r.type === 'collab_review'
+              ? String(p?.company_name ?? `#${r.entity_id}`)
+              : (p?.company_name as string ?? `#${r.entity_id}`)
   const subtitle = r.type === 'session_expired'
     ? 'Session expired — re-login required'
     : r.type === 'ats_blocked'
       ? 'Bot detection — resolve in Chrome'
-      : r.type === 'outreach_bounced'
-        ? `Delivery failed — ${String(p?.contact_email ?? '')}`
-        : r.type === 'system_alert'
+      : r.type === 'system_alert'
           ? String(p?.message ?? '')
-          : (p?.to as string ?? '')
+          : r.type === 'collab_review'
+              ? String(p?.hand_off_reason ?? (p?.action === 'schedule' ? 'Scheduling request' : 'Human review needed'))
+              : (p?.to as string ?? '')
   return {
     key:       `review_${r.id}`,
     kind,
@@ -179,8 +179,8 @@ const KIND_PRIORITY: Record<QueueItemKind, number> = {
   outreach_draft:   4,
   inbound_reply:    4,
   interview_slot:    4,
-  outreach_bounced:  2,
   system_alert:      1,
+  collab_review:     3,
 }
 
 // ── Merged, sorted, filtered, paged list ─────────────────────────
@@ -530,8 +530,8 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   interview_slot:    'color:#888;border-color:rgba(136,136,136,0.4)',
-  outreach_bounced:  'color:#ff6d00;border-color:rgba(255,109,0,0.4)',
   system_alert:      'color:#e040fb;border-color:rgba(224,64,251,0.4)',
+  collab_review:     'color:#ffab00;border-color:rgba(255,171,0,0.4)',
 }
 
 function relTime(iso: string): string {
@@ -549,6 +549,16 @@ const pendingApprovalCount = computed(() => pendingApps.value.length)
 const attentionEmailCount  = computed(() => emailItems.value.length)
 
 onMounted(fetchAll)
+
+// ── Open external URL in Chrome via backend ───────────────────────
+function openInChrome(url: string | null | undefined) {
+  if (!url) return
+  fetch('/api/util/open-in-chrome', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  })
+}
 </script>
 
 <template>
@@ -593,9 +603,9 @@ onMounted(fetchAll)
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
             <option value="inbound_reply">Inbound Reply</option>
+            <option value="collab_review">Collab Hand-off</option>
             <option value="session_expired">Session Expired</option>
             <option value="interview_slot">Interview Slot</option>
-            <option value="outreach_bounced">Bounced</option>
           </select>
           <button
             @click="fetchAll"
@@ -839,16 +849,14 @@ onMounted(fetchAll)
             <div class="space-y-2">
               <div v-if="asPending(selected).apply_url || pendingAppDetail?.apply_url">
                 <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1.5">Apply URL</div>
-                <a
-                  :href="pendingAppDetail?.apply_url ?? asPending(selected).apply_url ?? ''"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="flex items-center gap-2 w-full px-3 py-2 rounded text-xs font-cyber font-bold tracking-widest transition-all"
+                <button
+                  @click="openInChrome(pendingAppDetail?.apply_url ?? asPending(selected).apply_url)"
+                  class="flex items-center gap-2 w-full px-3 py-2 rounded text-xs font-cyber font-bold tracking-widest transition-all cursor-pointer"
                   style="background:rgba(0,229,255,0.08);color:#00e5ff;border:1px solid rgba(0,229,255,0.35);"
                 >
                   <span>OPEN APPLY URL</span>
                   <span class="ml-auto text-[10px] opacity-60">↗</span>
-                </a>
+                </button>
               </div>
               <div>
                 <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1.5">Tailored CV</div>
@@ -915,6 +923,37 @@ onMounted(fetchAll)
             </div>
           </template>
 
+          <!-- ── collab_review ──────────────────────────────────── -->
+          <template v-else-if="selected.kind === 'collab_review'">
+            <div>
+              <div class="font-cyber" style="color:#ffab00;">🤝 Collaboration Hand-off</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ (asReview(selected).payload_original as any).company_name || `#${asReview(selected).entity_id}` }}
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Reason</div>
+              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
+                {{ (asReview(selected).payload_original as any).hand_off_reason
+                   || ((asReview(selected).payload_original as any).action === 'schedule' ? 'Scheduling request — no calendar available.' : 'Substantive conversation requires human judgment.')
+                }}
+              </p>
+            </div>
+            <div>
+              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Reply-to</div>
+              <p class="text-xs font-mono" style="color:#ccc;">{{ (asReview(selected).payload_original as any).to }}</p>
+            </div>
+            <div>
+              <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Subject</div>
+              <p class="text-xs font-mono" style="color:#ccc;">{{ (asReview(selected).payload_original as any).subject }}</p>
+            </div>
+            <div>
+              <p class="text-xs font-mono" style="color:#666;">
+                Open Gmail to reply directly — this item has no auto-send draft.
+              </p>
+            </div>
+          </template>
+
           <!-- ── attention_email ─────────────────────────────────── -->
           <template v-else-if="selected.kind === 'attention_email'">
             <div>
@@ -949,13 +988,11 @@ onMounted(fetchAll)
               </p>
             </div>
             <div v-if="(asReview(selected).payload_original as any).board_url">
-              <a
-                :href="(asReview(selected).payload_original as any).board_url"
-                target="_blank"
-                rel="noopener"
-                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors"
+              <button
+                @click="openInChrome((asReview(selected).payload_original as any).board_url)"
+                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors cursor-pointer"
                 style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
-              >Open {{ (asReview(selected).payload_original as any).board }} ↗</a>
+              >Open {{ (asReview(selected).payload_original as any).board }} ↗</button>
             </div>
           </template>
 
@@ -975,26 +1012,6 @@ onMounted(fetchAll)
             <div v-if="(asReview(selected).payload_original as any).action">
               <p class="text-xs font-mono" style="color:#ffab00;">
                 → {{ (asReview(selected).payload_original as any).action }}
-              </p>
-            </div>
-          </template>
-
-          <!-- ── outreach_bounced ─────────────────────────────── -->
-          <template v-else-if="selected.kind === 'outreach_bounced'">
-            <div>
-              <div class="font-cyber" style="color:#ff6d00;">📭 Delivery Failed</div>
-              <div class="text-xs font-mono text-gray-500 mt-0.5">
-                {{ (asReview(selected).payload_original as any).company_name }}
-              </div>
-            </div>
-            <div>
-              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
-                The outreach email to
-                <strong style="color:#fff;">{{ (asReview(selected).payload_original as any).contact_email }}</strong>
-                could not be delivered. Google will retry for a limited time, then send a permanent failure notice.
-              </p>
-              <p class="text-xs font-mono mt-3" style="color:#666;">
-                Consider finding an alternative contact address, then dismiss this item.
               </p>
             </div>
           </template>
@@ -1020,13 +1037,11 @@ onMounted(fetchAll)
               </p>
             </div>
             <div>
-              <a
-                :href="asUnknownAts(selected).apply_url"
-                target="_blank"
-                rel="noopener"
-                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors"
+              <button
+                @click="openInChrome(asUnknownAts(selected).apply_url)"
+                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors cursor-pointer"
                 style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
-              >Open CJ apply link ↗</a>
+              >Open CJ apply link ↗</button>
             </div>
           </template>
 
@@ -1053,13 +1068,11 @@ onMounted(fetchAll)
               </p>
             </div>
             <div>
-              <a
-                :href="(asReview(selected).payload_original as any).apply_url || (asReview(selected).payload_original as any).board_url"
-                target="_blank"
-                rel="noopener"
-                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors"
+              <button
+                @click="openInChrome((asReview(selected).payload_original as any).apply_url || (asReview(selected).payload_original as any).board_url)"
+                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors cursor-pointer"
                 style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
-              >Open apply link ↗</a>
+              >Open apply link ↗</button>
             </div>
           </template>
 
@@ -1124,6 +1137,16 @@ onMounted(fetchAll)
             >{{ actionPending ? '…' : 'DISMISS' }}</button>
           </template>
 
+          <!-- collab_review action -->
+          <template v-else-if="selected.kind === 'collab_review' && asReview(selected).status === 'pending'">
+            <button
+              @click="approveReview"
+              :disabled="actionPending"
+              class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+              style="background:rgba(255,171,0,0.1);color:#ffab00;border:1px solid rgba(255,171,0,0.4);"
+            >{{ actionPending ? '…' : 'ACKNOWLEDGE' }}</button>
+          </template>
+
           <!-- attention_email action -->
           <template v-else-if="selected.kind === 'attention_email'">
             <button
@@ -1172,7 +1195,7 @@ onMounted(fetchAll)
           </template>
 
           <!-- resolved review item -->
-          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','outreach_bounced','system_alert'].includes(selected.kind)">
+          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','system_alert','collab_review'].includes(selected.kind)">
             <span
               class="text-xs font-mono uppercase tracking-widest"
               :class="asReview(selected).status === 'approved' ? 'text-cyber-green' : 'text-gray-500'"

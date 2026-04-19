@@ -1,7 +1,5 @@
 from __future__ import annotations
-import json
 import sqlite3
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from envoy.database._utils import _now
@@ -38,73 +36,6 @@ class _LLMMixin:
         """Delete all cached LLM fit score results."""
         self._conn.execute("DELETE FROM llm_score_cache")
         self._conn.commit()
-
-    # ------------------------------------------------------------------
-    # LLM usage tracking
-    # ------------------------------------------------------------------
-
-    def record_llm_usage(self, model: str, input_tokens: int, output_tokens: int, calls: int) -> None:
-        """Upsert today's token usage for the given model (accumulated, not reset)."""
-        today = datetime.now(timezone.utc).date().isoformat()
-        self._conn.execute(
-            """
-            INSERT INTO llm_usage_log (date, model, input_tokens, output_tokens, call_count, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date, model) DO UPDATE SET
-                input_tokens  = input_tokens  + excluded.input_tokens,
-                output_tokens = output_tokens + excluded.output_tokens,
-                call_count    = call_count    + excluded.call_count,
-                updated_at    = excluded.updated_at
-            """,
-            (today, model, input_tokens, output_tokens, calls, _now()),
-        )
-        self._conn.commit()
-
-    def get_llm_cost_summary(self) -> dict:
-        """Return token usage aggregated as today / this month / all-time + last 30 days."""
-        # Model-aware pricing ($ per token). Fallback to historical Claude Haiku rates
-        # so existing rows in llm_usage_log still display a cost estimate.
-        _MODEL_PRICES: dict[str, tuple[float, float]] = {
-            "llama-3.3-70b-versatile": (0.59 / 1_000_000, 0.79 / 1_000_000),
-        }
-        _DEFAULT_IN  = 0.80 / 1_000_000  # Claude Haiku (historical rows)
-        _DEFAULT_OUT = 4.00 / 1_000_000
-
-        today = datetime.now(timezone.utc).date().isoformat()
-        month = today[:7]  # "YYYY-MM"
-
-        try:
-            rows = self._conn.execute(
-                "SELECT date, model, input_tokens, output_tokens, call_count "
-                "FROM llm_usage_log ORDER BY date DESC"
-            ).fetchall()
-        except Exception:
-            rows = []
-
-        def _cost(i: int, o: int, model: str = "") -> float:
-            in_price, out_price = _MODEL_PRICES.get(model, (_DEFAULT_IN, _DEFAULT_OUT))
-            return round(i * in_price + o * out_price, 4)
-
-        def _agg(subset) -> dict:
-            i = sum(r["input_tokens"]  for r in subset)
-            o = sum(r["output_tokens"] for r in subset)
-            c = sum(r["call_count"]    for r in subset)
-            cost = sum(_cost(r["input_tokens"], r["output_tokens"], r["model"] or "") for r in subset)
-            return {"input_tokens": i, "output_tokens": o, "calls": c, "cost_usd": round(cost, 4)}
-
-        return {
-            "today":      _agg([r for r in rows if r["date"] == today]),
-            "this_month": _agg([r for r in rows if r["date"].startswith(month)]),
-            "all_time":   _agg(rows),
-            "daily": [
-                {
-                    "date":     r["date"],
-                    "calls":    r["call_count"],
-                    "cost_usd": _cost(r["input_tokens"], r["output_tokens"], r["model"] or ""),
-                }
-                for r in rows[:30]
-            ],
-        }
 
     # ------------------------------------------------------------------
     # LLM task queue (credits exhaustion)

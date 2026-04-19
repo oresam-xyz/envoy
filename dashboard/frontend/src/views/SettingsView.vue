@@ -497,26 +497,6 @@ async function loadSourceHealth() {
 }
 
 // ------------------------------------------------------------------
-// LLM cost tracking
-// ------------------------------------------------------------------
-interface LlmPeriod { input_tokens: number; output_tokens: number; calls: number; cost_usd: number }
-interface LlmCostSummary {
-  today: LlmPeriod
-  this_month: LlmPeriod
-  all_time: LlmPeriod
-  daily: { date: string; calls: number; cost_usd: number }[]
-}
-const llmCost = ref<LlmCostSummary | null>(null)
-
-async function loadLlmCost() {
-  try {
-    const res = await fetch('/api/settings/llm-cost')
-    if (!res.ok) return
-    llmCost.value = await res.json()
-  } catch { /* silently ignore */ }
-}
-
-// ------------------------------------------------------------------
 // Target Companies
 // ------------------------------------------------------------------
 const targetCompanies = ref<TargetCompany[]>([])
@@ -580,7 +560,7 @@ function startGmailAuth() {
 }
 
 onMounted(() => {
-  loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadLlmCost(); loadTargetCompanies()
+  loadSettings(); loadCredentials(); loadBidBudgets(); loadSourceHealth(); loadTargetCompanies()
 
   const params = new URLSearchParams(window.location.search)
   const gmailAuth = params.get('gmail_auth')
@@ -688,29 +668,6 @@ onMounted(() => {
               Pre-fills "How did you hear about this role?" — defaults to the job board name, or "Job Application Agent" if unknown.
             </p>
           </div>
-        </div>
-
-        <!-- LLM Spend -->
-        <div v-if="llmCost && llmCost.all_time.calls > 0">
-          <h3 class="text-xs font-cyber font-semibold uppercase tracking-widest text-gray-500 mb-3">LLM Spend</h3>
-          <div class="grid grid-cols-3 gap-3 mb-3">
-            <div class="bg-gray-900 border border-gray-800 rounded p-3 text-center">
-              <p class="text-xs text-gray-500 font-cyber tracking-wide mb-1">Today</p>
-              <p class="text-lg font-mono text-cyber-cyan">${{ llmCost.today.cost_usd.toFixed(4) }}</p>
-              <p class="text-xs text-gray-600 font-mono">{{ llmCost.today.calls }} calls</p>
-            </div>
-            <div class="bg-gray-900 border border-gray-800 rounded p-3 text-center">
-              <p class="text-xs text-gray-500 font-cyber tracking-wide mb-1">This Month</p>
-              <p class="text-lg font-mono text-cyber-cyan">${{ llmCost.this_month.cost_usd.toFixed(4) }}</p>
-              <p class="text-xs text-gray-600 font-mono">{{ llmCost.this_month.calls }} calls</p>
-            </div>
-            <div class="bg-gray-900 border border-gray-800 rounded p-3 text-center">
-              <p class="text-xs text-gray-500 font-cyber tracking-wide mb-1">All Time</p>
-              <p class="text-lg font-mono text-cyber-cyan">${{ llmCost.all_time.cost_usd.toFixed(4) }}</p>
-              <p class="text-xs text-gray-600 font-mono">{{ llmCost.all_time.calls }} calls</p>
-            </div>
-          </div>
-          <p class="text-xs text-gray-700 font-mono text-right">Haiku · $0.80/M in · $4.00/M out</p>
         </div>
 
         <!-- LLM Schedule -->
@@ -1154,7 +1111,7 @@ onMounted(() => {
             <div
               class="h-1.5 rounded-full transition-all"
               :class="budget.proposals_remaining === 0 ? 'bg-cyber-magenta' : 'bg-cyber-cyan'"
-              :style="`width: ${Math.round((budget.proposals_remaining / budget.proposals_per_period) * 100)}%`"
+              :style="`width: ${Math.min(100, Math.round((budget.proposals_remaining / budget.proposals_per_period) * 100))}%`"
             />
           </div>
 

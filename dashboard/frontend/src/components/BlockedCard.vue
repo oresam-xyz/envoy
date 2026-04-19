@@ -19,6 +19,7 @@ for (const q of props.app.blocked_questions) {
 }
 
 const submitting = ref(false)
+const rejecting = ref(false)
 
 async function generateSuggestion(questionId: number) {
   generating[questionId] = true
@@ -71,6 +72,26 @@ async function submitAnswers() {
 function clearAnswer(id: number) {
   answers[id] = ''
 }
+
+async function rejectApplication() {
+  rejecting.value = true
+  try {
+    const res = await fetch(`/api/applications/${props.app.id}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Reject failed' }))
+      show(err.detail ?? 'Reject failed', 'error')
+      return
+    }
+    show('Application rejected', 'success')
+    emit('resolved', props.app.id)
+  } finally {
+    rejecting.value = false
+  }
+}
 </script>
 
 <template>
@@ -94,6 +115,9 @@ function clearAnswer(id: number) {
             v-if="q.required"
             class="text-[10px] uppercase tracking-wide text-cyber-magenta border border-cyber-magenta/40 rounded px-1 font-mono"
           >required</span>
+        </div>
+        <div v-if="q.reasoning" class="text-xs text-amber-500/70 font-mono pl-4">
+          {{ q.reasoning }}
         </div>
 
         <!-- select field -->
@@ -150,9 +174,16 @@ function clearAnswer(id: number) {
       </div>
     </div>
 
-    <div class="px-4 py-3 border-t border-cyan-900/40 flex justify-end gap-3">
+    <div class="px-4 py-3 border-t border-cyan-900/40 flex justify-between gap-3">
       <button
-        :disabled="submitting"
+        :disabled="rejecting || submitting"
+        class="px-4 py-2 text-sm rounded bg-gray-900 hover:bg-red-950/40 border border-red-900/50 hover:border-red-700/60 disabled:opacity-40 disabled:cursor-not-allowed text-red-400 font-cyber font-semibold tracking-wide transition-all"
+        @click="rejectApplication"
+      >
+        {{ rejecting ? 'Rejecting…' : 'Reject Job' }}
+      </button>
+      <button
+        :disabled="submitting || rejecting"
         class="px-4 py-2 text-sm rounded bg-cyan-900/30 hover:bg-cyan-900/50 border border-cyber-cyan/60 disabled:opacity-40 disabled:cursor-not-allowed text-cyber-cyan font-cyber font-semibold tracking-wide transition-all glow-cyan-sm"
         @click="submitAnswers"
       >

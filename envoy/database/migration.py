@@ -1268,6 +1268,27 @@ def apply_domain_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_blocked_reasoning_migration(db_path)
+
+
+def apply_blocked_reasoning_migration(db_path: Path) -> None:
+    """Add blocked_questions.reasoning column.
+
+    reasoning TEXT — LLM-generated explanation of why a question was blocked,
+    shown in the dashboard to guide the user on what profile data to add.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(blocked_questions)")}
+        if "reasoning" not in existing:
+            conn.execute("ALTER TABLE blocked_questions ADD COLUMN reasoning TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def apply_target_companies_migration(db_path: Path) -> None:
     """Add target_companies table and rename orphaned jobs from removed adapters.

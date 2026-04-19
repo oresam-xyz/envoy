@@ -144,6 +144,14 @@ def run_hn_outreach_drafts(
             )
             continue
 
+        if recruiter_email.lower() == profile.email.lower():
+            logger.warning(
+                "Skipping HN outreach — contact email matches candidate inbox (%s)",
+                recruiter_email,
+                extra={"phase": "outreach", "action": "self_email_skip"},
+            )
+            continue
+
         parts = profile.email.split("@", 1)
         from_address = f"{parts[0]}+app{app_id}@{parts[1]}" if len(parts) == 2 else profile.email
 

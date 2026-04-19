@@ -138,6 +138,7 @@ def _read_settings(db: DatabaseTracker) -> dict:
         },
         "outreach": {
             "enabled": get("outreach.enabled", False),
+            "collaboration_enabled": get("outreach.collaboration_enabled", False),
         },
         "llm": {
             "business_hours_suppress":      get("llm.business_hours_suppress",      True),
@@ -241,6 +242,8 @@ def _validate_settings(body: dict) -> list[str]:
     oa = body.get("outreach", {})
     if "enabled" in oa and not isinstance(oa["enabled"], bool):
         errors.append("outreach.enabled must be a boolean")
+    if "collaboration_enabled" in oa and not isinstance(oa["collaboration_enabled"], bool):
+        errors.append("outreach.collaboration_enabled must be a boolean")
 
     llm = body.get("llm", {})
     if "business_hours_suppress" in llm and not isinstance(llm["business_hours_suppress"], bool):
@@ -288,11 +291,6 @@ def _background_submit_awaiting(db_path: Path) -> None:
 # ------------------------------------------------------------------
 # GET /api/settings/source-health
 # ------------------------------------------------------------------
-
-@router.get("/llm-cost")
-async def get_llm_cost(db: DatabaseTracker = Depends(get_db)) -> dict:
-    return db.get_llm_cost_summary()
-
 
 @router.get("/source-health")
 async def get_source_health(db: DatabaseTracker = Depends(get_db)) -> dict:
@@ -409,6 +407,8 @@ async def put_settings(
     oa = body.get("outreach", {})
     if "enabled" in oa:
         db.set_setting("outreach.enabled", bool(oa["enabled"]))
+    if "collaboration_enabled" in oa:
+        db.set_setting("outreach.collaboration_enabled", bool(oa["collaboration_enabled"]))
 
     llm = body.get("llm", {})
     if "business_hours_suppress" in llm:

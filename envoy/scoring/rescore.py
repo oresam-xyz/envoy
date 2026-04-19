@@ -256,6 +256,8 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
                 )
                 if domain:
                     db.update_job_domain(job_id, domain)
+                if row["company_obj_id"] is not None:
+                    db.update_company_match_score(row["company_obj_id"], final_score)
             return True
 
         except Exception:

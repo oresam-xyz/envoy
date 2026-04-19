@@ -116,7 +116,14 @@ async def list_jobs(
     if stage and stage in _STAGE_STATES:
         states = _STAGE_STATES[stage]
         placeholders = ",".join("?" * len(states))
-        conditions.append(f"COALESCE(a.state, 'pending') IN ({placeholders})")
+        state_clause = f"COALESCE(a.state, 'pending') IN ({placeholders})"
+        if stage == "active":
+            conditions.append(
+                f"({state_clause} OR EXISTS ("
+                "SELECT 1 FROM interview_rounds ir WHERE ir.application_id = a.latest_id))"
+            )
+        else:
+            conditions.append(state_clause)
         params.extend(states)
 
     where = ("WHERE " + " AND ".join(conditions)) if conditions else ""

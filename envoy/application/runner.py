@@ -223,7 +223,7 @@ class ApplicationRunner:
 
         # 5. Resolve answers
         resolver = AnswerResolver(self._db, self._candidate, self._llm)
-        answers, blocked, disqualifiers = resolver.resolve_form(form_spec, job, app_id=app_id)
+        answers, blocked_with_reasons, disqualifiers = resolver.resolve_form(form_spec, job, app_id=app_id)
 
         # 5a. Disqualifying question found — abort and mark the job disqualified
         if disqualifiers:
@@ -243,9 +243,9 @@ class ApplicationRunner:
             return "disqualified"
 
         # 6. Blocked questions → needs_input
-        if blocked:
+        if blocked_with_reasons:
             blocked_dicts = []
-            for q in blocked:
+            for q, reason in blocked_with_reasons:
                 suggestion = None
                 if self._llm:
                     try:
@@ -272,12 +272,13 @@ class ApplicationRunner:
                             if q.options else None
                         ),
                         "suggested_answer": suggestion,
+                        "reasoning":        reason,
                     }
                 )
             self._db.save_blocked_questions(app_id, job_id, blocked_dicts)
             self._db.update_application_state(app_id, "needs_input")
             logger.info(
-                "Application %s needs_input — %d blocked question(s)", app_id, len(blocked)
+                "Application %s needs_input — %d blocked question(s)", app_id, len(blocked_with_reasons)
             )
             from envoy.events import emit
             emit("application_event", {
@@ -285,7 +286,7 @@ class ApplicationRunner:
                 "title": job.get("title") or "",
                 "company": job.get("company") or "",
                 "state": "needs_input",
-                "blocked": len(blocked),
+                "blocked": len(blocked_with_reasons),
             })
             return "needs_input"
 
@@ -437,6 +438,13 @@ class ApplicationRunner:
                     logger.info(
                         "Cover letter injected into field %r for job_id=%s", cl_q.name, job_id
                     )
+
+        # Inject city for Greenhouse location autocomplete (#candidate-location is a
+        # built-in Greenhouse field not returned by the questions API).
+        _city = getattr(self._candidate, "city", None)
+        if _city and not any(a.name == "candidate-location" for a in answers):
+            from envoy.ats.schemas import FilledAnswer
+            answers.append(FilledAnswer(name="candidate-location", value=_city))
 
         # 10. Build FilledForm → ready_to_submit → awaiting_approval (manual apply)
         try:
@@ -952,6 +960,12 @@ class ApplicationRunner:
                 f"{'_'.join(p for p in [_first, _last] if p)}_CV.pdf"
                 if _first or _last else None
             )
+
+            # Inject city for Greenhouse location autocomplete if not already present.
+            _city = getattr(self._candidate, "city", None)
+            if _city and not any(a.name == "candidate-location" for a in answers):
+                from envoy.ats.schemas import FilledAnswer
+                answers.append(FilledAnswer(name="candidate-location", value=_city))
 
             filled = FilledForm(
                 form_spec=form_spec,

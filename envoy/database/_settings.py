@@ -133,6 +133,7 @@ class _SettingsMixin:
 
         # Proactive outreach
         _add("outreach.enabled",                             config.outreach.enabled)
+        _add("outreach.collaboration_enabled",               config.outreach.collaboration_enabled)
 
         # Source health auto-suppression
         _add("scoring.source_auto_disable",                  config.scoring.source_auto_disable)

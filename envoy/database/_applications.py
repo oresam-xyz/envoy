@@ -435,8 +435,8 @@ class _ApplicationsMixin:
                 """
                 INSERT INTO blocked_questions
                     (application_id, job_id, question_label, field_type,
-                     required, options_json, suggested_answer)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                     required, options_json, suggested_answer, reasoning)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     application_id,
@@ -446,6 +446,7 @@ class _ApplicationsMixin:
                     int(q.get("required", True)),
                     q.get("options_json"),
                     q.get("suggested_answer"),
+                    q.get("reasoning"),
                 ),
             )
         self._conn.commit()

@@ -253,7 +253,7 @@ onMounted(() => {
     </aside>
 
     <!-- Table -->
-    <div class="flex-1 overflow-y-auto">
+    <div class="flex-1 overflow-y-auto" @click.self="colsPopoverOpen = false">
       <table class="w-full text-sm border-collapse table-fixed">
         <thead class="sticky top-0 bg-gray-900 border-b border-cyan-900/40 z-10">
           <tr>

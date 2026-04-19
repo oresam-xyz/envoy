@@ -101,6 +101,7 @@ _L1_MAPPINGS: list[tuple[str, str, object]] = [
     ("veteran",         "veteran_status",   None),
     ("disability",      "disability_status", None),
     ("current company", "current_company",  None),
+    ("most recent",     "current_company",  None),
     ("current employer","current_company",  None),
     ("job title",       "current_title",    None),
     ("current title",   "current_title",    None),
@@ -161,6 +162,7 @@ class Resolution:
     answer: str | int | list | None
     confidence: float
     source: str  # profile | llm | blocked | skipped
+    reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -200,12 +202,13 @@ class AnswerResolver:
         form_spec: FormSpec,
         job: dict | None = None,
         app_id: int | None = None,
-    ) -> tuple[list[FilledAnswer], list[FormQuestion], list[FormQuestion]]:
+    ) -> tuple[list[FilledAnswer], list[tuple[FormQuestion, str]], list[FormQuestion]]:
         """Resolve all questions in form_spec.
 
         Returns:
             (filled_answers, blocked_questions, disqualifying_questions)
-            blocked_questions are required fields that could not be resolved.
+            blocked_questions are (FormQuestion, reason) pairs for required fields
+            that could not be resolved, where reason explains why resolution failed.
             disqualifying_questions are fields whose answers indicate the job is
             incompatible with the candidate's preferences (e.g. office required
             when candidate is remote-only). Caller should abort and disqualify
@@ -214,7 +217,7 @@ class AnswerResolver:
         job = job or {}
         self._app_id = app_id  # used by _level1_profile to tag the email field
         filled: list[FilledAnswer] = []
-        blocked: list[FormQuestion] = []
+        blocked: list[tuple[FormQuestion, str]] = []
         disqualifiers: list[FormQuestion] = []
 
         # When using a remote (paid) LLM, stop processing as soon as a required
@@ -229,7 +232,7 @@ class AnswerResolver:
                 disqualifiers.append(question)
                 break  # no point processing further
             elif resolution.source == "blocked":
-                blocked.append(question)
+                blocked.append((question, resolution.reason))
                 if _llm_is_remote:
                     break
             elif resolution.source == "skipped":
@@ -279,9 +282,10 @@ class AnswerResolver:
                 return r
 
         # Level 4: blocked or skipped
+        reason = self._blocking_reason(question)
         if question.required:
-            return Resolution(answer=None, confidence=0.0, source="blocked")
-        return Resolution(answer=None, confidence=0.0, source="skipped")
+            return Resolution(answer=None, confidence=0.0, source="blocked", reason=reason)
+        return Resolution(answer=None, confidence=0.0, source="skipped", reason=reason)
 
     # ------------------------------------------------------------------
     # Level 1 — profile mapping
@@ -304,6 +308,17 @@ class AnswerResolver:
             if budget:
                 return Resolution(answer=str(int(budget)), confidence=0.8, source="profile")
             return None  # optional field — falls through to skipped
+
+        # Special case: privacy/consent acknowledgement selects
+        # e.g. "By selecting 'I agree' ... privacy policy" — always accept
+        if any(kw in label_lower for kw in ("privacy policy", "i agree", "i understand", "candidate privacy", "data privacy", "gdpr")):
+            if question.options:
+                # Pick the first option that contains "agree" or "accept"; fall back to first option
+                for opt in question.options:
+                    if any(w in opt.label.lower() for w in ("agree", "accept", "yes", "consent")):
+                        return Resolution(answer=opt.label, confidence=1.0, source="profile")
+                return Resolution(answer=question.options[0].label, confidence=1.0, source="profile")
+            return Resolution(answer="I Agree", confidence=1.0, source="profile")
 
         # Special case: referral source ("how did you hear about us?")
         # Priority: settings override → board name → "Job Application Agent"
@@ -449,6 +464,22 @@ class AnswerResolver:
 
         return None
 
+    def _blocking_reason(self, question: FormQuestion) -> str:
+        """Explain why a question could not be resolved — shown in the dashboard."""
+        label_lower = question.label.lower()
+        # Check if an L1 mapping exists for this label but the profile field is unset
+        for substring, attr, _ in _L1_MAPPINGS:
+            if substring in label_lower:
+                return f"Profile field '{attr}' is not set — update your profile"
+        # Dropdown with no profile mapping
+        if question.options:
+            return "Dropdown with no profile mapping — choose an option manually"
+        # LLM was available but generated nothing (open-text field)
+        if self._llm is not None:
+            return "LLM could not generate an answer — add more context to your profile"
+        # No LLM at all
+        return "No profile mapping and no LLM available — add this to your answer bank or profile"
+
     def _resolve_work_auth(self, question: FormQuestion) -> Resolution:
         """Resolve a work-authorisation question with jurisdiction awareness."""
         code = _extract_country_code(question.label)
@@ -457,7 +488,8 @@ class AnswerResolver:
             # No country found in label — cannot determine jurisdiction safely → block
             if question.required:
                 logger.debug("Work auth question with no extractable country: %r", question.label)
-                return Resolution(answer=None, confidence=0.0, source="blocked")
+                return Resolution(answer=None, confidence=0.0, source="blocked",
+                                  reason="Work authorisation question — could not determine jurisdiction from label; answer manually")
             return Resolution(answer=None, confidence=0.0, source="skipped")
 
         # Check if candidate is authorised for this jurisdiction

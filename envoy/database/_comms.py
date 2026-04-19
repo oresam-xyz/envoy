@@ -176,16 +176,23 @@ class _CommsMixin:
         ).fetchone()
 
     def get_pending_review_items(self, type: str | None = None) -> list[sqlite3.Row]:
+        # Exclude items where the outgoing 'to' address is the candidate's own inbox.
+        _self_filter = (
+            " AND LOWER(json_extract(payload_original, '$.to')) IS NOT"
+            " LOWER((SELECT json_extract(data_json, '$.email') FROM candidate_profile WHERE id = 1))"
+        )
         if type:
             return self._conn.execute(
                 "SELECT * FROM review_queue WHERE status = 'pending' AND type = ?"
-                " ORDER BY created_at ASC",
+                + _self_filter
+                + " ORDER BY created_at ASC",
                 (type,),
             ).fetchall()
         return self._conn.execute(
             "SELECT * FROM review_queue WHERE status = 'pending'"
             " AND type != 'outreach_contact'"
-            " ORDER BY created_at ASC"
+            + _self_filter
+            + " ORDER BY created_at ASC"
         ).fetchall()
 
     def count_pending_review_items(self) -> int:
@@ -324,6 +331,67 @@ class _CommsMixin:
                 (f"%@{domain}",),
             ).fetchone()
         return row
+
+    def get_outreach_conversation(self, outreach_id: int) -> list[dict]:
+        """Return accumulated conversation turns for a collaboration outreach.
+
+        Stored as a JSON array in outreach_log.raw_json["conversation"]. Returns
+        an empty list if no conversation history exists yet.
+        """
+        row = self._conn.execute(
+            "SELECT raw_json FROM outreach_log WHERE id = ?", (outreach_id,)
+        ).fetchone()
+        if not row or not row["raw_json"]:
+            return []
+        try:
+            meta = json.loads(row["raw_json"])
+            return list(meta.get("conversation") or [])
+        except (json.JSONDecodeError, TypeError):
+            return []
+
+    def append_outreach_conversation_turn(
+        self,
+        outreach_id: int,
+        role: str,
+        body: str,
+        received_at: str | None = None,
+    ) -> None:
+        """Append a conversation turn to outreach_log.raw_json["conversation"].
+
+        role: "us" or "them". Idempotent on duplicate body content.
+        """
+        row = self._conn.execute(
+            "SELECT raw_json FROM outreach_log WHERE id = ?", (outreach_id,)
+        ).fetchone()
+        if not row:
+            return
+        try:
+            meta: dict = json.loads(row["raw_json"] or "{}")
+        except (json.JSONDecodeError, TypeError):
+            meta = {}
+        turns: list[dict] = list(meta.get("conversation") or [])
+        turns.append({"role": role, "body": body[:1000], "at": received_at or ""})
+        meta["conversation"] = turns
+        self._conn.execute(
+            "UPDATE outreach_log SET raw_json = ? WHERE id = ?",
+            (json.dumps(meta), outreach_id),
+        )
+        self._conn.commit()
+
+    def set_outreach_scheduling_offered(self, outreach_id: int) -> None:
+        """Mark that scheduling slots have been offered for this outreach row."""
+        row = self._conn.execute(
+            "SELECT raw_json FROM outreach_log WHERE id = ?", (outreach_id,)
+        ).fetchone()
+        if not row:
+            return
+        meta = json.loads(row["raw_json"] or "{}")
+        meta["scheduling_slots_sent"] = True
+        self._conn.execute(
+            "UPDATE outreach_log SET raw_json = ? WHERE id = ?",
+            (json.dumps(meta), outreach_id),
+        )
+        self._conn.commit()
 
     def get_outreach_log(
         self,

@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from envoy.config import load_config, load_config_from_db
 from envoy.database.migration import apply_migration, apply_llm_queue_migration
 from envoy.database.tracker import DatabaseTracker, _DEFAULT_DB
-from .routes import applications, companies, credentials as credentials_router, emails, jobs, llm as llm_router, oauth as oauth_router, orchestrator as orchestrator_router, overview, profile, review as review_router, settings as settings_router, target_companies as target_companies_router
+from .routes import applications, companies, credentials as credentials_router, emails, jobs, llm as llm_router, oauth as oauth_router, orchestrator as orchestrator_router, overview, profile, review as review_router, settings as settings_router, target_companies as target_companies_router, util as util_router
 from .routes.profile import portfolio_router
 
 
@@ -62,6 +62,7 @@ app.include_router(llm_router.router,          prefix="/api/llm")
 app.include_router(orchestrator_router.router, prefix="/api/orchestrator")
 app.include_router(target_companies_router.router, prefix="/api/target-companies")
 app.include_router(oauth_router.router,           prefix="/api/oauth")
+app.include_router(util_router.router,            prefix="/api/util")
 
 # Serve built Vue SPA — must come after all API routes
 _DIST = Path(__file__).parent.parent / "frontend" / "dist"

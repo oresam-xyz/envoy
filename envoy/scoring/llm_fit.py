@@ -19,19 +19,6 @@ from envoy.llm.client import truncate_to_tokens
 
 logger = logging.getLogger("envoy.scoring.llm_fit")
 
-# Languages where scoring wrong (i.e. candidate doesn't have them) must be caught.
-# Maps a regex pattern (matched against title+description) to the canonical skill name.
-# Only fires when NONE of the canonical forms appear in candidate.skills.
-_WRONG_LANG_PATTERNS: list[tuple[re.Pattern, list[str]]] = [
-    (re.compile(r"\bC#\b|\.NET|ASP\.Net|ASPX", re.IGNORECASE), ["C#", "C# .NET", ".NET"]),
-    (re.compile(r"\bPHP\b", re.IGNORECASE), ["PHP"]),
-    (re.compile(r"\bRuby\b|\bRails\b", re.IGNORECASE), ["Ruby", "Rails", "Ruby on Rails"]),
-    (re.compile(r"\bSwift\b|\bKotlin\b", re.IGNORECASE), ["Swift", "Kotlin"]),
-    (re.compile(r"\bCOBOL\b", re.IGNORECASE), ["COBOL"]),
-    (re.compile(r"\bLua\b", re.IGNORECASE), ["Lua"]),
-    (re.compile(r"\bScala\b", re.IGNORECASE), ["Scala"]),
-]
-
 # Regex for job titles that are clearly non-SWE roles
 _NON_SWE_TITLE_RE = re.compile(
     r"\b(QA|quality assurance|test automation|tester|testing engineer|"
@@ -84,21 +71,7 @@ def _apply_hard_score_caps(
 
     Returns (fit, interview) after applying all relevant caps.
     """
-    title_and_desc = f"{job.title} {(job.description or '')[:500]}"
-    candidate_skills_lower = {s.lower() for s in (candidate.skills or [])}
-
     # ── FIT caps ────────────────────────────────────────────────────────────
-
-    # Wrong primary language: the job requires a language the candidate doesn't have.
-    for pattern, skill_forms in _WRONG_LANG_PATTERNS:
-        if pattern.search(title_and_desc):
-            if not any(s.lower() in candidate_skills_lower for s in skill_forms):
-                if fit > 0.05:
-                    logger.debug(
-                        "Fit cap (wrong primary language): %.2f → 0.05", fit,
-                    )
-                    fit = 0.05
-                break
 
     # Non-SWE role: title OR description signals primary work is not software development.
     title_plus_desc_head = f"{job.title or ''} {(job.description or '')[:1500]}"
@@ -515,6 +488,17 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         f"  - Remote ok: {remote_ok}"
     )
 
+    salary_floor = getattr(candidate, "salary_floor", None) or 0
+    salary_currency = getattr(candidate, "salary_currency", None) or "ZAR"
+    preferred_day_rate = getattr(candidate, "preferred_day_rate", None) or 0
+    day_rate_currency = getattr(candidate, "day_rate_currency", None) or salary_currency
+    floor_lines: list[str] = []
+    if salary_floor > 0:
+        floor_lines.append(f"  - Salary floor: {salary_floor:,.0f} {salary_currency} p.a.")
+    if preferred_day_rate > 0:
+        floor_lines.append(f"  - Preferred day rate: {preferred_day_rate:,.0f} {day_rate_currency}/day")
+    floor_block = "\n".join(floor_lines)
+
     task2_block = (
         "═══ TASK 2 — WIN PROBABILITY ═══\n"
         "Score 0.0–1.0: if this candidate submits a bid/proposal, what is the probability the client awards them the project?\n"
@@ -556,12 +540,12 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "Reduce within bands for:\n"
         f"  • Title is Senior/Principal/Staff/Lead AND candidate has ≤5 YoE → significant reduction\n"
         "  • Listing via a recruitment agency, not direct employer → small reduction\n"
-        "  • Stated salary below candidate floor → large reduction (they won't call)\n"
-        "  • Key skills confirmed absent from candidate list → reduction per missing skill\n"
-        "  • Timezone constraint that makes the remote arrangement impractical → moderate reduction\n"
-        "Increase within bands for:\n"
-        "  • Candidate has a rare/specific skill explicitly called out in the JD → small boost\n"
-        "Round to nearest 0.05.\n\n"
+        + (f"  • Stated salary below candidate floor ({salary_floor:,.0f} {salary_currency}) → reduce by 0.15–0.30; equity/growth/learning value may offset a small gap\n" if salary_floor > 0 else "  • Stated salary below candidate floor → reduce by 0.15–0.30\n")
+        + "  • Key skills confirmed absent from candidate list → reduction per missing skill\n"
+          "  • Timezone constraint that makes the remote arrangement impractical → moderate reduction\n"
+          "Increase within bands for:\n"
+          "  • Candidate has a rare/specific skill explicitly called out in the JD → small boost\n"
+          "Round to nearest 0.05.\n\n"
     )
 
     prompt = (
@@ -572,7 +556,8 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         f"  - Experience: {candidate.years_of_experience} years\n"
         f"  - Looking for: {(getattr(candidate, 'role_description', None) or '')[:300]}\n"
         f"{location_line}\n"
-        f"{company_lines}"
+        + (f"{floor_block}\n" if floor_block else "")
+        + f"{company_lines}"
         f"{freelancer_competition_block}"
         f"{twine_competition_block}"
         f"{truelancer_competition_block}"
@@ -588,12 +573,15 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "IMPORTANT: before identifying any skill as a gap, verify it is absent from the candidate's "
         "skills list above. Do not guess or infer absence — only call something a gap if it is "
         "clearly not in the list.\n\n"
-        "Hard ceilings (output this value immediately, skip the rubric):\n"
+        "Hard ceiling (output 0.05 immediately, skip the rubric):\n"
         "  • Role is NOT primarily software development — QA/testing, HR, finance, sales,\n"
-        "    storage/backup infrastructure, civil/mechanical engineering → 0.05\n"
-        "  • Job requires a primary coding language entirely absent from candidate skills\n"
-        "    (C#/.NET, PHP, Ruby, Swift, COBOL as the MAIN language, not incidental) → 0.05\n\n"
-        "Rubric (if no ceiling):\n"
+        "    storage/backup infrastructure, civil/mechanical engineering → 0.05\n\n"
+        "Language gap guidance (do NOT hard-cap for language mismatch — use rubric):\n"
+        "  • If primary language is transferable (e.g. C# from Java/Kotlin, PHP from Python/JS),\n"
+        "    apply the rubric normally (typically 0.35–0.60) and note the gap in fit_reasoning\n"
+        "  • If primary language has zero overlap with candidate skills, score 0.10–0.20\n"
+        "  • Only score below 0.20 for language gaps when no adjacent skill exists whatsoever\n\n"
+        "Rubric:\n"
         "  1.00  Perfect match — every required skill present, domain and seniority exact\n"
         "  0.90  Near-perfect — all core requirements met, one trivial gap or minor preference mismatch\n"
         "  0.75  Strong overlap, 1–2 minor gaps, right seniority level\n"

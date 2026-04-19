@@ -65,27 +65,129 @@ class OutreachEngine:
             "errors": 0,
         }
 
-        if not self._config.outreach.enabled:
+        if not self._config.outreach.enabled and not self._config.outreach.collaboration_enabled:
             logger.debug("Outreach engine disabled — skipping")
             return summary
 
         cfg = self._config.outreach
+
+        if cfg.enabled:
+            rows = self._db._conn.execute("""
+                SELECT id, name, domain, company_match_score, risk_signals
+                FROM companies
+                WHERE blacklisted = 0
+                  AND (
+                    risk_signals LIKE '%"source": "github"%'
+                    OR risk_signals LIKE '%"source": "gitlab"%'
+                  )
+                  AND company_match_score >= ?
+                ORDER BY company_match_score DESC
+            """, (cfg.min_company_score,)).fetchall()
+
+            logger.info(
+                "Outreach engine: evaluating %d companies with VCS signals (job-seeking)",
+                len(rows),
+                extra={"phase": "outreach", "action": "run_start"},
+            )
+
+            for row in rows:
+                company_id   = row["id"]
+                company_name = row["name"] or ""
+                domain       = row["domain"]
+
+                try:
+                    signals = self._parse_vcs_signals(row["risk_signals"])
+                    eligible, reason = self._is_eligible(company_id, signals)
+                    if not eligible:
+                        summary[f"skipped_{reason}"] = summary.get(f"skipped_{reason}", 0) + 1
+                        continue
+
+                    qualifying = [
+                        s for s in signals
+                        if s["confidence"] >= cfg.min_signal_confidence
+                    ]
+
+                    contact = self._find_contact(company_name, domain)
+                    if contact is None:
+                        logger.debug("No contact found for %r — skipping", company_name)
+                        summary["skipped_no_contact"] += 1
+                        continue
+
+                    subject, body = self._draft_email(company_name, qualifying, contact)
+                    auto_submit = getattr(self._config.limits, "auto_submit_enabled", False)
+                    primary_source = next(
+                        (s.get("source", "github") for s in qualifying), "github"
+                    )
+                    sent = self._create_outreach_records(
+                        company_id, company_name, contact, subject, body, qualifying,
+                        auto_submit=auto_submit,
+                        source=f"{primary_source}_signal",
+                    )
+                    if sent:
+                        summary["auto_sent"] += 1
+                        logger.info(
+                            "Auto-sent outreach email to %r → %s",
+                            company_name, contact["email"],
+                            extra={"phase": "outreach", "action": "auto_sent"},
+                        )
+                    else:
+                        summary["drafted"] += 1
+                        logger.info(
+                            "Queued outreach draft for %r → %s",
+                            company_name, contact["email"],
+                            extra={"phase": "outreach", "action": "draft_queued"},
+                        )
+
+                except Exception as exc:
+                    logger.warning(
+                        "Outreach failed for company_id=%d (%r): %s",
+                        company_id, company_name, exc,
+                        extra={"phase": "outreach", "action": "draft_error"},
+                    )
+                    summary["errors"] += 1
+
+        if cfg.collaboration_enabled:
+            collab_summary = self._run_collaboration()
+            for k, v in collab_summary.items():
+                summary[k] = summary.get(k, 0) + v
+
+        return summary
+
+    # ------------------------------------------------------------------ #
+    # Collaboration outreach mode                                          #
+    # ------------------------------------------------------------------ #
+
+    def _run_collaboration(self) -> dict:
+        """Cold outreach to early-stage GitHub-seeded orgs with no job history.
+
+        Targets companies where company_match_score IS NULL — these entered the
+        DB via the GitHub org seeder, not job discovery. Lower confidence gate
+        (0.65) to include ReleaseEvent and PublicEvent signals. Email framing is
+        builder-to-builder, not job-seeking.
+        """
+        summary: dict[str, int] = {
+            "drafted": 0, "auto_sent": 0,
+            "skipped_no_contact": 0, "skipped_recent_outreach": 0,
+            "skipped_no_signal": 0, "errors": 0,
+        }
+        cfg = self._config.outreach
+
         rows = self._db._conn.execute("""
-            SELECT id, name, domain, company_match_score, risk_signals
+            SELECT id, name, domain, risk_signals
             FROM companies
             WHERE blacklisted = 0
+              AND company_match_score IS NULL
               AND (
                 risk_signals LIKE '%"source": "github"%'
                 OR risk_signals LIKE '%"source": "gitlab"%'
               )
-              AND (company_match_score IS NULL OR company_match_score >= ?)
-            ORDER BY company_match_score DESC NULLS LAST
-        """, (cfg.min_company_score,)).fetchall()
+            ORDER BY id DESC
+        """).fetchall()
 
         logger.info(
-            "Outreach engine: evaluating %d companies with VCS signals",
+            "Outreach engine: evaluating %d companies for collaboration outreach",
             len(rows),
-            extra={"phase": "outreach", "action": "run_start"},
+            extra={"phase": "outreach", "action": "collaboration_start"},
         )
 
         for row in rows:
@@ -95,48 +197,65 @@ class OutreachEngine:
 
             try:
                 signals = self._parse_vcs_signals(row["risk_signals"])
-                eligible, reason = self._is_eligible(company_id, signals)
-                if not eligible:
-                    summary[f"skipped_{reason}"] = summary.get(f"skipped_{reason}", 0) + 1
-                    continue
-
                 qualifying = [
                     s for s in signals
-                    if s["confidence"] >= cfg.min_signal_confidence
+                    if s["confidence"] >= cfg.collaboration_min_confidence
                 ]
+                if not qualifying:
+                    summary["skipped_no_signal"] += 1
+                    continue
+
+                # Cooldown: skip if we already sent a collaboration outreach recently
+                from datetime import datetime, timedelta, timezone
+                cutoff = (
+                    datetime.now(timezone.utc) - timedelta(days=cfg.outreach_cooldown_days)
+                ).isoformat()
+                recent = self._db._conn.execute("""
+                    SELECT id FROM jobs
+                    WHERE source = 'outreach' AND company_id = ? AND discovered_at >= ?
+                    LIMIT 1
+                """, (company_id, cutoff)).fetchone()
+                if recent:
+                    summary["skipped_recent_outreach"] += 1
+                    continue
 
                 contact = self._find_contact(company_name, domain)
                 if contact is None:
-                    logger.debug("No contact found for %r — skipping", company_name)
+                    logger.debug("Collaboration: no contact for %r — skipping", company_name)
                     summary["skipped_no_contact"] += 1
                     continue
 
-                subject, body = self._draft_email(company_name, qualifying, contact)
+                subject, body = self._draft_email(
+                    company_name, qualifying, contact, mode="collaboration"
+                )
                 auto_submit = getattr(self._config.limits, "auto_submit_enabled", False)
                 sent = self._create_outreach_records(
                     company_id, company_name, contact, subject, body, qualifying,
                     auto_submit=auto_submit,
+                    source="collaboration",
+                    external_id_prefix="collaboration",
+                    title_prefix="Collaboration Prospect",
                 )
                 if sent:
                     summary["auto_sent"] += 1
                     logger.info(
-                        "Auto-sent outreach email to %r → %s",
+                        "Auto-sent collaboration email to %r → %s",
                         company_name, contact["email"],
-                        extra={"phase": "outreach", "action": "auto_sent"},
+                        extra={"phase": "outreach", "action": "collaboration_sent"},
                     )
                 else:
                     summary["drafted"] += 1
                     logger.info(
-                        "Queued outreach draft for %r → %s",
+                        "Queued collaboration draft for %r → %s",
                         company_name, contact["email"],
-                        extra={"phase": "outreach", "action": "draft_queued"},
+                        extra={"phase": "outreach", "action": "collaboration_queued"},
                     )
 
             except Exception as exc:
                 logger.warning(
-                    "Outreach failed for company_id=%d (%r): %s",
+                    "Collaboration outreach failed for company_id=%d (%r): %s",
                     company_id, company_name, exc,
-                    extra={"phase": "outreach", "action": "draft_error"},
+                    extra={"phase": "outreach", "action": "collaboration_error"},
                 )
                 summary["errors"] += 1
 
@@ -207,6 +326,7 @@ class OutreachEngine:
         company_name: str,
         signals: list[dict],
         contact: dict,
+        mode: str = "job_seeking",
     ) -> tuple[str, str]:
         profile = self._profile
         first_name = profile.preferred_name or profile.first_name or ""
@@ -228,36 +348,69 @@ class OutreachEngine:
         sources = {s.get("source", "github") for s in signals}
         source_label = " & ".join(s.upper() for s in sorted(sources))
 
-        prompt = (
-            f"Write a short cold outreach email from a software engineer to someone at {company_name}.\n\n"
-            f"RECENT {source_label} ACTIVITY at {company_name}:\n{signal_lines}\n\n"
-            f"CANDIDATE:\n"
-            f"Name: {candidate_name}\n"
-            f"Experience: {years_exp} years\n"
-            f"Skills: {skills_preview}\n\n"
-            f"EMAIL REQUIREMENTS:\n"
-            f"- Start with: {greeting}\n"
-            f"- 3–4 sentences max. Natural and direct.\n"
-            f"- Reference at least one specific {source_label} signal by name "
-            f"(e.g. 'I noticed you made take-home-backend public' or 'I saw you added a few engineers recently')\n"
-            f"- One sentence on what the candidate brings that's relevant\n"
-            f"- Low-pressure close: open to a quick call or conversation\n"
-            f"- Sign off: {first_name}\n\n"
-            f"HARD RULES:\n"
-            f"- Do NOT use: 'I am writing to', 'passionate', 'excited', 'synergy', 'leverage', 'reach out'\n"
-            f"- Sound like a human, not a template\n"
-            f"- No subject line in the body\n\n"
-            f"Then on a new line output exactly:\n"
-            f"SUBJECT: <one line subject>\n\n"
-            f"Output format:\n"
-            f"<email body>\n"
-            f"SUBJECT: <subject line>"
-        )
-
-        system = (
-            "You are writing a brief, genuine cold outreach email on behalf of a software engineer. "
-            "Output only the email body followed by SUBJECT: on the last line. No preamble."
-        )
+        if mode == "collaboration":
+            prompt = (
+                f"Write a short cold email from a software engineer to someone building {company_name}.\n\n"
+                f"RECENT {source_label} ACTIVITY at {company_name}:\n{signal_lines}\n\n"
+                f"SENDER:\n"
+                f"Name: {candidate_name}\n"
+                f"Experience: {years_exp} years\n"
+                f"Skills: {skills_preview}\n\n"
+                f"EMAIL REQUIREMENTS:\n"
+                f"- Start with: {greeting}\n"
+                f"- 3–4 sentences max. Natural and direct.\n"
+                f"- Framing: builder-to-builder curiosity, NOT job-seeking. The sender is interested in what they're building, not looking for employment.\n"
+                f"- Reference at least one specific {source_label} signal by name "
+                f"(e.g. 'I saw you open-sourced scAgent' or 'noticed you pushed a few releases recently')\n"
+                f"- One sentence on what the sender brings that's complementary (relevant skills, not a job pitch)\n"
+                f"- Low-pressure close: open to a quick chat about what they're building\n"
+                f"- Sign off: {first_name}\n\n"
+                f"HARD RULES:\n"
+                f"- Do NOT mention jobs, hiring, or being available for work\n"
+                f"- Do NOT use: 'I am writing to', 'passionate', 'excited', 'synergy', 'leverage', 'reach out'\n"
+                f"- Sound like a human, not a template\n"
+                f"- No subject line in the body\n\n"
+                f"Then on a new line output exactly:\n"
+                f"SUBJECT: <one line subject>\n\n"
+                f"Output format:\n"
+                f"<email body>\n"
+                f"SUBJECT: <subject line>"
+            )
+            system = (
+                "You are writing a brief, genuine cold email on behalf of a software engineer who is curious "
+                "about what another team is building — NOT looking for a job. "
+                "Output only the email body followed by SUBJECT: on the last line. No preamble."
+            )
+        else:
+            prompt = (
+                f"Write a short cold outreach email from a software engineer to someone at {company_name}.\n\n"
+                f"RECENT {source_label} ACTIVITY at {company_name}:\n{signal_lines}\n\n"
+                f"CANDIDATE:\n"
+                f"Name: {candidate_name}\n"
+                f"Experience: {years_exp} years\n"
+                f"Skills: {skills_preview}\n\n"
+                f"EMAIL REQUIREMENTS:\n"
+                f"- Start with: {greeting}\n"
+                f"- 3–4 sentences max. Natural and direct.\n"
+                f"- Reference at least one specific {source_label} signal by name "
+                f"(e.g. 'I noticed you made take-home-backend public' or 'I saw you added a few engineers recently')\n"
+                f"- One sentence on what the candidate brings that's relevant\n"
+                f"- Low-pressure close: open to a quick call or conversation\n"
+                f"- Sign off: {first_name}\n\n"
+                f"HARD RULES:\n"
+                f"- Do NOT use: 'I am writing to', 'passionate', 'excited', 'synergy', 'leverage', 'reach out'\n"
+                f"- Sound like a human, not a template\n"
+                f"- No subject line in the body\n\n"
+                f"Then on a new line output exactly:\n"
+                f"SUBJECT: <one line subject>\n\n"
+                f"Output format:\n"
+                f"<email body>\n"
+                f"SUBJECT: <subject line>"
+            )
+            system = (
+                "You are writing a brief, genuine cold outreach email on behalf of a software engineer. "
+                "Output only the email body followed by SUBJECT: on the last line. No preamble."
+            )
 
         raw = self._llm.complete(prompt, system=system).strip()
 
@@ -287,6 +440,9 @@ class OutreachEngine:
         body: str,
         qualifying_signals: list[dict],
         auto_submit: bool = False,
+        source: str = "github_signal",
+        external_id_prefix: str = "outreach",
+        title_prefix: str = "Proactive Outreach",
     ) -> bool:
         """Create synthetic job, application, and outreach log records.
 
@@ -299,16 +455,24 @@ class OutreachEngine:
         db = self._db
         profile = self._profile
 
+        if contact["email"].lower() == profile.email.lower():
+            logger.warning(
+                "Skipping outreach — contact email matches candidate inbox (%s)",
+                contact["email"],
+                extra={"phase": "outreach", "action": "self_email_skip"},
+            )
+            return False
+
         # 1. Synthetic job — UNIQUE(source, external_id) prevents duplicates
         job_id = db.upsert_job(
             source="outreach",
-            external_id=f"outreach_{company_id}",
-            title=f"Proactive Outreach — {company_name}",
+            external_id=f"{external_id_prefix}_{company_id}",
+            title=f"{title_prefix} — {company_name}",
             company=company_name,
             ats_type="outreach",
             remote=True,
         )
-        db.update_job_dedup_hash(job_id, f"outreach_{company_id}", company_id)
+        db.update_job_dedup_hash(job_id, f"{external_id_prefix}_{company_id}", company_id)
 
         # 2. Application record with +app{id} alias for email monitor linking
         app_id = db.create_application(job_id)
@@ -321,11 +485,8 @@ class OutreachEngine:
         from_address = f"{parts[0]}+app{app_id}@{parts[1]}" if len(parts) == 2 else profile.email
 
         # 3. Outreach log
-        primary_source = next(
-            (s.get("source", "github") for s in qualifying_signals), "github"
-        )
         outreach_id = db.create_outreach(
-            source=f"{primary_source}_signal",
+            source=source,
             company_name=company_name,
             contact_email=contact["email"],
             contact_name=contact.get("name"),
