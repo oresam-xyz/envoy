@@ -51,6 +51,39 @@ class BrowserManager:
         self._chrome_bin: str | None = None
         self._chrome_args: list[str] = []
         self._connect_lock = asyncio.Lock()
+        # Track which event loop owns the current Lock/Playwright/Browser objects.
+        # asyncio.Lock is loop-bound (Python 3.10+ _LoopBoundMixin): if a new event
+        # loop is detected we must recreate the lock and reset browser state so
+        # _connect() can reconnect to the already-running Chrome without a pkill.
+        self._owning_loop: object = None
+
+    def _reset_for_new_loop(self) -> None:
+        """Reset asyncio-loop-bound state when a new event loop is detected.
+
+        asyncio.Lock (Python 3.10+ _LoopBoundMixin) raises RuntimeError if
+        awaited from a different event loop than the one that first acquired it.
+        This happens when discovery adapters call asyncio.run() (which creates
+        and closes a loop) and ATS adapters later call
+        asyncio.get_event_loop().run_until_complete() in a new loop.
+
+        Resetting _browser and _playwright to None forces _connect() to do a
+        fresh Playwright start + connect_over_cdp() to the already-running
+        Chrome — no pkill, no blank window.
+        """
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._owning_loop is not None and self._owning_loop is not current_loop:
+            logger.debug(
+                "BrowserManager: event loop changed — resetting Playwright/browser state "
+                "to reconnect cleanly (avoids Chrome restart and blank windows)",
+                extra={"phase": "browser", "action": "loop_reset"},
+            )
+            self._browser = None
+            self._playwright = None
+            self._connect_lock = asyncio.Lock()
+        self._owning_loop = current_loop
 
     async def get_page(self) -> "Page":
         """Return a page on the managed browser, reconnecting if needed.
@@ -60,6 +93,7 @@ class BrowserManager:
         Only creates a new page when no suitable existing page is found.
         Applies playwright-stealth to every page to suppress automation signals.
         """
+        self._reset_for_new_loop()
         if self._browser is None or not self._browser.is_connected():
             async with self._connect_lock:
                 # Re-check after acquiring the lock — another coroutine may have connected.
@@ -75,6 +109,7 @@ class BrowserManager:
             if page.is_closed():
                 continue
             if page.url not in _BLANK:
+                await self._minimize_window(page)
                 await self._apply_stealth(page)
                 return page
             if blank_page is None:
@@ -87,6 +122,7 @@ class BrowserManager:
                 blank_page.url,
                 extra={"phase": "browser", "action": "reuse_blank_tab"},
             )
+            await self._minimize_window(blank_page)
             await self._apply_stealth(blank_page)
             return blank_page
 
@@ -144,6 +180,24 @@ class BrowserManager:
                 extra={"phase": "browser", "action": "minimize_failed"},
             )
 
+    async def _minimize_after_launch(self) -> None:
+        """Minimize all open Chrome windows immediately after a fresh launch.
+
+        --start-minimized is a WM hint that may not be honoured before the
+        window is painted. This CDP call enforces minimization as soon as the
+        browser is reachable, preventing a blank window from flashing on screen.
+        """
+        if self._browser is None:
+            return
+        try:
+            for ctx in self._browser.contexts:
+                for page in ctx.pages:
+                    if not page.is_closed():
+                        await self._minimize_window(page)
+                        break  # one page per context is enough to address the window
+        except Exception:
+            pass
+
     @staticmethod
     async def humanize(page: "Page", scroll: bool = True) -> None:
         """Simulate human-like behaviour after a page load.
@@ -179,35 +233,20 @@ class BrowserManager:
             pass  # Never let humanize crash the caller
 
     async def is_responsive(self, timeout: float = 5.0) -> bool:
-        """Return True if the CDP-connected Chrome is alive and responding.
+        """Return True if Chrome is alive and serving the CDP debug endpoint.
 
-        Pings an existing page rather than opening a new context, so it never
-        creates blank tabs as a side effect.
+        Probes Chrome directly via HTTP GET /json/version rather than using
+        the cached browser object. This avoids false negatives when the cached
+        Playwright/Browser instance is stale because a previous asyncio.run()
+        closed the event loop that owned it (which would cause every async
+        operation on the stale object to fail and make is_responsive() always
+        return False, triggering an unnecessary restart_chrome() each cycle).
         """
-        if self._browser is None or not self._browser.is_connected():
-            return False
         try:
-            async def _ping() -> None:
-                ctx = (
-                    self._browser.contexts[0]  # type: ignore[union-attr]
-                    if self._browser.contexts  # type: ignore[union-attr]
-                    else None
-                )
-                if ctx is None:
-                    return
-                pages = [p for p in ctx.pages if not p.is_closed()]
-                if pages:
-                    await pages[0].title()
-                else:
-                    # No existing page — open one, ping, close it
-                    page = await ctx.new_page()
-                    try:
-                        await page.title()
-                    finally:
-                        await page.close()
-
-            await asyncio.wait_for(_ping(), timeout=timeout)
-            return True
+            import httpx
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                r = await client.get(f"http://localhost:{self._port}/json/version")
+                return r.status_code == 200
         except Exception:
             return False
 
@@ -250,6 +289,53 @@ class BrowserManager:
             "Chrome/Chromium not found. Install it or start Chrome manually with "
             f"--remote-debugging-port={self._port}"
         )
+
+    def _popen_chrome(self) -> None:
+        """Launch Chrome via Popen while preventing it from stealing focus.
+
+        On X11 with xdotool: captures the currently focused window before
+        Chrome appears, then pulses windowfocus back to it from a background
+        thread. Chrome takes ~200–500 ms to create its window; by the time it
+        grabs focus our thread has already returned it several times. The CDP
+        minimize in _minimize_after_launch() finishes the job.
+
+        On Wayland or without xdotool: falls back to plain Popen (existing
+        --start-minimized hint still applies).
+        """
+        import shutil
+        import threading
+
+        active_wid: str | None = None
+        if shutil.which("xdotool"):
+            try:
+                r = subprocess.run(
+                    ["xdotool", "getactivewindow"],
+                    capture_output=True, text=True, timeout=1,
+                )
+                active_wid = r.stdout.strip() or None
+            except Exception:
+                pass
+
+        self._chrome_proc = subprocess.Popen(
+            [self._chrome_bin] + self._chrome_args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        if active_wid:
+            def _refocus(wid: str) -> None:
+                import time
+                for delay in (0.05, 0.15, 0.3, 0.5, 0.8):
+                    time.sleep(delay)
+                    try:
+                        subprocess.run(
+                            ["xdotool", "windowfocus", wid],
+                            capture_output=True, timeout=1,
+                        )
+                    except Exception:
+                        break
+
+            threading.Thread(target=_refocus, args=(active_wid,), daemon=True).start()
 
     def _clear_chrome_singletons(self) -> None:
         """Remove Chrome's singleton lock files from the user-data-dir.
@@ -314,20 +400,35 @@ class BrowserManager:
                 return
 
         await asyncio.sleep(1.0)
+
+        # Refresh Playwright before connecting. The existing self._playwright may
+        # be stale if its owning event loop was closed by a previous asyncio.run()
+        # call. Using a stale Playwright instance here would cause every
+        # connect_over_cdp() attempt to fail even though Chrome started fine.
+        from playwright.async_api import async_playwright
+        try:
+            if self._playwright is not None:
+                await self._playwright.stop()
+        except Exception:
+            pass
+        self._playwright = await async_playwright().start()
+        # Track the new owning loop so get_page() doesn't reset right after restart.
+        try:
+            self._owning_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+
         import time
-        self._chrome_proc = subprocess.Popen(
-            [self._chrome_bin] + self._chrome_args,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        self._popen_chrome()
         cdp_url = f"http://localhost:{self._port}"
         for _ in range(30):
             try:
-                self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)  # type: ignore[union-attr]
+                self._browser = await self._playwright.chromium.connect_over_cdp(cdp_url)
                 logger.info(
                     "Chrome restarted and reconnected",
                     extra={"phase": "browser", "action": "chrome_restarted"},
                 )
+                await self._minimize_after_launch()
                 return
             except Exception:
                 time.sleep(0.5)
@@ -427,11 +528,7 @@ class BrowserManager:
         # Launch Chrome with persistent user-data-dir
         self._user_data_dir.mkdir(parents=True, exist_ok=True)
         self._chrome_bin, self._chrome_args = self._build_chrome_launch_args()
-        self._chrome_proc = subprocess.Popen(
-            [self._chrome_bin] + self._chrome_args,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        self._popen_chrome()
 
         # Wait for Chrome to start
         import time
@@ -442,6 +539,7 @@ class BrowserManager:
                     "Chrome launched and connected",
                     extra={"phase": "browser", "action": "chrome_launched", "bin": self._chrome_bin},
                 )
+                await self._minimize_after_launch()
                 return
             except Exception:
                 time.sleep(0.5)
