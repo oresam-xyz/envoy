@@ -1247,6 +1247,27 @@ def apply_interview_rounds_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_domain_migration(db_path)
+
+
+def apply_domain_migration(db_path: Path) -> None:
+    """Add jobs.domain column for LLM-classified role domain.
+
+    domain TEXT — LLM-assigned domain label set by score_unscored_jobs().
+    NULL for jobs not yet LLM-scored; overview falls back to regex for those.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+        if "domain" not in existing:
+            conn.execute("ALTER TABLE jobs ADD COLUMN domain TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def apply_target_companies_migration(db_path: Path) -> None:
     """Add target_companies table and rename orphaned jobs from removed adapters.

@@ -346,6 +346,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
             "day_rate":            None,
             "contract_length":     None,
             "inside_ir35":         None,
+            "domain":              "Software Engineering",
             "fit_score":           1.0,
             "interview_score":     1.0,
             "score":               1.0,
@@ -360,6 +361,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "day_rate":            None,
         "contract_length":     None,
         "inside_ir35":         None,
+        "domain":              None,
         "fit_score":           0.5,
         "interview_score":     0.5,
         "score":               0.5,
@@ -609,6 +611,13 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
         "day_rate as integer no currency symbol (null if not stated), "
         "contract_length e.g. '6 months' (null if not stated), "
         "inside_ir35: true/false/null.\n\n"
+        "DOMAIN: classify the role into the most specific domain that fits the job title and description.\n"
+        "Use one of these common labels when they apply:\n"
+        "  'Software Engineering', 'Data & ML', 'Business Analysis', 'Product Management',\n"
+        "  'Design', 'Engineering Management', 'Quality Assurance', 'DevOps / Infrastructure',\n"
+        "  'Cybersecurity', 'IT Support', 'Project Management', 'Sales', 'Marketing', 'Finance'.\n"
+        "If none fit well, use a short descriptive label of your own (e.g. 'Blockchain', 'Game Development').\n"
+        "Never use 'Other' — always pick the most specific label you can.\n\n"
         "SKILLS: up to 15 specific technical skills/tools/technologies explicitly required or strongly "
         "preferred. Short canonical names only. No soft skills."
     )
@@ -624,9 +633,10 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
             "day_rate":             {"type": ["integer", "null"]},
             "contract_length":      {"type": ["string", "null"]},
             "inside_ir35":          {"type": ["boolean", "null"]},
+            "domain":               {"type": "string"},
             "skills":               {"type": "array", "items": {"type": "string"}, "maxItems": 15},
         },
-        "required": ["fit_score", "fit_reasoning", "interview_score", "interview_reasoning", "role_type"],
+        "required": ["fit_score", "fit_reasoning", "interview_score", "interview_reasoning", "role_type", "domain"],
     }
 
     try:
@@ -664,6 +674,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
             "day_rate":            result.get("day_rate"),
             "contract_length":     result.get("contract_length"),
             "inside_ir35":         result.get("inside_ir35"),
+            "domain":              result.get("domain"),
             "fit_score":           fit_score,
             "interview_score":     interview_score,
             "score":               final_score,

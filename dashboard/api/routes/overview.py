@@ -362,7 +362,8 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
             SELECT COALESCE(role_type, 'unknown') as role_type,
                    COUNT(*) as count,
                    ROUND(AVG(score), 3) as avg_score
-            FROM jobs {_xs0}
+            FROM jobs
+            WHERE status != 'disqualified' {_xs}
             GROUP BY role_type
             ORDER BY count DESC
             """,
@@ -602,14 +603,15 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
     # ── By domain ─────────────────────────────────────────────────────────────
     by_domain: list[dict] = []
     try:
-        title_rows = conn.execute(
-            f"SELECT title FROM jobs WHERE title IS NOT NULL AND status != 'disqualified' {_xs}",
+        domain_rows = conn.execute(
+            f"SELECT title, domain FROM jobs WHERE title IS NOT NULL AND status != 'disqualified' {_xs}",
             _xp,
         ).fetchall()
         domain_counts: dict[str, int] = defaultdict(int)
-        for r in title_rows:
-            domain = _classify_domain(r["title"])
-            domain_counts[domain or "Other"] += 1
+        for r in domain_rows:
+            # Use LLM-classified domain when available; fall back to regex for unscored jobs
+            d = r["domain"] or _classify_domain(r["title"]) or "Other"
+            domain_counts[d] += 1
         by_domain = [
             {"domain": d, "count": c}
             for d, c in sorted(domain_counts.items(), key=lambda x: -x[1])

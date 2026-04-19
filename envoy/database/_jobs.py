@@ -122,6 +122,14 @@ class _JobsMixin:
         )
         self._conn.commit()
 
+    def update_job_domain(self, job_id: int, domain: str | None) -> None:
+        """Persist LLM-classified domain label on an existing job row."""
+        self._conn.execute(
+            "UPDATE jobs SET domain=? WHERE id=?",
+            (domain, job_id),
+        )
+        self._conn.commit()
+
     def update_job_salary_converted(
         self,
         job_id: int,

@@ -226,6 +226,7 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
             interview_score = max(0.0, min(1.0, float(result.get("interview_score", 0.5))))
             final_score     = round(fit_score * (1.0 - iw) + interview_score * iw, 4)
             role_type       = result.get("role_type", "unknown")
+            domain          = result.get("domain")
 
             breakdown = {
                 "final_score":       final_score,
@@ -253,6 +254,8 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
                     result.get("contract_length"),
                     result.get("inside_ir35"),
                 )
+                if domain:
+                    db.update_job_domain(job_id, domain)
             return True
 
         except Exception:
