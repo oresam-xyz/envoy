@@ -66,21 +66,31 @@ def rescore_stale(config, db, force: bool = False) -> dict:
     # Auto-disable discovery sources with zero qualifying jobs (source_auto_disable).
     # This only affects future discovery — existing unscored jobs in DB are always scored
     # regardless of source health, so good jobs already fetched are not silently dropped.
+    # Also revives previously auto-disabled sources if they now have qualifying jobs.
     if getattr(config.scoring, "source_auto_disable", False):
         min_score = config.limits.min_match_score
         health = db.get_source_health(min_score, min_sample=100)
+        all_settings = db.get_settings()
+
         dead_sources = {h["source"] for h in health if h["qualifying_count"] == 0}
         if dead_sources:
             logger.info(
                 "Source auto-disable: zero qualifying jobs in %s — disabling discovery only",
                 sorted(dead_sources),
             )
-            all_settings = db.get_settings()
             for src in dead_sources:
                 key = f"discovery.sources.{src}"
                 if all_settings.get(key, True) is not False:
                     db.set_setting(key, False)
                     logger.info("Auto-disabled discovery source: %s", src)
+
+        # Re-enable sources that were previously auto-disabled but now have qualifying jobs.
+        revived_sources = {h["source"] for h in health if h["qualifying_count"] > 0}
+        for src in revived_sources:
+            key = f"discovery.sources.{src}"
+            if all_settings.get(key) is False:
+                db.set_setting(key, True)
+                logger.info("Auto-revived discovery source: %s (now has qualifying jobs)", src)
 
     disqualified = pending_grading = prefiltered = failed = 0
 
