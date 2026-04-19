@@ -52,7 +52,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 4h.1  | Auto-Submit — Upwork                 | Pending     | High     |
 | 4h.2  | Auto-Submit — Truelancer             | Pending     | High     |
 | 4h.3  | Auto-Submit — Indeed (feasibility)   | Pending     | High     |
-| 4h.4  | Auto-Submit — Submit Failure Notifications | Pending | High   |
+| 4h.4  | Auto-Submit — Submit Failure Notifications | Complete | —   |
 | 4h.5  | Auto-Submit — Retry Backoff + Cap    | Pending     | High     |
 | 4h.6  | Auto-Submit — Jobicy Delegator UI Override | Pending | High   |
 | 4h.7  | Auto-Submit — Jobicy Native Apply Form     | Pending | Low    |
@@ -67,7 +67,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 5c    | Email Monitor — Dashboard Integration | Complete   | —        |
 | 5d    | Interview Scheduling — Calendar Conflict Check | Pending | Low   |
 | 5e    | Email Monitor — Job Alert Adapter Pattern | Complete | —     |
-| 5f    | Gmail Auth Status → Review Queue Alert    | Pending  | Normal |
+| 5f    | Gmail Auth Status → Review Queue Alert    | Complete | —      |
 | 6     | Orchestration                        | Complete    | —        |
 | 6a    | Dashboard — cyberpunk dark theme     | Complete    | —        |
 | 6b    | Dashboard — List View UX Improvements | Pending   | Normal   |

@@ -1,6 +1,9 @@
 """Gmail OAuth 2.0 re-authentication routes (Phase 5f)."""
 from __future__ import annotations
 
+import base64
+import hashlib
+import os
 import secrets
 import time
 from typing import Any
@@ -18,11 +21,19 @@ _SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
 ]
 _REDIRECT_URI = "http://localhost:8000/api/oauth/gmail/callback"
-_SETTINGS_URL = "http://localhost:5173/settings"
+_SETTINGS_URL = "/settings"
 _STATE_TTL = 600  # 10 minutes
 
-# In-memory CSRF state store — single-user local app, no persistence needed
-_pending_states: dict[str, float] = {}
+# state -> (timestamp, code_verifier)
+_pending_states: dict[str, tuple[float, str]] = {}
+
+
+def _pkce_pair() -> tuple[str, str]:
+    verifier = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()
+    ).rstrip(b"=").decode()
+    return verifier, challenge
 
 
 def _get_store() -> CredentialsStore:
@@ -58,8 +69,15 @@ def gmail_auth_start(store: CredentialsStore = Depends(_get_store)) -> RedirectR
     }
     flow = Flow.from_client_config(client_config, scopes=_SCOPES, redirect_uri=_REDIRECT_URI)
     state = secrets.token_urlsafe(24)
-    auth_url, _ = flow.authorization_url(access_type="offline", prompt="consent", state=state)
-    _pending_states[state] = time.time()
+    code_verifier, code_challenge = _pkce_pair()
+    auth_url, _ = flow.authorization_url(
+        access_type="offline",
+        prompt="consent",
+        state=state,
+        code_challenge=code_challenge,
+        code_challenge_method="S256",
+    )
+    _pending_states[state] = (time.time(), code_verifier)
     return RedirectResponse(auth_url)
 
 
@@ -76,7 +94,7 @@ def gmail_auth_callback(
     if not state or state not in _pending_states:
         return RedirectResponse(f"{_SETTINGS_URL}?gmail_auth=error&reason=invalid_state")
 
-    ts = _pending_states.pop(state)
+    ts, code_verifier = _pending_states.pop(state)
     if time.time() - ts > _STATE_TTL:
         return RedirectResponse(f"{_SETTINGS_URL}?gmail_auth=error&reason=state_expired")
 
@@ -98,7 +116,7 @@ def gmail_auth_callback(
             }
         }
         flow = Flow.from_client_config(client_config, scopes=_SCOPES, redirect_uri=_REDIRECT_URI)
-        flow.fetch_token(code=code)
+        flow.fetch_token(code=code, code_verifier=code_verifier)
         creds = flow.credentials
         if not creds.refresh_token:
             return RedirectResponse(

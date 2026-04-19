@@ -60,6 +60,7 @@ _PAGE_DELAY_MAX = 4.0
 
 _JOB_ID_RE = re.compile(r"-job-(\d+)\.aspx$", re.IGNORECASE)
 _TAG_RE = re.compile(r"<[^>]+>")
+_LOGIN_PATH_RE = re.compile(r"/(accounts|login|signin|sign-in)", re.IGNORECASE)
 
 
 @register
@@ -261,6 +262,15 @@ class CareerJunctionAdapter(BaseDiscoveryAdapter):
                     follow_redirects=True,
                 )
                 response.raise_for_status()
+                final_path = str(response.url.path)
+                if _LOGIN_PATH_RE.search(final_path):
+                    logger.warning(
+                        "CareerJunction redirected to login page url=%r final=%r — skipping",
+                        url,
+                        str(response.url),
+                        extra={"phase": "discovery", "action": "login_redirect"},
+                    )
+                    return None
                 return response.text
             except httpx.HTTPStatusError as exc:
                 logger.warning(
