@@ -25,7 +25,7 @@ and the design decision notes for every implemented feature. Consult it when:
 | 2.2c  | Company Enrichment History           | Complete    | —        |
 | 2.3   | Discovery Adapters                   | Complete    | —        |
 | 2.3f  | Contract Role Classification at Discovery | Complete | —      |
-| 2.3f.1| Role Type Unknown — Investigation & Fix  | Pending  | Normal |
+| 2.3f.1| Role Type Unknown — Investigation & Fix  | Complete | —      |
 | 2.3g  | Company Domain Resolution at Discovery   | Pending  | Normal |
 | 2.3e  | Remaining job board adapters         | Complete    | —        |
 | 2.3b  | Multithreaded Discovery + SQLite WAL | Complete    | —        |

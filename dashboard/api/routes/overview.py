@@ -615,7 +615,7 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
         by_domain = [
             {"domain": d, "count": c}
             for d, c in sorted(domain_counts.items(), key=lambda x: -x[1])
-        ]
+        ][:10]
     except Exception:
         pass
 
