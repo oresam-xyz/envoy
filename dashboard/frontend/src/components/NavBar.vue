@@ -30,9 +30,6 @@ const links = [
   { to: '/pipeline',     label: 'Pipeline' },
   { to: '/orchestrator', label: 'Orchestrator' },
   { to: '/companies',    label: 'Companies' },
-  { to: '/profile',      label: 'Profile' },
-  { to: '/settings',     label: 'Settings' },
-  { to: '/review',       label: 'Review' },
 ]
 </script>
 

@@ -223,10 +223,19 @@ function browsePhoto() {
   const input = document.getElementById('photo-file-input') as HTMLInputElement
   input?.click()
 }
-function onPhotoSelected(event: Event) {
+async function onPhotoSelected(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
-  profileForm.photo_path = (file as any).path ?? file.name
+  const fd = new FormData()
+  fd.append('file', file)
+  const res = await fetch('/api/profile/photo', { method: 'POST', body: fd })
+  if (res.ok) {
+    const data = await res.json()
+    profileForm.photo_path = data.photo_path
+    showToast('Photo uploaded', 'success')
+  } else {
+    showToast('Photo upload failed', 'error')
+  }
 }
 
 

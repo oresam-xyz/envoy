@@ -21,6 +21,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import ValidationError
 
 from envoy.candidate.profile import (
@@ -65,6 +66,46 @@ async def get_profile(db: DatabaseTracker = Depends(get_db)):
     if profile is None:
         return {"exists": False}
     return profile.model_dump()
+
+
+# ------------------------------------------------------------------
+# GET /api/profile/photo
+# ------------------------------------------------------------------
+
+@router.get("/photo")
+async def get_profile_photo(db: DatabaseTracker = Depends(get_db)):
+    profile = load_profile(db)
+    if profile is None or not profile.photo_path:
+        raise HTTPException(status_code=404, detail="No profile photo set")
+    path = Path(profile.photo_path)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Photo file not found")
+    return FileResponse(path)
+
+
+# ------------------------------------------------------------------
+# POST /api/profile/photo  (upload)
+# ------------------------------------------------------------------
+
+_PHOTO_DIR = Path.home() / ".envoy"
+_ALLOWED_PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+@router.post("/photo")
+async def upload_profile_photo(file: UploadFile, db: DatabaseTracker = Depends(get_db)):
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in _ALLOWED_PHOTO_SUFFIXES:
+        raise HTTPException(status_code=400, detail="Unsupported image format")
+    dest = _PHOTO_DIR / f"profile_photo{suffix}"
+    _PHOTO_DIR.mkdir(parents=True, exist_ok=True)
+    data = await file.read()
+    dest.write_bytes(data)
+    # update photo_path in profile
+    profile = load_profile(db)
+    existing = profile.model_dump() if profile else {}
+    existing["photo_path"] = str(dest)
+    save_profile(db, existing)
+    return {"photo_path": str(dest)}
 
 
 # ------------------------------------------------------------------
