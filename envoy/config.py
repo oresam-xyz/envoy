@@ -256,7 +256,7 @@ class ScoringConfig(BaseModel):
     company_job_blend: float = 0.5  # final = blend*company + (1-blend)*job
     weights: ScoringWeightsConfig = Field(default_factory=ScoringWeightsConfig)
     score_ttl_days: int = 14  # re-score jobs older than this many days
-    source_auto_disable: bool = False  # skip LLM scoring for sources where ≥70% of jobs score below threshold
+    source_auto_disable: bool = False  # disable discovery sources whose qualifying rate < 1% once ≥ 90% of their jobs are scored
 
 
 class BrowserConfig(BaseModel):

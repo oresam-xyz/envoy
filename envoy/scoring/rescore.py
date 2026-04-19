@@ -63,34 +63,44 @@ def rescore_stale(config, db, force: bool = False) -> dict:
 
     floor_cache = {k: v[0] for k, v in db.get_salary_floor_conversions().items()}
 
-    # Auto-disable discovery sources with zero qualifying jobs (source_auto_disable).
-    # This only affects future discovery — existing unscored jobs in DB are always scored
-    # regardless of source health, so good jobs already fetched are not silently dropped.
-    # Also revives previously auto-disabled sources if they now have qualifying jobs.
+    # Auto-disable discovery sources once fully scored with a low qualifying rate.
+    # Fires only when ≥ 90% of a source's jobs are scored (coverage threshold), then
+    # permanently disables any source whose qualifying rate is < 1%. No revive — a source
+    # that fails the full evaluation stays disabled.
+    _COVERAGE_THRESHOLD = 90.0
+    _QUALIFYING_THRESHOLD = 1.0
+    _EXCLUDED_SOURCES = {"inbound_email", "manual"}
+
     if getattr(config.scoring, "source_auto_disable", False):
         min_score = config.limits.min_match_score
-        health = db.get_source_health(min_score, min_sample=100)
+        health = db.get_source_health(min_score)
         all_settings = db.get_settings()
 
-        dead_sources = {h["source"] for h in health if h["qualifying_count"] == 0}
+        eligible = [
+            h for h in health
+            if not h["source"].endswith("_alert")
+            and h["source"] not in _EXCLUDED_SOURCES
+            and h["coverage_pct"] >= _COVERAGE_THRESHOLD
+        ]
+
+        dead_sources = {h["source"] for h in eligible if h["qualifying_rate"] < _QUALIFYING_THRESHOLD}
         if dead_sources:
             logger.info(
-                "Source auto-disable: zero qualifying jobs in %s — disabling discovery only",
+                "Source auto-disable: qualifying_rate < %.0f%% after ≥%.0f%% coverage — disabling %s",
+                _QUALIFYING_THRESHOLD,
+                _COVERAGE_THRESHOLD,
                 sorted(dead_sources),
             )
             for src in dead_sources:
                 key = f"discovery.sources.{src}"
                 if all_settings.get(key, True) is not False:
                     db.set_setting(key, False)
-                    logger.info("Auto-disabled discovery source: %s", src)
-
-        # Re-enable sources that were previously auto-disabled but now have qualifying jobs.
-        revived_sources = {h["source"] for h in health if h["qualifying_count"] > 0}
-        for src in revived_sources:
-            key = f"discovery.sources.{src}"
-            if all_settings.get(key) is False:
-                db.set_setting(key, True)
-                logger.info("Auto-revived discovery source: %s (now has qualifying jobs)", src)
+                    logger.info(
+                        "Auto-disabled discovery source: %s (coverage=%.0f%%, qualifying_rate=%.2f%%)",
+                        src,
+                        next(h["coverage_pct"] for h in eligible if h["source"] == src),
+                        next(h["qualifying_rate"] for h in eligible if h["source"] == src),
+                    )
 
     disqualified = pending_grading = prefiltered = failed = 0
 

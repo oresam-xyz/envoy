@@ -368,15 +368,15 @@ class _JobsMixin:
             """
         ).fetchall()
 
-    def get_source_health(self, min_match_score: float, min_sample: int = 100) -> list[dict]:
+    def get_source_health(self, min_match_score: float) -> list[dict]:
         """Return per-source scoring health statistics.
 
-        Only includes sources with at least min_sample scored jobs.
+        Only includes sources with at least 50 total jobs (scored or not).
         Results ordered by qualifying_rate ascending (worst first).
 
         Each row includes:
-          source, scored_count, avg_score, pct_below_threshold,
-          qualifying_count, qualifying_rate (0–100),
+          source, total_count, scored_count, coverage_pct, avg_score,
+          pct_below_threshold, qualifying_count, qualifying_rate (0–100),
           global_qualifying_rate (same value on every row for easy comparison).
         """
         rows = self._conn.execute(
@@ -390,22 +390,24 @@ class _JobsMixin:
             )
             SELECT
                 source,
-                COUNT(*)                                                        AS scored_count,
+                COUNT(*)                                                        AS total_count,
+                COUNT(CASE WHEN score IS NOT NULL THEN 1 END)                  AS scored_count,
+                ROUND(100.0 * COUNT(CASE WHEN score IS NOT NULL THEN 1 END)
+                      / COUNT(*), 1)                                            AS coverage_pct,
                 ROUND(AVG(score), 3)                                            AS avg_score,
-                ROUND(100.0 * SUM(CASE WHEN score < ? THEN 1 ELSE 0 END)
-                      / COUNT(*), 1)                                            AS pct_below_threshold,
+                ROUND(100.0 * SUM(CASE WHEN score IS NOT NULL AND score < ? THEN 1 ELSE 0 END)
+                      / MAX(COUNT(CASE WHEN score IS NOT NULL THEN 1 END), 1), 1) AS pct_below_threshold,
                 SUM(CASE WHEN score >= ? AND status = 'active' THEN 1 ELSE 0 END) AS qualifying_count,
                 ROUND(100.0 * SUM(CASE WHEN score >= ? AND status = 'active' THEN 1 ELSE 0 END)
-                      / COUNT(*), 2)                                            AS qualifying_rate,
+                      / MAX(COUNT(CASE WHEN score IS NOT NULL THEN 1 END), 1), 2) AS qualifying_rate,
                 ROUND(100.0 * (SELECT total_qualifying FROM totals)
                       / MAX((SELECT total_scored FROM totals), 1), 2)          AS global_qualifying_rate
             FROM jobs
-            WHERE scored_at IS NOT NULL AND score IS NOT NULL
             GROUP BY source
-            HAVING COUNT(*) >= ?
+            HAVING COUNT(*) >= 50
             ORDER BY qualifying_rate ASC
             """,
-            (min_match_score, min_match_score, min_match_score, min_match_score, min_sample),
+            (min_match_score, min_match_score, min_match_score, min_match_score),
         ).fetchall()
         return [dict(r) for r in rows]
 
