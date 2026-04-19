@@ -252,7 +252,14 @@ class CaptchaSolver:
                     if (hidden) hidden.value = token;
                 }
 
-                // Submit the verification form
+                // Click the submit button naturally — CF uses event listeners that
+                // form.submit() bypasses, causing the token to be silently ignored.
+                const btn = document.querySelector(
+                    'button[type="submit"], input[type="submit"], #challenge-stage button'
+                );
+                if (btn) { btn.click(); return true; }
+
+                // Fall back to form.submit() if no button found
                 const form = document.querySelector('form');
                 if (form) { form.submit(); return true; }
                 return false;
@@ -261,7 +268,7 @@ class CaptchaSolver:
         )
 
         if not injected:
-            raise CaptchaSolverError("Turnstile token injected but no form found to submit")
+            raise CaptchaSolverError("Turnstile token injected but no form or button found to submit")
 
         await asyncio.sleep(3)  # let the form submit redirect
         logger.info(
@@ -271,30 +278,31 @@ class CaptchaSolver:
         return True
 
     async def _find_turnstile_sitekey(self, page: "Page") -> str | None:
-        """Return the Turnstile sitekey if a Cloudflare challenge is on the page."""
+        """Return the Turnstile sitekey only if a real CF Turnstile widget is present.
+
+        Intentionally narrow: only matches elements/scripts/iframes from
+        challenges.cloudflare.com. Broader patterns (any [data-sitekey],
+        any script with 'sitekey=') produce false positives on pages that
+        host their own widget libraries (e.g. Indeed's own CAPTCHA), causing
+        2captcha to be called with a non-CF sitekey that always fails.
+        """
         return await page.evaluate("""
             () => {
-                // Explicit widget div
-                const widget = document.querySelector('.cf-turnstile, [data-sitekey]');
+                // Explicit CF Turnstile widget div
+                const widget = document.querySelector('.cf-turnstile[data-sitekey]');
                 if (widget) return widget.getAttribute('data-sitekey');
 
-                // Cloudflare challenge page — sitekey in script or iframe src
-                const scripts = Array.from(document.querySelectorAll('script'));
-                for (const s of scripts) {
-                    const m = s.src && s.src.match(/sitekey=([^&"]+)/);
+                // CF challenge page — script src from challenges.cloudflare.com
+                for (const s of document.querySelectorAll('script[src*="challenges.cloudflare.com"]')) {
+                    const m = s.src.match(/sitekey=([^&"]+)/);
                     if (m) return m[1];
                 }
 
-                const iframes = Array.from(document.querySelectorAll('iframe'));
-                for (const f of iframes) {
-                    const m = f.src && f.src.match(/sitekey=([^&"]+)/);
+                // CF challenge page — iframe src from challenges.cloudflare.com
+                for (const f of document.querySelectorAll('iframe[src*="challenges.cloudflare.com"]')) {
+                    const m = f.src.match(/sitekey=([^&"]+)/);
                     if (m) return m[1];
                 }
-
-                // Check page text for inline sitekey
-                const bodyText = document.body && document.body.innerHTML || '';
-                const m2 = bodyText.match(/sitekey['":\\s]+([0-9a-zA-Z_\\.\\-x]{10,})/);
-                if (m2) return m2[1];
 
                 return null;
             }
