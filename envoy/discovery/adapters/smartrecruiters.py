@@ -26,6 +26,7 @@ company identifier has been discovered by a primary adapter.
 from __future__ import annotations
 
 import logging
+import random
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -47,6 +48,8 @@ _TIMEOUT = 20.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
 _PAGE_SIZE = 100
+_PAGE_DELAY_MIN = 0.2
+_PAGE_DELAY_MAX = 0.6
 _USER_AGENT = "envoy-job-agent/1.0 (personal job search automation)"
 
 
@@ -175,6 +178,8 @@ class SmartRecruitersDiscoveryAdapter(BaseDiscoveryAdapter):
             offset += len(items)
             if offset >= total_found:
                 break
+
+            time.sleep(random.uniform(_PAGE_DELAY_MIN, _PAGE_DELAY_MAX))
 
         return jobs
 

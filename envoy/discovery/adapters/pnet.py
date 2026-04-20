@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -61,7 +62,8 @@ _TIMEOUT = 20.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
 _PAGE_SIZE = 25          # PNet search results page size (fixed by platform)
-_DETAIL_DELAY = 0.5      # seconds between detail page requests (polite crawling)
+_DETAIL_DELAY_MIN = 0.3  # seconds between detail page requests (polite crawling)
+_DETAIL_DELAY_MAX = 0.9
 _USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -301,7 +303,7 @@ class PNetAdapter(BaseDiscoveryAdapter):
     # ── Fetch and parse a single job detail page ───────────────────────────────
 
     def _fetch_detail(self, url: str, job_id: str) -> Job | None:
-        time.sleep(_DETAIL_DELAY)
+        time.sleep(random.uniform(_DETAIL_DELAY_MIN, _DETAIL_DELAY_MAX))
         html = self._get_html_abs(url)
         if html is None:
             return None

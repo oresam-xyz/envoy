@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import html
 import logging
+import random
 import re
 import time
 from datetime import datetime, timezone
@@ -57,6 +58,8 @@ _PAGE_SIZE = 100
 _TIMEOUT = 20.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = [1.0, 2.0, 4.0]
+_PAGE_DELAY_MIN = 0.4
+_PAGE_DELAY_MAX = 1.0
 _USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -139,7 +142,7 @@ class JobspressoAdapter(BaseDiscoveryAdapter):
                 break
 
             page += 1
-            time.sleep(0.5)
+            time.sleep(random.uniform(_PAGE_DELAY_MIN, _PAGE_DELAY_MAX))
 
         return jobs[:max_jobs]
 
