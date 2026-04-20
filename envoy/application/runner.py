@@ -76,6 +76,10 @@ def _is_agency_company(source: str, company: str) -> bool:
 class ApplicationRunner:
     """Orchestrates a single application end-to-end."""
 
+    # Backoff minutes for each failure attempt (1-indexed: index 0 = after 1st failure).
+    # Attempt 5 transitions to terminal submit_failed instead of scheduling a retry.
+    _BACKOFF_MINUTES: tuple[int, ...] = (15, 60, 240, 1440)
+
     def __init__(
         self,
         db: "DatabaseTracker",
@@ -809,6 +813,52 @@ class ApplicationRunner:
     # Auto-submit sweep — awaiting_approval → submitted without LLM work
     # ------------------------------------------------------------------
 
+    def _handle_submit_failure(
+        self,
+        app_id: int,
+        job: dict,
+        reason: str,
+        *,
+        maintenance: bool = False,
+    ) -> str:
+        """Increment attempt counter, apply backoff, and transition to submit_failed at cap.
+
+        Returns 'submit_failed' when the cap (5 attempts) is reached, else 'awaiting_approval'.
+        """
+        current = self._db.get_submit_attempt_count(app_id)
+        if maintenance:
+            backoff = 30
+        else:
+            idx = min(current, len(self._BACKOFF_MINUTES) - 1)
+            backoff = self._BACKOFF_MINUTES[idx]
+        new_count = self._db.increment_submit_attempt(app_id, backoff)
+        if new_count >= 5:
+            self._db.update_application_state(app_id, "submit_failed")
+            self._db.create_review_item(
+                "submit_failed",
+                {"app_id": app_id, "reason": reason, "attempts": new_count},
+                entity_id=app_id,
+                entity_table="applications",
+                reason=f"Auto-submit failed {new_count}× ({reason})",
+            )
+            if self._notifier is not None:
+                self._notifier.notify(
+                    "submit_failed",
+                    f"max retries exceeded — {reason}",
+                    job.get("title") or "",
+                    job.get("company") or "",
+                )
+            logger.warning(
+                "submit_awaiting_approval: app_id=%s reached max retries (%d) → submit_failed",
+                app_id, new_count,
+            )
+            return "submit_failed"
+        logger.warning(
+            "submit_awaiting_approval: app_id=%s attempt %d/%d failed (%s), next retry in %d min",
+            app_id, new_count, 5, reason, backoff,
+        )
+        return "awaiting_approval"
+
     def submit_awaiting_approval(self, app_id: int, *, force: bool = False) -> str:
         """Attempt to auto-submit a single awaiting_approval application.
 
@@ -983,7 +1033,7 @@ class ApplicationRunner:
                     "submit_awaiting_approval: ATS blocked for app_id=%s job_id=%s",
                     app_id, job_id,
                 )
-                return "awaiting_approval"
+                return self._handle_submit_failure(app_id, job, "ats_blocked")
             except ATSMaintenanceError as exc:
                 logger.warning(
                     "submit_awaiting_approval: platform maintenance for app_id=%s job_id=%s: %s",
@@ -996,20 +1046,13 @@ class ApplicationRunner:
                         job.get("title") or "",
                         job.get("company") or "",
                     )
-                return "awaiting_approval"
+                return self._handle_submit_failure(app_id, job, "maintenance", maintenance=True)
             except Exception as exc:
                 logger.warning(
                     "submit_awaiting_approval: submit failed for app_id=%s job_id=%s",
                     app_id, job_id, exc_info=True,
                 )
-                if self._notifier is not None:
-                    self._notifier.notify(
-                        "submit_failed",
-                        f"{job.get('ats_type') or 'unknown'} — {type(exc).__name__}",
-                        job.get("title") or "",
-                        job.get("company") or "",
-                    )
-                return "awaiting_approval"
+                return self._handle_submit_failure(app_id, job, type(exc).__name__)
 
             if submit_result.success:
                 try:
@@ -1081,14 +1124,9 @@ class ApplicationRunner:
                     "submit_awaiting_approval: adapter returned success=False for app_id=%s: %s",
                     app_id, submit_result.notes,
                 )
-                if self._notifier is not None:
-                    self._notifier.notify(
-                        "submit_failed",
-                        f"{job.get('ats_type') or 'unknown'} — {submit_result.notes or 'no details'}",
-                        job.get("title") or "",
-                        job.get("company") or "",
-                    )
-                return "awaiting_approval"
+                return self._handle_submit_failure(
+                    app_id, job, submit_result.notes or "success_false"
+                )
 
         finally:
             if _temp_pdf_path is not None:

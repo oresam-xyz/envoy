@@ -70,6 +70,7 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   interview_slot:  'Interview Slot',
   session_expired: 'Session Expired',
   ats_blocked:     'ATS Blocked',
+  submit_failed:   'Submit Failed',
   blocked_app:     'Missing Answer',
   pending_approval:'Pending Approval',
   attention_email: 'Email',
@@ -84,6 +85,7 @@ const REVIEW_KIND_MAP: Record<string, QueueItemKind> = {
   interview_slot:   'interview_slot',
   session_expired:  'session_expired',
   ats_blocked:       'ats_blocked',
+  submit_failed:     'submit_failed',
   system_alert:      'system_alert',
   collab_review:     'collab_review',
 }
@@ -95,20 +97,24 @@ function mapReviewItem(r: ReviewItem): QueueItem {
     ? String(p?.board ?? 'Unknown board')
     : r.type === 'ats_blocked'
       ? String(p?.board ?? 'Unknown ATS')
-      : r.type === 'system_alert'
-          ? String(p?.alert_key ?? 'System Alert').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
-          : r.type === 'collab_review'
-              ? String(p?.company_name ?? `#${r.entity_id}`)
-              : (p?.company_name as string ?? `#${r.entity_id}`)
+      : r.type === 'submit_failed'
+        ? String(p?.reason ?? 'Submit error')
+        : r.type === 'system_alert'
+            ? String(p?.alert_key ?? 'System Alert').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+            : r.type === 'collab_review'
+                ? String(p?.company_name ?? `#${r.entity_id}`)
+                : (p?.company_name as string ?? `#${r.entity_id}`)
   const subtitle = r.type === 'session_expired'
     ? 'Session expired — re-login required'
     : r.type === 'ats_blocked'
       ? 'Bot detection — resolve in Chrome'
-      : r.type === 'system_alert'
-          ? String(p?.message ?? '')
-          : r.type === 'collab_review'
-              ? String(p?.hand_off_reason ?? (p?.action === 'schedule' ? 'Scheduling request' : 'Human review needed'))
-              : (p?.to as string ?? '')
+      : r.type === 'submit_failed'
+        ? `${p?.attempts ?? '?'} attempt(s) — ${p?.reason ?? 'unknown error'}`
+        : r.type === 'system_alert'
+            ? String(p?.message ?? '')
+            : r.type === 'collab_review'
+                ? String(p?.hand_off_reason ?? (p?.action === 'schedule' ? 'Scheduling request' : 'Human review needed'))
+                : (p?.to as string ?? '')
   return {
     key:       `review_${r.id}`,
     kind,
@@ -137,7 +143,7 @@ function mapPendingApp(p: PendingApprovalApp): QueueItem {
     key:       `approval_${p.id}`,
     kind:      'pending_approval',
     title:     p.job_title,
-    subtitle:  p.company_name,
+    subtitle:  p.ats_type ?? 'unknown',
     timestamp: new Date().toISOString(),
     badge:     KIND_BADGE.pending_approval,
     data:      p,
@@ -174,6 +180,7 @@ const KIND_PRIORITY: Record<QueueItemKind, number> = {
   blocked_app:      1,
   session_expired:  1,
   ats_blocked:      1,
+  submit_failed:    1,
   unknown_ats:      2,
   attention_email:  3,
   outreach_draft:   4,
@@ -488,6 +495,27 @@ async function rejectPending(item: QueueItem) {
   }
 }
 
+async function rejectBlocked(item: QueueItem) {
+  resolving.value = true
+  try {
+    const b = asBlocked(item)
+    const res = await fetch(`/api/applications/${b.id}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    showToast('Rejected')
+    closePanel()
+    await fetchBlocked()
+    overviewStore.fetch()
+  } catch (e: unknown) {
+    showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    resolving.value = false
+  }
+}
+
 async function dismissUnknownAts(item: QueueItem) {
   actionPending.value = true
   try {
@@ -525,6 +553,7 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   blocked_app:      'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   session_expired:  'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   ats_blocked:      'color:#e040fb;border-color:rgba(224,64,251,0.4)',
+  submit_failed:    'color:#ff1744;border-color:rgba(255,23,68,0.4)',
   unknown_ats:      'color:#ff6d00;border-color:rgba(255,109,0,0.4)',
   attention_email:  'color:#e040fb;border-color:rgba(224,64,251,0.25)',
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
@@ -599,6 +628,7 @@ function openInChrome(url: string | null | undefined) {
             <option value="pending_approval">Pending Approval</option>
             <option value="blocked_app">Missing Answer</option>
             <option value="ats_blocked">ATS Blocked</option>
+            <option value="submit_failed">Submit Failed</option>
             <option value="unknown_ats">New ATS Needed</option>
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
@@ -807,6 +837,12 @@ function openInChrome(url: string | null | undefined) {
                 </div>
               </div>
 
+              <!-- Reasoning -->
+              <div v-if="q.reasoning" class="rounded px-2 py-1.5" style="background:rgba(255,109,0,0.04);border:1px solid rgba(255,109,0,0.15);">
+                <div class="text-[9px] font-mono text-orange-400/60 uppercase tracking-widest mb-1">Why blocked</div>
+                <p class="text-[11px] font-mono text-gray-400 leading-relaxed">{{ q.reasoning }}</p>
+              </div>
+
               <!-- LLM suggestion -->
               <div v-if="q.suggested_answer" class="rounded px-2 py-1.5" style="background:rgba(0,229,255,0.05);border:1px solid rgba(0,229,255,0.12);">
                 <div class="text-[9px] font-mono text-cyber-cyan/60 uppercase tracking-widest mb-1">Suggested</div>
@@ -842,7 +878,7 @@ function openInChrome(url: string | null | undefined) {
           <template v-else-if="selected.kind === 'pending_approval'">
             <div>
               <div class="font-cyber text-gray-100">{{ asPending(selected).job_title }}</div>
-              <div class="text-xs font-mono text-gray-500 mt-0.5">@ {{ asPending(selected).company_name }}</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">{{ asPending(selected).ats_type ?? 'unknown' }} · {{ asPending(selected).company_name }}</div>
             </div>
 
             <!-- Apply URL + Tailored CV -->
@@ -1045,6 +1081,25 @@ function openInChrome(url: string | null | undefined) {
             </div>
           </template>
 
+          <!-- ── submit_failed ─────────────────────────────────── -->
+          <template v-else-if="selected.kind === 'submit_failed'">
+            <div>
+              <div class="font-cyber" style="color:#ff1744;">❌ Submit Failed</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ (asReview(selected).payload_original as any).attempts ?? '?' }} attempt(s)
+              </div>
+            </div>
+            <div>
+              <p class="text-xs font-mono" style="color:#aaa;">
+                Auto-submission hit the retry cap. Review the error below, then RETRY to reset
+                the backoff counter, or DISMISS to reject the application.
+              </p>
+              <p class="text-xs font-mono mt-2 px-2 py-1 rounded" style="background:rgba(255,23,68,0.08);color:#ff6b6b;">
+                {{ (asReview(selected).payload_original as any).reason || 'No details' }}
+              </p>
+            </div>
+          </template>
+
           <!-- ── ats_blocked ────────────────────────────────────── -->
           <template v-else-if="selected.kind === 'ats_blocked'">
             <div>
@@ -1101,12 +1156,20 @@ function openInChrome(url: string | null | undefined) {
 
           <!-- blocked_app action -->
           <template v-else-if="selected.kind === 'blocked_app'">
-            <button
-              @click="resolveBlocked"
-              :disabled="resolving"
-              class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
-              style="background:rgba(255,171,0,0.1);color:#ffab00;border:1px solid rgba(255,171,0,0.4);"
-            >{{ resolving ? 'SAVING…' : 'SAVE ANSWERS' }}</button>
+            <div class="flex gap-3">
+              <button
+                @click="resolveBlocked"
+                :disabled="resolving"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(255,171,0,0.1);color:#ffab00;border:1px solid rgba(255,171,0,0.4);"
+              >{{ resolving ? 'SAVING…' : 'SAVE ANSWERS' }}</button>
+              <button
+                @click="rejectBlocked(selected)"
+                :disabled="resolving"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(224,64,251,0.1);color:#e040fb;border:1px solid rgba(224,64,251,0.4);"
+              >REJECT</button>
+            </div>
           </template>
 
           <!-- pending_approval actions -->
@@ -1176,6 +1239,24 @@ function openInChrome(url: string | null | undefined) {
             >{{ actionPending ? '…' : 'MARK RESOLVED' }}</button>
           </template>
 
+          <!-- submit_failed actions -->
+          <template v-else-if="selected.kind === 'submit_failed' && asReview(selected).status === 'pending'">
+            <div class="flex gap-3">
+              <button
+                @click="approveReview"
+                :disabled="actionPending"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
+              >{{ actionPending ? '…' : 'RETRY' }}</button>
+              <button
+                @click="rejectReview"
+                :disabled="actionPending"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(100,100,100,0.1);color:#888;border:1px solid rgba(100,100,100,0.4);"
+              >{{ actionPending ? '…' : 'DISMISS' }}</button>
+            </div>
+          </template>
+
           <!-- ats_blocked actions -->
           <template v-else-if="selected.kind === 'ats_blocked' && asReview(selected).status === 'pending'">
             <div class="flex gap-3">
@@ -1195,7 +1276,7 @@ function openInChrome(url: string | null | undefined) {
           </template>
 
           <!-- resolved review item -->
-          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','system_alert','collab_review'].includes(selected.kind)">
+          <template v-else-if="['contact_lookup','outreach_draft','inbound_reply','interview_slot','session_expired','ats_blocked','submit_failed','system_alert','collab_review'].includes(selected.kind)">
             <span
               class="text-xs font-mono uppercase tracking-widest"
               :class="asReview(selected).status === 'approved' ? 'text-cyber-green' : 'text-gray-500'"

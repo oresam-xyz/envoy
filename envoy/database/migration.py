@@ -1289,6 +1289,30 @@ def apply_blocked_reasoning_migration(db_path: Path) -> None:
     finally:
         conn.close()
 
+    apply_4h5_migration(db_path)
+
+
+def apply_4h5_migration(db_path: Path) -> None:
+    """Add submit_attempt_count + next_submit_after to applications — Phase 4h.5.
+
+    Idempotent: safe to call on any existing database.
+    """
+    db_path = Path(db_path)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(applications)")}
+        if "submit_attempt_count" not in existing:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN submit_attempt_count INTEGER NOT NULL DEFAULT 0"
+            )
+        if "next_submit_after" not in existing:
+            conn.execute(
+                "ALTER TABLE applications ADD COLUMN next_submit_after TEXT"
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
 
 def apply_target_companies_migration(db_path: Path) -> None:
     """Add target_companies table and rename orphaned jobs from removed adapters.

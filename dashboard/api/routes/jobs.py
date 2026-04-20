@@ -28,7 +28,7 @@ def _parse_risk_signals(raw) -> list | None:
 
 _STAGE_STATES: dict[str, tuple[str, ...]] = {
     "discovered": ("pending", "form_fetched", "ready_to_submit"),
-    "applied":    ("submitted", "rejected", "ats_blocked"),
+    "applied":    ("submitted", "rejected", "ats_blocked", "submit_failed"),
     "active":     ("interview_scheduled", "assessment_sent", "offer_received"),
 }
 

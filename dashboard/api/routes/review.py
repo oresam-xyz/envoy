@@ -110,6 +110,10 @@ async def approve_item(
                     status_code=400,
                     detail="Cannot retry — no blocked_from_state recorded for this application",
                 )
+    elif item_type == "submit_failed":
+        app_id = payload.get("app_id")
+        if app_id:
+            db.reset_submit_failed(int(app_id))
     elif item_type == "system_alert":
         db.resolve_review_item(review_id, "resolved")
         return {"ok": True}
@@ -134,14 +138,14 @@ async def reject_item(
     if row["entity_table"] == "outreach_log" and row["entity_id"]:
         db.update_outreach_status(row["entity_id"], "rejected")
 
-    # Dismissing an ats_blocked item must also reject the linked application so it
-    # doesn't remain stuck in ats_blocked state with no dashboard surface.
-    if row["type"] == "ats_blocked" and row["entity_table"] == "applications" and row["entity_id"]:
+    # Dismissing an ats_blocked or submit_failed item rejects the linked application
+    # so it doesn't remain stuck with no dashboard surface.
+    if row["type"] in ("ats_blocked", "submit_failed") and row["entity_table"] == "applications" and row["entity_id"]:
         try:
             db.update_application_state(int(row["entity_id"]), "rejected")
         except Exception:
             logger.warning(
-                "ats_blocked dismiss: could not reject app_id=%s", row["entity_id"]
+                "%s dismiss: could not reject app_id=%s", row["type"], row["entity_id"]
             )
 
     db.resolve_review_item(review_id, "rejected", notes=body.notes)

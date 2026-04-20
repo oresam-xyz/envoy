@@ -169,6 +169,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
         SELECT a.id, a.job_id,
                j.title AS job_title,
                j.apply_url,
+               j.ats_type,
                COALESCE(c.name, j.company) AS company_name
         FROM applications a
         LEFT JOIN jobs j ON a.job_id = j.id
@@ -184,6 +185,7 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
             "job_id": r["job_id"],
             "job_title": r["job_title"],
             "company_name": r["company_name"],
+            "ats_type": r["ats_type"],
             "apply_url": r["apply_url"],
         }
         for r in approval_rows
@@ -582,14 +584,18 @@ async def retry_blocked_application(
     app_id: int,
     db: DatabaseTracker = Depends(get_db),
 ):
-    """Reset an ats_blocked application to its pre-block state so it can be re-queued."""
+    """Reset an ats_blocked or submit_failed application so it can be re-queued."""
     row = db.get_application(app_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Application not found")
-    if (row["state"] or "pending") != "ats_blocked":
+    state = row["state"] or "pending"
+    if state == "submit_failed":
+        db.reset_submit_failed(app_id)
+        return {"ok": True, "reset_to": "awaiting_approval"}
+    if state != "ats_blocked":
         raise HTTPException(
             status_code=400,
-            detail=f"Application is in state '{row['state']}', not 'ats_blocked'",
+            detail=f"Application is in state '{state}', not 'ats_blocked' or 'submit_failed'",
         )
     target = db.reset_application_from_blocked(app_id)
     if target is None:

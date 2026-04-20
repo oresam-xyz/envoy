@@ -372,6 +372,7 @@ export interface PendingApprovalApp {
   job_id: number
   job_title: string
   company_name: string
+  ats_type: string | null
   apply_url: string | null
 }
 
@@ -391,6 +392,7 @@ export type QueueItemKind =
   | 'interview_slot'   // ReviewItem.type === 'interview_slot'
   | 'session_expired'  // ReviewItem.type === 'session_expired'
   | 'ats_blocked'      // ReviewItem.type === 'ats_blocked'
+  | 'submit_failed'    // ReviewItem.type === 'submit_failed' — max retries exceeded
   | 'blocked_app'      // BlockedApplication (state: needs_input)
   | 'pending_approval' // PendingApprovalApp (state: awaiting_approval)
   | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)

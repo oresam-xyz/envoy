@@ -1,7 +1,7 @@
 from __future__ import annotations
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from envoy.database._utils import _now
@@ -24,13 +24,17 @@ VALID_APPLICATION_STATES = {
     "unknown_ats",
     # Bot-protection wall hit; review queue item created for manual retry/dismiss
     "ats_blocked",
+    # Phase 4h.5 — max auto-submit retries exceeded; exits only via RETRY in review queue
+    "submit_failed",
 }
 _STATE_TRANSITIONS: dict[str, set[str]] = {
     "pending":              {"form_fetched", "unknown_ats", "rejected", "submitted"},
     "form_fetched":         {"needs_input", "ready_to_submit", "rejected"},
-    "needs_input":          {"ready_to_submit", "form_fetched"},
+    "needs_input":          {"ready_to_submit", "form_fetched", "rejected"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
-    "awaiting_approval":    {"submitted", "rejected", "unknown_ats"},
+    "awaiting_approval":    {"submitted", "rejected", "unknown_ats", "submit_failed"},
+    # Phase 4h.5 — exits only via reset_submit_failed() raw SQL (same pattern as ats_blocked)
+    "submit_failed":        {"awaiting_approval"},
     "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},
     "assessment_sent":      {"rejected", "interview_scheduled"},
     "interview_scheduled":  {"rejected", "offer_received"},
@@ -51,7 +55,7 @@ class _ApplicationsMixin:
     # create a phantom duplicate (mirrors the 4406 case).
     _ACTIVE_STATES = frozenset({
         "pending", "form_fetched", "needs_input", "ready_to_submit",
-        "awaiting_approval", "submitted", "ats_blocked",
+        "awaiting_approval", "submitted", "ats_blocked", "submit_failed",
     })
 
     def create_application(
@@ -183,6 +187,40 @@ class _ApplicationsMixin:
         self._conn.commit()
         return target
 
+    def get_submit_attempt_count(self, app_id: int) -> int:
+        """Return the current submit_attempt_count for an application."""
+        row = self._conn.execute(
+            "SELECT submit_attempt_count FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        return row["submit_attempt_count"] if row else 0
+
+    def increment_submit_attempt(self, app_id: int, backoff_minutes: int) -> int:
+        """Increment submit_attempt_count, set next_submit_after. Returns new count."""
+        next_after = (
+            datetime.utcnow() + timedelta(minutes=backoff_minutes)
+        ).isoformat()
+        self._conn.execute(
+            "UPDATE applications"
+            " SET submit_attempt_count = submit_attempt_count + 1, next_submit_after = ?"
+            " WHERE id = ?",
+            (next_after, app_id),
+        )
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT submit_attempt_count FROM applications WHERE id = ?", (app_id,)
+        ).fetchone()
+        return row["submit_attempt_count"]
+
+    def reset_submit_failed(self, app_id: int) -> None:
+        """Reset submit_failed → awaiting_approval and clear attempt counter + backoff."""
+        self._conn.execute(
+            "UPDATE applications"
+            " SET state = 'awaiting_approval', submit_attempt_count = 0, next_submit_after = NULL"
+            " WHERE id = ?",
+            (app_id,),
+        )
+        self._conn.commit()
+
     def get_pending_applications(self) -> list[sqlite3.Row]:
         """Return applications not yet in a terminal state (rejected/offer)."""
         return self._conn.execute(
@@ -239,7 +277,8 @@ class _ApplicationsMixin:
         ).fetchall()
 
     def get_awaiting_approval_applications(self) -> list[sqlite3.Row]:
-        """Return all awaiting_approval applications joined with job details."""
+        """Return awaiting_approval applications that are past their backoff window."""
+        now = datetime.utcnow().isoformat()
         return self._conn.execute(
             """
             SELECT a.id, a.job_id, a.cover_letter, a.submitted_form_json, a.tailored_cv_json,
@@ -247,8 +286,10 @@ class _ApplicationsMixin:
             FROM applications a
             JOIN jobs j ON a.job_id = j.id
             WHERE a.state = 'awaiting_approval'
+              AND (a.next_submit_after IS NULL OR a.next_submit_after <= ?)
             ORDER BY a.id
-            """
+            """,
+            (now,),
         ).fetchall()
 
     def get_stalled_pending_applications(self) -> list[sqlite3.Row]:
