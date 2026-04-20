@@ -44,18 +44,18 @@ and the design decision notes for every implemented feature. Consult it when:
 | 4.3   | Company Row Deserialisation Dedup    | Pending     | Normal   |
 | 4a    | Candidate Profile & Portfolio        | Complete    | —        |
 | 4a.1  | LLM Context Audit + Server Provision | Complete    | —        |
-| 4a.2  | JD Truncation Cap (10K tokens)       | Pending     | Normal   |
+| 4a.2  | JD Truncation Cap (10K tokens)       | Complete    | —        |
 | 4g    | Manual Approve Mode                  | Complete    | —        |
 | 4g.1  | Reject/Disqualify on Blocked Answer  | Pending     | Normal   |
 | 4g.2  | Manual-Approve → Auto-Submit Handoff | Complete    | —        |
 | 4h    | Auto-Submit (Email, HR, EP, Lever)   | Complete    | —        |
 | 4h.1  | Auto-Submit — Upwork                 | Pending     | High     |
-| 4h.2  | Auto-Submit — Truelancer             | Pending     | High     |
+| 4h.2  | Auto-Submit — Truelancer             | Complete    | —        |
 | 4h.3  | Auto-Submit — Indeed (feasibility)   | Pending     | High     |
 | 4h.4  | Auto-Submit — Submit Failure Notifications | Complete | —   |
-| 4h.5  | Auto-Submit — Retry Backoff + Cap    | Pending     | High     |
-| 4h.6  | Auto-Submit — Jobicy Delegator UI Override | Pending | High   |
-| 4h.7  | Auto-Submit — Jobicy Native Apply Form     | Pending | Low    |
+| 4h.5  | Auto-Submit — Retry Backoff + Cap    | Complete    | —        |
+| 4h.6  | Auto-Submit — Jobicy Delegator UI Override | Complete | —     |
+| 4h.7  | Auto-Submit — Jobicy Native Apply Form     | Complete | —     |
 | 4b    | Real-time Company Signals            | Pending     | Normal   |
 | 4c    | LLM Application Builder              | Complete    | —        |
 | 4c.1  | Tailor + Cover Letter Context Sharing | Pending    | Normal   |
@@ -1040,7 +1040,7 @@ Truelancer (truelancer.com) is a global freelance marketplace with a fully publi
 - `bid_count >= 20` → deduct 0.15 (saturated)
 - `bid_count >= 10` → deduct 0.10 (competitive)
 
-**Key constraint:** Never auto-submits — bids cost Truelancer credits. All applications land in `awaiting_approval`. `TruelancerATSAdapter.submit()` raises `NotImplementedError`.
+**Bid submission:** Auto-submit implemented in Phase 4h.2 — `can_auto_submit = True`. Bids consume Truelancer monthly credits (10/30 days default); orchestrator checks `platform_bid_budgets` before submission.
 
 **Job fields:** `company_name=None` (client identity hidden), `remote=True`, `role_type="contract"`, `currency` from API (usually USD).
 
@@ -2783,14 +2783,31 @@ See Phase 4a.2 for implementation.
 **What it does:** Implements `submit()` in `envoy/ats/truelancer.py`, enabling automated Truelancer bid submission.
 
 **How it works:**
-- Move `bid_amount` out of `FormSpec` questions into `board_token` JSON (same pattern as Freelancer/Upwork)
-- Add `can_auto_submit = True` and `source_name = "truelancer"` to `TruelancerATSAdapter`
-- Submit via httpx POST with cookie-based session (same approach as `TwineATSAdapter`)
-- Honour the per-cycle credits budget from `platform_bid_budgets`; soft-fail (`success=False`) on insufficient credits rather than raising
+- `can_auto_submit = True`, `source_name = "truelancer"`
+- Pricing context stored in `board_token` JSON (`project_id`, `budget_min`, `budget_max`, `currency`); LLM generates `details`, `hourly_rate`, `working_hours`
+- Submit: `POST https://api.truelancer.com/api/v1/proposal/save` with `Authorization: Bearer {jwt}` + `Content-Type: application/json`
+- Payload (confirmed via live browser network interception, April 2026):
+  ```json
+  {
+    "proposal": {
+      "job_id": int, "job_currency": str, "item": 21,
+      "details": str, "deposit_amount": float, "total_amount": float,
+      "working_hours": int, "hourly_rate": float,
+      "featured": false, "sponsored": false, "notify_freelancer": false, "files": ""
+    },
+    "attachments": []
+  }
+  ```
+- `item=21` is a fixed project-type constant observed in all submissions. `deposit_amount` enforced minimum $200; adapter computes as max(200, total×0.30).
+- `details` field requires ≥100 characters (validated server-side).
+- Soft-fail (`success=False`) on credits-exhausted server response; raises `ATSSessionExpiredError` on HTTP 401
+- Credits budget enforced by orchestrator (`platform_bid_budgets` platform="truelancer", 10/30 days); `submit()` does not decrement
+
+**Credential:** `truelancer_jwt_token` → value of the `token` cookie (30-day JWT) from a logged-in truelancer.com session. Set via `CredentialsStore().set("truelancer_jwt_token", "eyJ...")`. Visible in the dashboard Credentials panel.
 
 **Dependencies:** Phase TL (Truelancer Discovery + ATS Adapter) — complete. Phase 4h — complete.
 
-**Caveats:** Truelancer's API is less documented than Freelancer's. Verify the bid endpoint and auth token format against the existing `get_form()` implementation before building `submit()`.
+**Caveats:** Truelancer has no public API docs. Endpoint and all field names were confirmed via live browser fetch interception against a real account (project #639549). The profile must have at least one employment and education entry or the server returns a profile-incomplete error (status=0).
 
 ---
 

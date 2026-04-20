@@ -32,6 +32,7 @@ _KNOWN_CREDENTIALS: list[dict[str, str]] = [
     {"key": "freelancer_user_id",            "label": "User ID",              "category": "Freelancer.com"},
     {"key": "twine_auth_cookie",             "label": "Auth Cookie",          "category": "Twine"},
     {"key": "twine_sid_cookie",              "label": "Session Cookie (sid)",  "category": "Twine"},
+    {"key": "truelancer_jwt_token",          "label": "JWT Token (token cookie)", "category": "Truelancer"},
     {"key": "github_token",                  "label": "Personal Access Token", "category": "GitHub"},
     {"key": "gitlab_token",                  "label": "Personal Access Token", "category": "GitLab"},
 ]
