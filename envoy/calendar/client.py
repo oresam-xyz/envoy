@@ -69,7 +69,10 @@ class GoogleCalendarClient:
             client_secret=client_secret,
             scopes=_SCOPES,
         )
-        creds.refresh(Request())  # fail fast on bad credentials
+        try:
+            creds.refresh(Request())  # fail fast on bad credentials
+        except Exception as exc:
+            raise CalendarClientError(f"Calendar credentials invalid: {exc}") from exc
         self._service = build("calendar", "v3", credentials=creds, cache_discovery=False)
 
     def list_events(
@@ -146,3 +149,96 @@ class GoogleCalendarClient:
             )
         except Exception as exc:
             raise CalendarClientError(f"accept_event failed: {exc}") from exc
+
+    def get_event(self, event_id: str, calendar_id: str = "primary") -> dict:
+        """Return the raw Google Calendar event dict for event_id."""
+        try:
+            return self._service.events().get(
+                calendarId=calendar_id, eventId=event_id
+            ).execute()
+        except Exception as exc:
+            raise CalendarClientError(f"get_event failed: {exc}") from exc
+
+    def create_event(
+        self,
+        summary: str,
+        start_iso: str,
+        end_iso: str,
+        description: str | None = None,
+        attendees: list[str] | None = None,
+        calendar_id: str = "primary",
+    ) -> dict:
+        """Create a calendar event. start_iso/end_iso are RFC 3339 strings.
+
+        Returns the created event dict (including id and htmlLink).
+        """
+        body: dict = {
+            "summary": summary,
+            "start": {"dateTime": start_iso},
+            "end": {"dateTime": end_iso},
+        }
+        if description:
+            body["description"] = description
+        if attendees:
+            body["attendees"] = [{"email": e} for e in attendees]
+        try:
+            event = self._service.events().insert(
+                calendarId=calendar_id, body=body
+            ).execute()
+            logger.info(
+                "Calendar event created (id=%s)", event.get("id"),
+                extra={"phase": "calendar", "action": "create_event"},
+            )
+            return event
+        except Exception as exc:
+            raise CalendarClientError(f"create_event failed: {exc}") from exc
+
+    def update_event(
+        self,
+        event_id: str,
+        summary: str | None = None,
+        start_iso: str | None = None,
+        end_iso: str | None = None,
+        description: str | None = None,
+        attendees: list[str] | None = None,
+        calendar_id: str = "primary",
+    ) -> dict:
+        """Patch a calendar event — only supplied fields are updated.
+
+        Returns the updated event dict.
+        """
+        patch: dict = {}
+        if summary is not None:
+            patch["summary"] = summary
+        if description is not None:
+            patch["description"] = description
+        if start_iso is not None:
+            patch["start"] = {"dateTime": start_iso}
+        if end_iso is not None:
+            patch["end"] = {"dateTime": end_iso}
+        if attendees is not None:
+            patch["attendees"] = [{"email": e} for e in attendees]
+        try:
+            event = self._service.events().patch(
+                calendarId=calendar_id, eventId=event_id, body=patch
+            ).execute()
+            logger.info(
+                "Calendar event updated (id=%s)", event_id,
+                extra={"phase": "calendar", "action": "update_event"},
+            )
+            return event
+        except Exception as exc:
+            raise CalendarClientError(f"update_event failed: {exc}") from exc
+
+    def delete_event(self, event_id: str, calendar_id: str = "primary") -> None:
+        """Delete (cancel) a calendar event."""
+        try:
+            self._service.events().delete(
+                calendarId=calendar_id, eventId=event_id
+            ).execute()
+            logger.info(
+                "Calendar event deleted (id=%s)", event_id,
+                extra={"phase": "calendar", "action": "delete_event"},
+            )
+        except Exception as exc:
+            raise CalendarClientError(f"delete_event failed: {exc}") from exc

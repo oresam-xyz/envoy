@@ -72,6 +72,30 @@ def get_config_and_db():
     return _state["config"], _state["db"]
 
 
+def get_gmail_client():
+    """Return a GmailClient built from CredentialsStore."""
+    from envoy.credentials.store import CredentialsStore
+    from envoy.email.gmail_client import GmailClient
+    creds = CredentialsStore()
+    return GmailClient(
+        creds.get("gmail_client_id"),
+        creds.get("gmail_client_secret"),
+        creds.get("gmail_refresh_token"),
+    )
+
+
+def get_calendar_client():
+    """Return a GoogleCalendarClient built from CredentialsStore (reuses Gmail OAuth creds)."""
+    from envoy.credentials.store import CredentialsStore
+    from envoy.calendar.client import GoogleCalendarClient
+    creds = CredentialsStore()
+    return GoogleCalendarClient(
+        creds.get("gmail_client_id"),
+        creds.get("gmail_client_secret"),
+        creds.get("gmail_refresh_token"),
+    )
+
+
 def get_orchestrator():
     """Return an Orchestrator, constructing it once on first call.
 

@@ -39,6 +39,22 @@ Settings:
   get_settings          — read all settings
   set_setting           — update one setting
 
+Gmail:
+  gmail_search          — search messages using Gmail query syntax
+  gmail_get_message     — fetch a single message by ID (parsed headers + body)
+  gmail_send            — send a new email
+  gmail_reply           — send a reply that threads into an existing conversation
+  gmail_mark_read       — remove the UNREAD label from a message
+  gmail_list_labels     — list all labels (useful for search queries)
+
+Calendar:
+  calendar_list_events  — list events in a date range
+  calendar_get_event    — fetch a single event by ID
+  calendar_create_event — create a new calendar event
+  calendar_update_event — patch fields on an existing event
+  calendar_delete_event — delete/cancel an event
+  calendar_accept_event — accept a calendar invite
+
 Usage
 -----
   python -m envoy.mcp.server          # stdio transport (default)
@@ -52,7 +68,9 @@ import logging
 from mcp.server.fastmcp import FastMCP
 
 from envoy.mcp._helpers import (
+    get_calendar_client,
     get_config_and_db,
+    get_gmail_client,
     get_orchestrator,
     row_to_dict,
     rows_to_list,
@@ -1098,3 +1116,366 @@ async def set_setting(key: str, value: str | int | float | bool | None) -> dict:
     _, db = get_config_and_db()
     await asyncio.to_thread(db.set_setting, key, value)
     return {"key": key, "value": value}
+
+
+# ---------------------------------------------------------------------------
+# Gmail tools
+# ---------------------------------------------------------------------------
+
+def _parse_gmail_message(msg: dict) -> dict:
+    """Parse a raw Gmail API message dict into a readable structure."""
+    import base64 as _b64
+
+    headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
+
+    def _extract_text(payload: dict) -> str:
+        mime = payload.get("mimeType", "")
+        if mime == "text/plain":
+            data = payload.get("body", {}).get("data", "")
+            if data:
+                return _b64.urlsafe_b64decode(data + "==").decode("utf-8", errors="replace")
+        if mime.startswith("multipart/"):
+            for part in payload.get("parts", []):
+                text = _extract_text(part)
+                if text:
+                    return text
+        return ""
+
+    def _extract_attachments(payload: dict) -> list[dict]:
+        atts: list[dict] = []
+        for part in payload.get("parts", []):
+            if part.get("filename"):
+                atts.append({
+                    "filename": part["filename"],
+                    "mimeType": part.get("mimeType", ""),
+                    "size": part.get("body", {}).get("size", 0),
+                    "attachmentId": part.get("body", {}).get("attachmentId"),
+                })
+            atts.extend(_extract_attachments(part))
+        return atts
+
+    payload = msg.get("payload", {})
+    return {
+        "id": msg.get("id"),
+        "threadId": msg.get("threadId"),
+        "snippet": msg.get("snippet", ""),
+        "from": headers.get("From", ""),
+        "to": headers.get("To", ""),
+        "cc": headers.get("Cc", ""),
+        "subject": headers.get("Subject", ""),
+        "date": headers.get("Date", ""),
+        "message_id_header": headers.get("Message-ID", ""),
+        "body": _extract_text(payload),
+        "attachments": _extract_attachments(payload),
+        "labels": msg.get("labelIds", []),
+    }
+
+
+@mcp.tool()
+async def gmail_search(query: str, max_results: int = 10) -> list[dict]:
+    """Search Gmail using Gmail search syntax and return parsed messages.
+
+    Examples: 'from:recruiter@company.com', 'subject:interview is:unread',
+              'label:inbox after:2024/01/01'.
+    Returns up to max_results messages, most recent first, with headers + body text.
+    """
+    def _search():
+        client = get_gmail_client()
+        msgs = client.search_messages(query, max_results=max_results)
+        return [_parse_gmail_message(m) for m in msgs]
+
+    return await asyncio.to_thread(_search)
+
+
+@mcp.tool()
+async def gmail_get_message(message_id: str) -> dict:
+    """Fetch a single Gmail message by ID and return parsed headers + body.
+
+    Use gmail_search() to find message IDs, or get them from application email_log.
+    """
+    def _fetch():
+        client = get_gmail_client()
+        msg = client.get_message(message_id)
+        return _parse_gmail_message(msg)
+
+    return await asyncio.to_thread(_fetch)
+
+
+@mcp.tool()
+async def gmail_send(
+    to: str,
+    subject: str,
+    body: str,
+    from_address: str | None = None,
+) -> dict:
+    """Send a new email via Gmail.
+
+    Args:
+        to:           Recipient email address.
+        subject:      Subject line.
+        body:         Plain-text body.
+        from_address: Optional From override (Gmail +alias variants are accepted).
+
+    Returns {message_id, thread_id}.
+    """
+    def _send():
+        client = get_gmail_client()
+        msg_id, thread_id = client.send_message(
+            to=to, subject=subject, body=body, from_address=from_address
+        )
+        return {"message_id": msg_id, "thread_id": thread_id}
+
+    return await asyncio.to_thread(_send)
+
+
+@mcp.tool()
+async def gmail_reply(
+    to: str,
+    subject: str,
+    body: str,
+    thread_id: str,
+    in_reply_to_message_id: str,
+) -> dict:
+    """Send a reply that threads into an existing Gmail conversation.
+
+    Sets In-Reply-To and References headers so Gmail places it in the correct thread.
+
+    Args:
+        to:                     Recipient address.
+        subject:                Subject line (typically "Re: <original>").
+        body:                   Plain-text reply body.
+        thread_id:              Gmail threadId of the conversation.
+        in_reply_to_message_id: Gmail message ID of the message being replied to.
+
+    Returns {message_id}.
+    """
+    def _reply():
+        client = get_gmail_client()
+        msg_id = client.send_reply(
+            to=to,
+            subject=subject,
+            body=body,
+            thread_id=thread_id,
+            in_reply_to_message_id=in_reply_to_message_id,
+        )
+        return {"message_id": msg_id, "thread_id": thread_id}
+
+    return await asyncio.to_thread(_reply)
+
+
+@mcp.tool()
+async def gmail_mark_read(message_id: str) -> dict:
+    """Remove the UNREAD label from a Gmail message."""
+    def _mark():
+        client = get_gmail_client()
+        client.mark_read(message_id)
+        return {"marked_read": True, "message_id": message_id}
+
+    return await asyncio.to_thread(_mark)
+
+
+@mcp.tool()
+async def gmail_list_labels() -> list[dict]:
+    """Return all Gmail labels for the authenticated account.
+
+    Useful for constructing targeted search queries (e.g. 'label:job-applications').
+    Each entry has: id, name, type (system | user), messagesTotal, messagesUnread.
+    """
+    def _list():
+        client = get_gmail_client()
+        result = client._service.users().labels().list(userId="me").execute()
+        labels = []
+        for lbl in result.get("labels", []):
+            labels.append({
+                "id": lbl.get("id"),
+                "name": lbl.get("name"),
+                "type": lbl.get("type"),
+                "messagesTotal": lbl.get("messagesTotal"),
+                "messagesUnread": lbl.get("messagesUnread"),
+            })
+        return labels
+
+    return await asyncio.to_thread(_list)
+
+
+# ---------------------------------------------------------------------------
+# Calendar tools
+# ---------------------------------------------------------------------------
+
+def _fmt_event(event: dict) -> dict:
+    """Normalise a raw Google Calendar event dict to a flat, readable structure."""
+    start = event.get("start", {})
+    end = event.get("end", {})
+    return {
+        "id": event.get("id"),
+        "summary": event.get("summary", ""),
+        "description": event.get("description", ""),
+        "start": start.get("dateTime") or start.get("date", ""),
+        "end": end.get("dateTime") or end.get("date", ""),
+        "status": event.get("status", "confirmed"),
+        "html_link": event.get("htmlLink", ""),
+        "ical_uid": event.get("iCalUID", ""),
+        "attendees": [
+            {"email": a.get("email"), "response": a.get("responseStatus")}
+            for a in event.get("attendees", [])
+        ],
+        "organizer": event.get("organizer", {}).get("email", ""),
+        "is_recurring": "recurringEventId" in event,
+    }
+
+
+@mcp.tool()
+async def calendar_list_events(
+    start_iso: str,
+    end_iso: str,
+    calendar_id: str = "primary",
+) -> list[dict]:
+    """List Google Calendar events between two RFC 3339 datetimes.
+
+    Args:
+        start_iso:   Start of range, e.g. "2025-01-20T00:00:00+02:00".
+        end_iso:     End of range, e.g. "2025-01-27T23:59:59+02:00".
+        calendar_id: Calendar to query (default: "primary").
+
+    Returns a list of events with id, summary, start, end, attendees, etc.
+    """
+    def _list():
+        from datetime import datetime as _dt
+        client = get_calendar_client()
+        start = _dt.fromisoformat(start_iso)
+        end = _dt.fromisoformat(end_iso)
+        raw_events = client.list_events(start, end, calendar_id=calendar_id)
+        return [
+            {
+                "id": e["event_id"],
+                "summary": e["summary"],
+                "start": e["start_dt"].isoformat(),
+                "end": e["end_dt"].isoformat(),
+                "status": e["status"],
+                "ical_uid": e["ical_uid"],
+                "is_recurring": e["is_recurring"],
+            }
+            for e in raw_events
+        ]
+
+    return await asyncio.to_thread(_list)
+
+
+@mcp.tool()
+async def calendar_get_event(
+    event_id: str,
+    calendar_id: str = "primary",
+) -> dict:
+    """Fetch a single calendar event by ID.
+
+    Returns full event details including attendees, description, and organizer.
+    """
+    def _get():
+        client = get_calendar_client()
+        return _fmt_event(client.get_event(event_id, calendar_id=calendar_id))
+
+    return await asyncio.to_thread(_get)
+
+
+@mcp.tool()
+async def calendar_create_event(
+    summary: str,
+    start_iso: str,
+    end_iso: str,
+    description: str | None = None,
+    attendees: list[str] | None = None,
+    calendar_id: str = "primary",
+) -> dict:
+    """Create a Google Calendar event.
+
+    Args:
+        summary:     Event title.
+        start_iso:   Start datetime in RFC 3339 format, e.g. "2025-01-20T10:00:00+02:00".
+        end_iso:     End datetime in RFC 3339 format.
+        description: Optional event description / notes.
+        attendees:   Optional list of attendee email addresses.
+        calendar_id: Calendar to add the event to (default: "primary").
+
+    Returns the created event dict including id and html_link.
+    """
+    def _create():
+        client = get_calendar_client()
+        event = client.create_event(
+            summary=summary,
+            start_iso=start_iso,
+            end_iso=end_iso,
+            description=description,
+            attendees=attendees,
+            calendar_id=calendar_id,
+        )
+        return _fmt_event(event)
+
+    return await asyncio.to_thread(_create)
+
+
+@mcp.tool()
+async def calendar_update_event(
+    event_id: str,
+    summary: str | None = None,
+    start_iso: str | None = None,
+    end_iso: str | None = None,
+    description: str | None = None,
+    attendees: list[str] | None = None,
+    calendar_id: str = "primary",
+) -> dict:
+    """Patch a calendar event — only the supplied fields are updated.
+
+    Pass only the fields you want to change; omitted fields are left as-is.
+    Returns the updated event dict.
+    """
+    def _update():
+        client = get_calendar_client()
+        event = client.update_event(
+            event_id=event_id,
+            summary=summary,
+            start_iso=start_iso,
+            end_iso=end_iso,
+            description=description,
+            attendees=attendees,
+            calendar_id=calendar_id,
+        )
+        return _fmt_event(event)
+
+    return await asyncio.to_thread(_update)
+
+
+@mcp.tool()
+async def calendar_delete_event(
+    event_id: str,
+    calendar_id: str = "primary",
+) -> dict:
+    """Delete (cancel) a Google Calendar event by ID."""
+    def _delete():
+        client = get_calendar_client()
+        client.delete_event(event_id, calendar_id=calendar_id)
+        return {"deleted": True, "event_id": event_id}
+
+    return await asyncio.to_thread(_delete)
+
+
+@mcp.tool()
+async def calendar_accept_event(
+    event_id: str,
+    attendee_email: str,
+    calendar_id: str = "primary",
+) -> dict:
+    """Accept a calendar invite by setting your attendee responseStatus to 'accepted'.
+
+    Args:
+        event_id:        Google Calendar event ID.
+        attendee_email:  The email address to mark as accepted.
+        calendar_id:     Calendar containing the event (default: "primary").
+
+    Returns {accepted, event_id}.
+    """
+    def _accept():
+        client = get_calendar_client()
+        client.accept_event(event_id, attendee_email, calendar_id=calendar_id)
+        return {"accepted": True, "event_id": event_id}
+
+    return await asyncio.to_thread(_accept)
