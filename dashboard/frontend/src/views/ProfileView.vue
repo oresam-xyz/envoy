@@ -294,6 +294,14 @@ const editingItem = ref<Partial<PortfolioItem> | null>(null)
 const deleteConfirmId = ref<number | null>(null)
 const readmeExpandedId = ref<number | null>(null)
 
+const PAGE_SIZE = 10
+const portfolioPage = ref(1)
+const totalPages = computed(() => Math.max(1, Math.ceil(portfolioItems.value.length / PAGE_SIZE)))
+const pagedItems = computed(() => {
+  const start = (portfolioPage.value - 1) * PAGE_SIZE
+  return portfolioItems.value.slice(start, start + PAGE_SIZE)
+})
+
 function toggleReadme(id: number) {
   readmeExpandedId.value = readmeExpandedId.value === id ? null : id
 }
@@ -307,6 +315,7 @@ async function loadPortfolio() {
   const res = await fetch(`${API}/api/portfolio`)
   const data = await res.json()
   portfolioItems.value = data.items ?? []
+  if (portfolioPage.value > totalPages.value) portfolioPage.value = Math.max(1, totalPages.value)
 }
 
 function startAdd() {
@@ -328,6 +337,8 @@ function startEdit(item: PortfolioItem & { id: number }) {
     ...item,
     tech_stack: [...(item.tech_stack ?? [])],
   }
+  const idx = portfolioItems.value.findIndex(i => i.id === item.id)
+  if (idx >= 0) portfolioPage.value = Math.floor(idx / PAGE_SIZE) + 1
 }
 
 function cancelEdit() {
@@ -700,23 +711,102 @@ onMounted(async () => {
 
         <!-- Portfolio items -->
         <div>
-        <div class="flex justify-between items-center mb-6">
+        <div class="flex justify-between items-center mb-4">
           <p class="text-sm text-gray-400">{{ portfolioItems.length }} item{{ portfolioItems.length !== 1 ? 's' : '' }}</p>
           <button @click="startAdd(); onEditItemChange()" class="btn-primary text-sm">+ Add Item</button>
         </div>
 
+        <!-- New item form — shown between button and list -->
+        <template v-if="editingItem && !(editingItem as any).id">
+        <div class="bg-gray-900 border border-cyber-cyan/50 rounded p-6 space-y-4 glow-cyan-sm mb-6">
+          <h3 class="text-sm font-semibold text-white">New Item</h3>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Title *</label>
+              <input v-model="editingItem.title" class="input w-full" placeholder="Job Search Agent" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Role</label>
+              <input v-model="editingItem.role" class="input w-full" placeholder="Lead Engineer" />
+            </div>
+          </div>
+
+          <div>
+            <label class="block text-xs text-gray-400 mb-1">URL</label>
+            <input v-model="editingItem.url" class="input w-full" placeholder="https://gitlab.com/…" />
+          </div>
+
+          <div class="grid grid-cols-3 gap-4 items-end">
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">Start Date</label>
+              <input v-model="editingItem.start_date" class="input w-full" placeholder="2023-04" />
+            </div>
+            <div>
+              <label class="block text-xs text-gray-400 mb-1">End Date</label>
+              <input v-model="editingItem.end_date" class="input w-full" placeholder="2024-01" :disabled="(editingItem as any).ongoing" />
+            </div>
+            <label class="flex items-center gap-2 text-sm cursor-pointer select-none pb-1">
+              <input type="checkbox" :checked="!(editingItem as any).end_date" @change="(e) => { if ((e.target as HTMLInputElement).checked) editingItem!.end_date = null; }" class="rounded border-gray-600 bg-gray-800 text-indigo-500" />
+              <span class="text-gray-300">Ongoing</span>
+            </label>
+          </div>
+
+          <div>
+            <label class="block text-xs text-gray-400 mb-1">Tech Stack</label>
+            <div class="flex flex-wrap gap-1 mb-2">
+              <span
+                v-for="(tag, i) in editingItem.tech_stack ?? []"
+                :key="i"
+                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-800 text-gray-300 border border-gray-700 text-xs rounded font-mono"
+              >
+                {{ tag }}
+                <button @click="removePortfolioTag(i)" class="hover:text-white">&times;</button>
+              </span>
+            </div>
+            <input
+              v-model="portfolioTechInput"
+              class="input w-full"
+              placeholder="Python, React… press Enter to add"
+              @keydown.enter.prevent="addPortfolioTag"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs text-gray-400 mb-1">CV Description</label>
+            <textarea v-model="editingItem.description" rows="2" class="input w-full resize-y" placeholder="1-2 sentence plain-text description for the CV…"></textarea>
+            <p class="text-xs text-gray-600 mt-1">Shown on the CV. Generated automatically from the README if left blank.</p>
+          </div>
+
+          <details class="group">
+            <summary class="text-xs text-gray-500 cursor-pointer select-none hover:text-gray-300 transition-colors list-none flex items-center gap-1">
+              <span class="group-open:hidden">▾</span><span class="hidden group-open:inline">▴</span>
+              <span>README / full description</span>
+            </summary>
+            <div class="mt-2">
+              <textarea v-model="(editingItem as any).readme" rows="8" class="input w-full resize-y font-mono text-xs" placeholder="Full README content (used to generate CV description and extract tech stack)…"></textarea>
+            </div>
+          </details>
+
+          <div class="flex gap-3 justify-end">
+            <button @click="cancelEdit" class="btn-secondary text-sm">Cancel</button>
+            <button @click="savePortfolioItem" class="btn-primary text-sm" :disabled="!editingItem.title">Save</button>
+          </div>
+        </div>
+        </template>
+
         <!-- Card list -->
         <div class="space-y-3 mb-6">
           <template
-            v-for="(item, index) in portfolioItems"
+            v-for="(item, pageIdx) in pagedItems"
             :key="item.id"
           >
             <!-- Card -->
             <div
               draggable="true"
-              @dragstart="onDragStart(index, $event)"
+              @dragstart="onDragStart((portfolioPage - 1) * PAGE_SIZE + pageIdx, $event)"
               @dragover="onDragOver"
-              @drop="onDrop(index)"
+              @drop="onDrop((portfolioPage - 1) * PAGE_SIZE + pageIdx)"
               class="bg-gray-900 border border-cyan-900/40 rounded p-4 cursor-grab active:cursor-grabbing transition-all"
               :class="{ 'opacity-50': dragSrcIndex === index, 'border-cyber-cyan/50 glow-cyan-sm': editingItem && (editingItem as any).id === item.id }"
             >
@@ -862,84 +952,22 @@ onMounted(async () => {
           <p v-if="!portfolioItems.length" class="text-sm text-gray-600 py-8 text-center">No portfolio items yet. Click "+ Add Item" to get started.</p>
         </div><!-- end card list -->
 
-        <!-- "Add Item" edit panel — shown at the bottom when creating a new item -->
-        <template v-if="editingItem">
-        <div v-if="!(editingItem as any).id" class="bg-gray-900 border border-cyber-cyan/50 rounded p-6 space-y-4 glow-cyan-sm">
-          <h3 class="text-sm font-semibold text-white">New Item</h3>
-
-          <div class="grid grid-cols-2 gap-4">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Title *</label>
-              <input v-model="editingItem.title" class="input w-full" placeholder="Job Search Agent" />
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Role</label>
-              <input v-model="editingItem.role" class="input w-full" placeholder="Lead Engineer" />
-            </div>
-          </div>
-
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">URL</label>
-            <input v-model="editingItem.url" class="input w-full" placeholder="https://gitlab.com/…" />
-          </div>
-
-          <div class="grid grid-cols-3 gap-4 items-end">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Start Date</label>
-              <input v-model="editingItem.start_date" class="input w-full" placeholder="2023-04" />
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">End Date</label>
-              <input v-model="editingItem.end_date" class="input w-full" placeholder="2024-01" :disabled="(editingItem as any).ongoing" />
-            </div>
-            <label class="flex items-center gap-2 text-sm cursor-pointer select-none pb-1">
-              <input type="checkbox" :checked="!(editingItem as any).end_date" @change="(e) => { if ((e.target as HTMLInputElement).checked) editingItem!.end_date = null; }" class="rounded border-gray-600 bg-gray-800 text-indigo-500" />
-              <span class="text-gray-300">Ongoing</span>
-            </label>
-          </div>
-
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">Tech Stack</label>
-            <div class="flex flex-wrap gap-1 mb-2">
-              <span
-                v-for="(tag, i) in editingItem.tech_stack ?? []"
-                :key="i"
-                class="inline-flex items-center gap-1 px-2 py-0.5 bg-gray-800 text-gray-300 border border-gray-700 text-xs rounded font-mono"
-              >
-                {{ tag }}
-                <button @click="removePortfolioTag(i)" class="hover:text-white">&times;</button>
-              </span>
-            </div>
-            <input
-              v-model="portfolioTechInput"
-              class="input w-full"
-              placeholder="Python, React… press Enter to add"
-              @keydown.enter.prevent="addPortfolioTag"
-            />
-          </div>
-
-          <div>
-            <label class="block text-xs text-gray-400 mb-1">CV Description</label>
-            <textarea v-model="editingItem.description" rows="2" class="input w-full resize-y" placeholder="1-2 sentence plain-text description for the CV…"></textarea>
-            <p class="text-xs text-gray-600 mt-1">Shown on the CV. Generated automatically from the README if left blank.</p>
-          </div>
-
-          <details class="group">
-            <summary class="text-xs text-gray-500 cursor-pointer select-none hover:text-gray-300 transition-colors list-none flex items-center gap-1">
-              <span class="group-open:hidden">▾</span><span class="hidden group-open:inline">▴</span>
-              <span>README / full description</span>
-            </summary>
-            <div class="mt-2">
-              <textarea v-model="(editingItem as any).readme" rows="8" class="input w-full resize-y font-mono text-xs" placeholder="Full README content (used to generate CV description and extract tech stack)…"></textarea>
-            </div>
-          </details>
-
-          <div class="flex gap-3 justify-end">
-            <button @click="cancelEdit" class="btn-secondary text-sm">Cancel</button>
-            <button @click="savePortfolioItem" class="btn-primary text-sm" :disabled="!editingItem.title">Save</button>
-          </div>
-        </div><!-- end add-item panel -->
-        </template><!-- end editingItem guard -->
+        <!-- Pagination -->
+        <div v-if="totalPages > 1" class="flex items-center justify-center gap-3 mt-2 mb-4">
+          <button
+            @click="portfolioPage--"
+            :disabled="portfolioPage === 1"
+            class="btn-secondary text-xs px-3 py-1"
+            style="font-family: monospace;"
+          >‹</button>
+          <span class="text-xs text-gray-500 font-mono">{{ portfolioPage }} / {{ totalPages }}</span>
+          <button
+            @click="portfolioPage++"
+            :disabled="portfolioPage === totalPages"
+            class="btn-secondary text-xs px-3 py-1"
+            style="font-family: monospace;"
+          >›</button>
+        </div>
         </div><!-- end portfolio items -->
       </div><!-- end portfolio tab -->
 
