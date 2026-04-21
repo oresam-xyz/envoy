@@ -6,15 +6,19 @@ import { useOverviewStore } from '../stores/overview'
 const store = useOverviewStore()
 const data = computed(() => store.data)
 
+function fmtNum(n: number): string {
+  return n.toLocaleString('en-US')
+}
+
 const kpis = computed(() => {
   const d = data.value
   if (!d) return []
   return [
-    { label: 'Discovered', value: d.discovered, sub: null },
-    { label: 'Qualifying', value: d.scored === d.discovered ? d.qualifying : `${d.qualifying} / ${d.scored}`, sub: d.scored === d.discovered ? null : 'of scored jobs' },
-    { label: 'Applied', value: d.applied, sub: null },
-    { label: 'Responses', value: d.responses, sub: `${(d.response_rate * 100).toFixed(1)}% response rate` },
-    { label: 'Interviews', value: d.interviews, sub: null },
+    { label: 'Discovered', value: fmtNum(d.discovered), sub: null },
+    { label: 'Qualifying', value: d.scored === d.discovered ? fmtNum(d.qualifying) : `${fmtNum(d.qualifying)} / ${fmtNum(d.scored)}`, sub: d.scored === d.discovered ? null : 'of scored jobs' },
+    { label: 'Applied', value: fmtNum(d.applied), sub: null },
+    { label: 'Responses', value: fmtNum(d.responses), sub: `${(d.response_rate * 100).toFixed(1)}% response rate` },
+    { label: 'Interviews', value: fmtNum(d.interviews), sub: null },
   ]
 })
 
@@ -175,7 +179,7 @@ async function addSkill(skill: string) {
       class="flex items-center gap-3 bg-cyber-amber/10 border border-cyber-amber rounded px-4 py-3 text-sm"
     >
       <span class="text-cyber-amber font-cyber font-semibold tracking-wide">
-        {{ data.blocked_count }} application{{ data.blocked_count === 1 ? '' : 's' }} waiting for your input
+        {{ fmtNum(data.blocked_count) }} application{{ data.blocked_count === 1 ? '' : 's' }} waiting for your input
       </span>
       <RouterLink
         to="/review"
@@ -286,7 +290,7 @@ async function addSkill(skill: string) {
                 }"
               />
             </div>
-            <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ band.count }}</span>
+            <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ fmtNum(band.count) }}</span>
             <span class="w-10 text-right text-[10px] font-mono" :style="{ color: scoreColour(band.avg_score) }">
               {{ band.avg_score != null ? band.avg_score.toFixed(2) : '—' }}
             </span>
@@ -296,7 +300,7 @@ async function addSkill(skill: string) {
           v-if="data.salary_distribution.no_salary_count > 0"
           class="mt-3 text-[10px] text-gray-600 font-mono"
         >
-          {{ data.salary_distribution.no_salary_count }} jobs have no salary data
+          {{ fmtNum(data.salary_distribution.no_salary_count) }} jobs have no salary data
         </p>
         <p
           v-if="!data.salary_distribution.converted && data.salary_distribution.currency === null"
@@ -322,7 +326,7 @@ async function addSkill(skill: string) {
                 :style="{ width: `${(row.count / domainMax) * 100}%` }"
               />
             </div>
-            <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ row.count }}</span>
+            <span class="w-8 text-right text-xs text-gray-500 font-mono">{{ fmtNum(row.count) }}</span>
           </div>
         </div>
       </div>
@@ -344,7 +348,7 @@ async function addSkill(skill: string) {
               :style="{ width: `${(s.count / skillsMax) * 100}%` }"
             />
           </div>
-          <span class="w-16 text-right text-[10px] text-gray-500 font-mono">{{ s.count }} listings</span>
+          <span class="w-16 text-right text-[10px] text-gray-500 font-mono">{{ fmtNum(s.count) }} listings</span>
           <button
             v-if="!addedSkills.has(s.skill)"
             :disabled="addingSkill === s.skill"
@@ -409,7 +413,7 @@ async function addSkill(skill: string) {
             <!-- qualifying / total -->
             <span class="w-16 text-right text-xs font-mono"
               :class="row.qualifying === 0 ? 'text-gray-700' : 'text-cyber-cyan'"
-            >{{ row.qualifying }}<span class="text-gray-700">/{{ row.total }}</span></span>
+            >{{ fmtNum(row.qualifying) }}<span class="text-gray-700">/{{ fmtNum(row.total) }}</span></span>
             <!-- pool share -->
             <span class="w-10 text-right text-xs font-mono"
               :class="row.qualifying === 0 ? 'text-gray-700' : 'text-gray-500'"
@@ -441,7 +445,7 @@ async function addSkill(skill: string) {
               :style="{ width: `${(row.count / roleTypeMax) * 100}%` }"
             />
           </div>
-          <span class="w-10 text-right text-xs text-gray-500 font-mono">{{ row.count }}</span>
+          <span class="w-10 text-right text-xs text-gray-500 font-mono">{{ fmtNum(row.count) }}</span>
           <span v-if="row.avg_score != null" class="w-10 text-right text-xs text-gray-600 font-mono">
             {{ row.avg_score.toFixed(2) }}
           </span>
@@ -472,7 +476,7 @@ async function addSkill(skill: string) {
               :key="row.band"
               class="flex-1 flex flex-col items-center gap-1"
             >
-              <span class="text-[10px] text-gray-600 font-mono">{{ row.count }}</span>
+              <span class="text-[10px] text-gray-600 font-mono">{{ fmtNum(row.count) }}</span>
               <div
                 class="w-full rounded-sm transition-all"
                 :class="bandColour[row.band] ?? 'bg-gray-500'"
@@ -535,10 +539,10 @@ async function addSkill(skill: string) {
                 />
                 <span class="text-gray-300 font-mono">{{ row.band }}</span>
               </td>
-              <td class="text-right text-gray-400 tabular-nums font-mono">{{ row.total_jobs }}</td>
-              <td class="text-right text-gray-400 tabular-nums font-mono">{{ row.applied }}</td>
+              <td class="text-right text-gray-400 tabular-nums font-mono">{{ fmtNum(row.total_jobs) }}</td>
+              <td class="text-right text-gray-400 tabular-nums font-mono">{{ fmtNum(row.applied) }}</td>
               <td class="text-right text-gray-400 tabular-nums font-mono">{{ fmtPct(row.applied_pct) }}</td>
-              <td class="text-right text-gray-400 tabular-nums font-mono">{{ row.responses }}</td>
+              <td class="text-right text-gray-400 tabular-nums font-mono">{{ fmtNum(row.responses) }}</td>
               <td class="text-right text-gray-400 tabular-nums font-mono">{{ fmtPct(row.response_pct) }}</td>
             </tr>
           </tbody>

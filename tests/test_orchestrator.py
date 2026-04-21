@@ -43,10 +43,11 @@ def test_apply_to_candidates_respects_daily_limit():
     db.get_submitted_today.return_value = 3  # already at the limit
 
     runner = MagicMock()
-    applied, needs_input, failed = orch._apply_to_candidates(runner)
+    applied, prepped, needs_input, failed = orch._apply_to_candidates(runner)
 
     runner.run.assert_not_called()
     assert applied == 0
+    assert prepped == 0
     assert needs_input == 0
     assert failed == 0
 
@@ -92,7 +93,7 @@ def test_apply_to_candidates_continues_on_failure():
     runner._find_adapter.return_value = MagicMock()
     runner.run.side_effect = [RuntimeError("boom"), "submitted"]
 
-    applied, needs_input, failed = orch._apply_to_candidates(runner)
+    applied, prepped, needs_input, failed = orch._apply_to_candidates(runner)
 
     assert runner.run.call_count == 2
     assert applied == 1
@@ -112,7 +113,7 @@ def test_run_once_calls_all_cycle_steps():
         patch("envoy.orchestrator.rescore_stale", return_value={"rescored": 0, "disqualified": 0}) as mock_score,
         patch("envoy.orchestrator.load_profile", return_value=MagicMock()) as mock_profile,
         patch.object(orch, "_retry_needs_input", return_value=(0, 0)) as mock_retry,
-        patch.object(orch, "_apply_to_candidates", return_value=(0, 0, 0)) as mock_apply,
+        patch.object(orch, "_apply_to_candidates", return_value=(0, 0, 0, 0)) as mock_apply,
     ):
         orch.run_once()
 

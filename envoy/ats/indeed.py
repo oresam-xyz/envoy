@@ -83,6 +83,55 @@ _STEP_POST_APPLY    = "post-apply"
 _SUCCESS_URL_SIGNALS   = ("post-apply", "/applied", "/confirmation", "/thank", "/complete")
 _SUCCESS_TITLE_SIGNALS = ("application submitted", "successfully applied", "thank you", "application complete")
 
+# Init script injected before any page JS to intercept grecaptcha.enterprise.execute.
+# SmartApply calls execute() on React component mount — injecting the mock at that
+# point (rather than after page load) ensures the returned Promise resolves with our
+# 2captcha token before React sets captchaToken state, unblocking the Continue button.
+_RECAPTCHA_INTERCEPT_SCRIPT = """
+(function() {
+    if (window._reCaptchaInterceptInstalled) return;
+    window._reCaptchaInterceptInstalled = true;
+    window._captchaResolvers = [];
+    window._solvedCaptchaToken = null;
+    window._captchaSitekey = null;
+    window._captchaAction = null;
+
+    window._resolveRecaptcha = function(token) {
+        window._solvedCaptchaToken = token;
+        var rs = window._captchaResolvers.splice(0);
+        for (var i = 0; i < rs.length; i++) { rs[i](token); }
+    };
+
+    function patchEnterprise() {
+        var ge = window.grecaptcha && window.grecaptcha.enterprise;
+        if (!ge || ge._mocked) return false;
+        ge.execute = function(sitekey, opts) {
+            window._captchaSitekey = sitekey;
+            window._captchaAction = opts && opts.action;
+            if (window._solvedCaptchaToken) {
+                return Promise.resolve(window._solvedCaptchaToken);
+            }
+            return new Promise(function(resolve) {
+                window._captchaResolvers.push(resolve);
+            });
+        };
+        ge._mocked = true;
+        return true;
+    }
+
+    function poll(n) {
+        if (n <= 0) return;
+        if (!patchEnterprise()) { setTimeout(function() { poll(n - 1); }, 100); }
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function() { poll(80); });
+    } else {
+        poll(80);
+    }
+})();
+"""
+
 # Selectors for the Next / Continue / Submit button — tried in order, first match wins.
 # Specific data-testid selectors first since some pages have multiple invisible Continue buttons.
 _NEXT_BTN_SELECTORS = [
@@ -116,6 +165,7 @@ class IndeedATSAdapter(ATSAdapter):
     ) -> None:
         self._browser = browser
         self._db = db
+        self._init_script_added = False
 
     def detect(self, apply_url: str) -> bool:
         return "indeed.com" in (apply_url or "").lower()
@@ -153,6 +203,12 @@ class IndeedATSAdapter(ATSAdapter):
     # ── Async implementation ──────────────────────────────────────────────
 
     async def _get_form_async(self, job: dict) -> FormSpec:
+        """Extract the jk from the apply_url — no browser interaction needed.
+
+        SmartApply requires clicking Apply from viewjob to establish a session token
+        (iaToken), so we defer all browser work to submit().  get_form() is purely
+        a jk extraction step; the board_token is just the jk value.
+        """
         apply_url = job.get("apply_url", "")
         job_id = int(job.get("id", 0))
 
@@ -162,42 +218,7 @@ class IndeedATSAdapter(ATSAdapter):
             logger.warning("IndeedATSAdapter: could not extract jk from apply_url=%r", apply_url)
             return FormSpec(job_id=job_id, ats_type="indeed", board_token=None, questions=[])
 
-        viewjob_url = _VIEWJOB_BASE.format(jk=jk)
-        page = await self._browser.get_page()  # type: ignore[union-attr]
-
-        # Auto-accept any "Leave site?" beforeunload dialogs so we can navigate freely
-        page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
-
-        await page.goto(viewjob_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
-        await self._wait_for_cf(page)
-        await asyncio.sleep(1.0)
-
-        btn = page.locator('button[aria-label*="Apply" i][id]')
-        try:
-            await btn.first.wait_for(state="visible", timeout=8000)
-        except Exception:
-            pass
-
-        if not await btn.count():
-            logger.warning(
-                "IndeedATSAdapter: Apply button not found jk=%s — job may be expired or external", jk
-            )
-            return FormSpec(job_id=job_id, ats_type="indeed", board_token=None, questions=[])
-
-        await btn.first.click()
-
-        # Wait for SmartApply full-page navigation
-        sa_loaded = await self._wait_for_smartapply(page, timeout_ms=_SA_WAIT_MS)
-
-        if not sa_loaded:
-            raise ATSSessionExpiredError(
-                "indeed",
-                "SmartApply did not open — either not logged into za.indeed.com in "
-                "the persistent Chrome profile, or this job uses an external ATS. "
-                "Log into Indeed in Chrome (~/.envoy/chrome-profile) and retry.",
-            )
-
-        logger.info("IndeedATSAdapter: SmartApply opened jk=%s url=%r", jk, page.url)
+        logger.info("IndeedATSAdapter: get_form jk=%s job_id=%s", jk, job_id)
         return FormSpec(
             job_id=job_id,
             ats_type="indeed",
@@ -222,41 +243,143 @@ class IndeedATSAdapter(ATSAdapter):
 
         page = await self._browser.get_page()  # type: ignore[union-attr]
 
-        # Auto-accept any "Leave site?" beforeunload dialogs so we can navigate freely
-        page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        def _dialog_handler(d):
+            asyncio.ensure_future(d.accept())
+        try:
+            page.remove_listener("dialog", _dialog_handler)
+        except Exception:
+            pass
+        page.on("dialog", _dialog_handler)
 
+        # Install the reCAPTCHA intercept init script once per submit call.
+        # It runs before any page JS on every navigation so the mock is in place
+        # before SmartApply's React components mount and call execute().
+        if not self._init_script_added:
+            try:
+                await page.add_init_script(script=_RECAPTCHA_INTERCEPT_SCRIPT)
+                self._init_script_added = True
+            except Exception as exc:
+                logger.warning("IndeedATSAdapter: add_init_script failed: %s", exc)
+
+        # Clear any stale SmartApply/beforeunload state by navigating to a neutral page
+        # first.  SmartApply registers a beforeunload handler that aborts direct viewjob
+        # navigation if the page is left on SmartApply between calls.
+        try:
+            await page.goto("about:blank", timeout=5_000, wait_until="load")
+        except Exception:
+            pass
+        await asyncio.sleep(0.5)
+
+        # Navigate to viewjob and click Apply.
+        # Use dispatch_event("click") so we can trigger even a temporarily-disabled
+        # Apply button (Indeed disables the button briefly after previous attempts).
         await page.goto(viewjob_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
         await self._wait_for_cf(page)
-        await asyncio.sleep(1.0)
+        await asyncio.sleep(1.5)
 
-        btn = page.locator('button[aria-label*="Apply" i][id]')
+        # Broad selector — try labelled buttons first, fall back to text-based.
+        # The [id] constraint was too strict; some viewjob pages omit it.
+        btn = page.locator(
+            'button[aria-label*="Apply" i], '
+            'button[aria-label*="Continue applying" i], '
+            'a[aria-label*="Apply" i], '
+            '[data-testid*="apply-button" i], '
+            'button:has-text("Apply now"), '
+            'button:has-text("Apply")'
+        )
         try:
-            await btn.first.wait_for(state="visible", timeout=8000)
+            await btn.first.wait_for(state="visible", timeout=10_000)
         except Exception:
             pass
         if not await btn.count():
+            try:
+                title = await page.title()
+                url_now = page.url
+            except Exception:
+                title, url_now = "?", "?"
+            logger.warning(
+                "IndeedATSAdapter: Apply button not found job_id=%s url=%r title=%r",
+                job_id, url_now, title,
+            )
             return ApplicationResult(
                 success=False,
-                notes="SmartApply: Apply button not found at submit time",
+                notes=f"SmartApply: Apply button not found (url={url_now!r})",
                 adapter="indeed",
             )
-        await btn.first.click()
 
-        sa_loaded = await self._wait_for_smartapply(page, timeout_ms=_SA_WAIT_MS)
-        if not sa_loaded:
-            raise ATSSessionExpiredError(
-                "indeed",
-                "SmartApply did not open at submit — log into za.indeed.com in Chrome",
+        # Listen for a new popup/tab that SmartApply may open instead of doing a
+        # full-page navigation.  Register before clicking so we don't miss a fast popup.
+        _new_page_fut: asyncio.Future = asyncio.get_event_loop().create_future()
+        def _on_new_page(new_p):
+            if not _new_page_fut.done():
+                _new_page_fut.set_result(new_p)
+        try:
+            page.context.on("page", _on_new_page)
+        except Exception:
+            pass
+
+        # Use a real Playwright click (generates isTrusted=true mouse events).
+        # SmartApply's click handler checks isTrusted and rejects synthetic events.
+        try:
+            await btn.first.click(timeout=15_000)
+        except Exception as exc:
+            exc_str = str(exc).lower()
+            # Navigation triggered by click destroys the execution context — treat as success
+            if "execution context" in exc_str or "navigation" in exc_str or "detached" in exc_str:
+                pass  # click worked, page is navigating
+            else:
+                logger.warning("IndeedATSAdapter: Apply button click failed: %s", exc)
+                try:
+                    page.context.remove_listener("page", _on_new_page)
+                except Exception:
+                    pass
+                return ApplicationResult(
+                    success=False,
+                    notes=f"SmartApply: Apply button click failed: {exc}",
+                    adapter="indeed",
+                )
+
+        # SmartApply may open as either:
+        #   (a) full-page navigation in the current tab, or
+        #   (b) a popup / new tab
+        # Check both simultaneously within _SA_WAIT_MS.
+        sa_page = await self._wait_for_smartapply_any(
+            page, _new_page_fut, timeout_ms=_SA_WAIT_MS
+        )
+        try:
+            page.context.remove_listener("page", _on_new_page)
+        except Exception:
+            pass
+
+        if sa_page is None:
+            cur_url = page.url
+            if "secure.indeed.com" in cur_url or "login" in cur_url:
+                raise ATSSessionExpiredError(
+                    "indeed",
+                    "SmartApply redirected to login — log into za.indeed.com in Chrome",
+                )
+            return ApplicationResult(
+                success=False,
+                notes=f"SmartApply did not open (url={cur_url!r})",
+                adapter="indeed",
             )
+
+        # If SmartApply opened in a popup, install the reCAPTCHA intercept there too.
+        if sa_page is not page:
+            page = sa_page
+            try:
+                await page.add_init_script(script=_RECAPTCHA_INTERCEPT_SCRIPT)
+            except Exception:
+                pass
 
         logger.info("IndeedATSAdapter: stepping through SmartApply job_id=%s start_url=%r", job_id, page.url)
 
-        max_steps = 15
+        max_steps = 40
         for step_idx in range(max_steps):
             # Wait for URL to stabilize (resolve intermediate React router redirects)
             await asyncio.sleep(0.5)
             current_url = page.url
-            for _ in range(15):
+            for _ in range(10):
                 await asyncio.sleep(0.4)
                 new_url = page.url
                 if new_url == current_url:
@@ -277,6 +400,28 @@ class IndeedATSAdapter(ATSAdapter):
             except Exception:
                 pass
 
+            # If the page has navigated completely away from SmartApply and it's not
+            # the viewjob backpress redirect, SmartApply likely completed successfully
+            # and closed/redirected its page (common post-apply behaviour).
+            if _SA_DOMAIN not in current_url and "za.indeed.com" not in current_url:
+                if _SA_BACKPRESS in current_url:
+                    return ApplicationResult(
+                        success=False,
+                        notes="SmartApply dismissed (iaBackPress — external ATS or not logged in)",
+                        adapter="indeed",
+                    )
+                if step_idx > 0:
+                    logger.info(
+                        "IndeedATSAdapter: page left SmartApply domain step=%d url=%r — treating as success",
+                        step_idx, current_url,
+                    )
+                    return self._success_result(job_id, page)
+
+            # SmartApply questions use React client-side routing — the URL stays at
+            # questions/1 between sub-pages, so expect_navigation never fires. We detect
+            # whether we're in a questions sub-step and skip the navigation wait for those.
+            is_questions_step = "questions-module" in current_url
+
             # Step-specific form filling
             try:
                 if _STEP_LOCATION in current_url:
@@ -284,7 +429,7 @@ class IndeedATSAdapter(ATSAdapter):
                 elif _STEP_RESUME in current_url:
                     await self._handle_resume_step(page, filled_form, job_id)
                 elif _SA_DOMAIN in current_url:
-                    # Generic SmartApply step — LLM-answer any visible questions
+                    # Generic SmartApply step — answer any visible questions
                     await self._handle_qualifications_step(page, job, profile, job_id)
             except Exception as exc:
                 logger.warning("IndeedATSAdapter: step handler error step=%d: %s", step_idx, exc)
@@ -297,36 +442,77 @@ class IndeedATSAdapter(ATSAdapter):
             except Exception:
                 pass
 
-            # Click Continue/Next/Submit and wait for navigation
             prev_url = current_url
-            clicked = False
-            try:
-                async with page.expect_navigation(
-                    timeout=_STEP_TIMEOUT, wait_until="domcontentloaded"
-                ):
-                    clicked = await self._click_next_on_page(page)
-                    if not clicked:
-                        logger.warning(
-                            "IndeedATSAdapter: no Next button at step=%d url=%r job_id=%s",
-                            step_idx, current_url, job_id,
-                        )
-                        return ApplicationResult(
-                            success=False,
-                            notes=f"SmartApply: no Next button at step {step_idx} url={current_url}",
-                            adapter="indeed",
-                        )
-            except Exception:
-                # Navigation timed out (validation error or slow page) — loop continues
+
+            if is_questions_step:
+                # Questions use client-side routing — just click and wait briefly.
+                # expect_navigation would timeout on every sub-page transition (15s × N pages).
+
+                # Capture XHR/fetch requests made during the Continue click so we can diagnose
+                # whether the form is blocked client-side or server-side.
+                _requests_seen: list[str] = []
+                _responses_seen: list[tuple[str, int]] = []
+                def _on_req(req):
+                    if req.resource_type in ("xhr", "fetch"):
+                        _requests_seen.append(req.url[:100])
+                def _on_resp(resp):
+                    if resp.request.resource_type in ("xhr", "fetch"):
+                        _responses_seen.append((resp.url[:80], resp.status))
+                page.on("request", _on_req)
+                page.on("response", _on_resp)
+
+                clicked = await self._click_next_on_page(page)
+
+                page.remove_listener("request", _on_req)
+                page.remove_listener("response", _on_resp)
+
                 if not clicked:
+                    logger.warning(
+                        "IndeedATSAdapter: no Next button at questions step=%d url=%r job_id=%s",
+                        step_idx, current_url, job_id,
+                    )
                     return ApplicationResult(
                         success=False,
                         notes=f"SmartApply: no Next button at step {step_idx} url={current_url}",
                         adapter="indeed",
                     )
 
+                await asyncio.sleep(2.5)
+
+                if _requests_seen or _responses_seen:
+                    logger.info(
+                        "IndeedATSAdapter: XHR after Continue step=%d reqs=%r resp=%r",
+                        step_idx, _requests_seen, _responses_seen,
+                    )
+            else:
+                # Full-page navigation expected (location, resume, review, etc.)
+                clicked = False
+                try:
+                    async with page.expect_navigation(
+                        timeout=_STEP_TIMEOUT, wait_until="domcontentloaded"
+                    ):
+                        clicked = await self._click_next_on_page(page)
+                        if not clicked:
+                            logger.warning(
+                                "IndeedATSAdapter: no Next button at step=%d url=%r job_id=%s",
+                                step_idx, current_url, job_id,
+                            )
+                            return ApplicationResult(
+                                success=False,
+                                notes=f"SmartApply: no Next button at step {step_idx} url={current_url}",
+                                adapter="indeed",
+                            )
+                except Exception:
+                    if not clicked:
+                        return ApplicationResult(
+                            success=False,
+                            notes=f"SmartApply: no Next button at step {step_idx} url={current_url}",
+                            adapter="indeed",
+                        )
+
             # Wait for URL to stabilize through any redirect chain
             stable_url = page.url
-            for _ in range(12):
+            for _ in range(10):
                 await asyncio.sleep(0.4)
                 new_url = page.url
                 if new_url == stable_url:
@@ -348,27 +534,49 @@ class IndeedATSAdapter(ATSAdapter):
 
     # ── SmartApply navigation detection ──────────────────────────────────
 
-    async def _wait_for_smartapply(self, page, timeout_ms: int = 12_000) -> bool:
-        """Return True when the page has navigated to a SmartApply form step.
+    async def _wait_for_smartapply_any(
+        self, page, new_page_fut: "asyncio.Future", timeout_ms: int = 12_000
+    ):
+        """Wait for SmartApply to open in either the current tab or a new popup.
 
-        SmartApply opens as a full-page navigation after clicking Apply.
-        The URL goes from za.indeed.com/viewjob → smartapply.indeed.com/applybyapplyablejobid
-        → smartapply.indeed.com/beta/indeedapply/form/<step>.
-        We wait for the URL to reach the form step (not just the initial redirect URL).
-        If the job uses an external ATS or the user is not logged in, Indeed
-        adds ?from=iaBackPress to the viewjob URL instead of navigating.
+        Returns the Page that contains SmartApply, or None if it didn't open.
+        SmartApply may open as:
+          (a) full-page navigation in the current tab (URL → smartapply.indeed.com/form/…)
+          (b) a popup / new tab (common on many Indeed job pages)
         """
+        def _is_sa(url: str) -> bool:
+            return _SA_DOMAIN in url and "/form/" in url
+
         deadline = asyncio.get_event_loop().time() + timeout_ms / 1000
         while asyncio.get_event_loop().time() < deadline:
             await asyncio.sleep(0.4)
-            url = page.url
-            if _SA_BACKPRESS in url:
-                return False
-            # Wait for the form step URL (past the initial applybyapplyablejobid redirect)
-            if _SA_DOMAIN in url and "/form/" in url:
-                return True
-        url = page.url
-        return _SA_DOMAIN in url and "/form/" in url
+            # (a) current tab navigated to SmartApply
+            cur_url = page.url
+            if _SA_BACKPRESS in cur_url:
+                return None
+            if _is_sa(cur_url):
+                return page
+            # (b) new popup/tab opened
+            if new_page_fut.done():
+                new_p = new_page_fut.result()
+                # Wait briefly for the new page to navigate to SmartApply
+                for _ in range(20):
+                    await asyncio.sleep(0.4)
+                    try:
+                        np_url = new_p.url
+                    except Exception:
+                        break
+                    if _is_sa(np_url):
+                        logger.info(
+                            "IndeedATSAdapter: SmartApply opened in popup url=%r", np_url
+                        )
+                        return new_p
+                    if _SA_BACKPRESS in np_url:
+                        return None
+        # Final check
+        if _is_sa(page.url):
+            return page
+        return None
 
     # ── Step handlers ─────────────────────────────────────────────────────
 
@@ -410,7 +618,7 @@ class IndeedATSAdapter(ATSAdapter):
                     logger.warning("IndeedATSAdapter: file upload failed: %s", exc)
 
     async def _handle_qualifications_step(self, page, job: dict, profile, job_id) -> None:
-        """Answer radio buttons and text questions on a SmartApply questions step."""
+        """Answer radio buttons, dropdowns, and text questions on a SmartApply questions step."""
         # ── Radio button groups ───────────────────────────────────────────
         try:
             radio_groups = await page.evaluate("""
@@ -418,7 +626,6 @@ class IndeedATSAdapter(ATSAdapter):
                 const groups = {};
                 for (const inp of document.querySelectorAll('input[type="radio"]')) {
                     if (!groups[inp.name]) {
-                        // Find the question label — look for a label that is a sibling ancestor
                         let q_label = '';
                         const wrapper = inp.closest('[class*="question"], fieldset, form > div');
                         if (wrapper) {
@@ -440,14 +647,23 @@ class IndeedATSAdapter(ATSAdapter):
         except Exception:
             radio_groups = []
 
+        logger.info(
+            "IndeedATSAdapter: qualifications step job_id=%s radio_groups=%d labels=%r",
+            job_id, len(radio_groups),
+            [(g.get("question") or "?")[:40] for g in radio_groups],
+        )
+
         candidate_cities = set()
         if profile and profile.city:
             for part in profile.city.replace(",", " ").split():
                 candidate_cities.add(part.lower())
 
+        skipped = 0
+        answered = 0
         for group in radio_groups:
             # Skip already-answered groups
             if any(opt["checked"] for opt in group.get("options", [])):
+                skipped += 1
                 continue
             q_label = (group.get("question") or "").lower()
             options = group.get("options", [])
@@ -468,6 +684,36 @@ class IndeedATSAdapter(ATSAdapter):
                 if values == {"true", "false"} or values == {"yes", "no"}:
                     chosen_value = "true" if "true" in values else "yes"
 
+            # Year/experience range options (e.g. "3 to 5 Years", "5 Years and more")
+            if chosen_value is None:
+                import re as _re
+                year_opts = []
+                for opt in options:
+                    t = opt.get("label", opt.get("value", "")).lower()
+                    if "year" in t or "yr" in t:
+                        nums = list(map(int, _re.findall(r"\d+", t)))
+                        year_opts.append((opt, nums))
+                if year_opts:
+                    yoe = getattr(profile, "years_of_experience", None) if profile else None
+                    yoe_int = int(yoe) if yoe else 4
+                    for opt, nums in year_opts:
+                        if len(nums) == 1 and yoe_int >= nums[0]:
+                            chosen_value = opt["value"].lower()
+                            break
+                        elif len(nums) >= 2 and nums[0] <= yoe_int <= nums[1]:
+                            chosen_value = opt["value"].lower()
+                            break
+                    if chosen_value is None:
+                        chosen_value = year_opts[-1][0]["value"].lower()
+
+            # Last resort: pick first option — blank required radio blocks the whole form
+            if chosen_value is None and options:
+                chosen_value = options[0]["value"].lower()
+                logger.debug(
+                    "IndeedATSAdapter: radio last-resort first-option for group %r → %r",
+                    group.get("question", "")[:40], chosen_value,
+                )
+
             if chosen_value is not None:
                 for opt in options:
                     if opt["value"].lower() == chosen_value:
@@ -476,12 +722,115 @@ class IndeedATSAdapter(ATSAdapter):
                             el = page.locator(f'input[id="{opt["id"]}"]')
                             if await el.count():
                                 await el.first.click()
-                                logger.debug(
-                                    "IndeedATSAdapter: radio %r → %r", group.get("question", "?")[:40], chosen_value
+                                answered += 1
+                                logger.info(
+                                    "IndeedATSAdapter: radio answered %r → %r job_id=%s",
+                                    group.get("question", "?")[:40], chosen_value, job_id,
                                 )
                         except Exception as exc:
                             logger.debug("IndeedATSAdapter: radio click failed: %s", exc)
                         break
+
+        logger.info(
+            "IndeedATSAdapter: radio summary job_id=%s skipped=%d answered=%d",
+            job_id, skipped, answered,
+        )
+
+        # ── Dropdown / select inputs ──────────────────────────────────────
+        try:
+            select_elements = await page.evaluate("""
+            () => {
+                return [...document.querySelectorAll('select')].map(el => {
+                    const label = document.querySelector('label[for="' + el.id + '"]');
+                    return {
+                        id: el.id, name: el.name,
+                        label: label ? label.innerText.trim() : '',
+                        options: [...el.options].map(o => ({value: o.value, text: o.text.trim()})),
+                        current: el.value
+                    };
+                }).filter(q => q.label);
+            }
+            """)
+        except Exception:
+            select_elements = []
+
+        for sel_data in select_elements:
+            label_text = sel_data.get("label", "")
+            el_id = sel_data.get("id", "")
+            current_val = sel_data.get("current", "")
+            options = sel_data.get("options", [])
+            if not label_text or not el_id or not options:
+                continue
+            # Skip if already answered (not blank/placeholder)
+            non_empty = [o for o in options if o.get("value", "").strip()]
+            if current_val and current_val in [o["value"] for o in non_empty]:
+                continue
+
+            label_lower = label_text.lower()
+            chosen_value = None
+            option_values = [o["value"].lower() for o in non_empty]
+            option_texts = [o["text"].lower() for o in non_empty]
+
+            # Prefer "yes" for authorisation/willingness questions
+            if any(kw in label_lower for kw in ("authorized", "authorised", "eligible", "right to work", "legally")):
+                for o in non_empty:
+                    if o["text"].lower() in ("yes", "true", "1"):
+                        chosen_value = o["value"]
+                        break
+
+            # Notice period
+            if chosen_value is None and any(kw in label_lower for kw in ("notice", "available")):
+                notice = getattr(profile, "notice_period", None) if profile else None
+                if notice:
+                    notice_l = notice.lower()
+                    for o in non_empty:
+                        if any(part in o["text"].lower() for part in notice_l.split()):
+                            chosen_value = o["value"]
+                            break
+
+            # Experience level
+            if chosen_value is None and any(kw in label_lower for kw in ("experience", "year")):
+                yoe = getattr(profile, "years_of_experience", None) if profile else None
+                if yoe is not None:
+                    yoe_int = int(yoe)
+                    # Try to pick the option that fits the year range
+                    for o in non_empty:
+                        t = o["text"]
+                        # Match "4", "4+", "3-5", etc.
+                        import re as _re
+                        nums = list(map(int, _re.findall(r"\d+", t)))
+                        if not nums:
+                            continue
+                        if len(nums) == 1:
+                            if yoe_int >= nums[0]:
+                                chosen_value = o["value"]
+                                break
+                        elif len(nums) >= 2:
+                            if nums[0] <= yoe_int <= nums[1]:
+                                chosen_value = o["value"]
+                                break
+
+            # Fallback: pick first non-empty option for required questions
+            if chosen_value is None and non_empty:
+                # Prefer "yes" / "true" options
+                for o in non_empty:
+                    if o["text"].lower() in ("yes", "true"):
+                        chosen_value = o["value"]
+                        break
+                if chosen_value is None:
+                    chosen_value = non_empty[0]["value"]
+
+            if chosen_value is not None:
+                try:
+                    el = page.locator(f'select[id="{el_id}"]')
+                    if await el.count():
+                        await el.first.select_option(chosen_value)
+                        logger.info(
+                            "IndeedATSAdapter: select %r → %r job_id=%s",
+                            label_text[:40], chosen_value, job_id,
+                        )
+                except Exception as exc:
+                    logger.debug("IndeedATSAdapter: select failed for %r: %s", label_text[:40], exc)
 
         # ── Text / textarea inputs ─────────────────────────────────────────
         try:
@@ -490,7 +839,7 @@ class IndeedATSAdapter(ATSAdapter):
                 const inputs = [...document.querySelectorAll('textarea, input[type="text"]')];
                 return inputs.map(el => {
                     const label = document.querySelector('label[for="' + el.id + '"]');
-                    return { id: el.id, name: el.name,
+                    return { id: el.id, name: el.name, required: el.required,
                              label: label ? label.innerText.trim() : '', existing: el.value };
                 }).filter(q => q.label && !q.existing);
             }
@@ -506,6 +855,17 @@ class IndeedATSAdapter(ATSAdapter):
         except Exception:
             pass
 
+        logger.info(
+            "IndeedATSAdapter: qualifications step job_id=%s selects=%d text_inputs=%d",
+            job_id, len(select_elements), len(text_inputs),
+        )
+        if text_inputs:
+            logger.info(
+                "IndeedATSAdapter: text question labels job_id=%s labels=%r",
+                job_id,
+                [q.get("label", "")[:50] for q in text_inputs],
+            )
+
         for q_data in text_inputs:
             label_text = q_data.get("label", "")
             el_id = q_data.get("id", "")
@@ -515,20 +875,26 @@ class IndeedATSAdapter(ATSAdapter):
             answer = None
 
             # Profile-based fallbacks for common question types
+            # NOTE: use word-boundary regex for short keywords that are substrings of
+            # unrelated words (e.g. "rate" in "elaborate", "pay" in "payment").
+            import re as _re_kw
             label_lower = label_text.lower()
+            def _kw(word: str) -> bool:
+                return bool(_re_kw.search(r"\b" + _re_kw.escape(word) + r"\b", label_lower))
+
             if profile:
-                if any(kw in label_lower for kw in ("salary", "rate", "compensation", "pay", "ctc", "remuneration")):
+                if any(_kw(kw) for kw in ("salary", "rate", "compensation", "pay", "ctc", "remuneration")):
                     if profile.salary_floor and profile.salary_floor > 0:
                         answer = str(int(profile.salary_floor))
                     else:
                         answer = "Market related"
-                elif any(kw in label_lower for kw in ("notice", "available", "start date")):
+                elif any(_kw(kw) for kw in ("notice", "available", "start date")):
                     answer = getattr(profile, "notice_period", None) or "1 month"
-                elif any(kw in label_lower for kw in ("address", "location", "city", "where do you live")):
+                elif any(_kw(kw) for kw in ("address", "location", "city", "where do you live")):
                     city = getattr(profile, "city", None) or ""
                     country = getattr(profile, "country", None) or "South Africa"
                     answer = f"{city}, {country}" if city else country
-                elif any(kw in label_lower for kw in ("year", "experience")):
+                elif any(_kw(kw) for kw in ("year", "experience")):
                     yoe = getattr(profile, "years_of_experience", None)
                     answer = str(int(yoe)) if yoe else "4"
 
@@ -548,6 +914,22 @@ class IndeedATSAdapter(ATSAdapter):
                 except Exception as exc:
                     logger.debug("IndeedATSAdapter: LLM answer failed for %r: %s", label_text[:40], exc)
 
+            # Required-field fallback: if still no answer and field is required, provide
+            # a generic affirmative so the form can advance (LLM will give better answers
+            # when enabled; this prevents the form from being permanently blocked).
+            if answer is None and q_data.get("required"):
+                label_lower = label_text.lower()
+                if any(label_lower.startswith(kw) for kw in ("do you", "have you", "are you", "can you", "will you")):
+                    answer = "Yes"
+                elif any(kw in label_lower for kw in ("describe", "explain", "tell us", "why", "what")):
+                    answer = "I have relevant professional experience and am well-suited for this role."
+                else:
+                    answer = "Yes, I meet this requirement."
+                logger.info(
+                    "IndeedATSAdapter: required text fallback for %r → %r job_id=%s",
+                    label_text[:40], answer, job_id,
+                )
+
             if answer:
                 try:
                     el = page.locator(f'input[id="{el_id}"], textarea[id="{el_id}"]')
@@ -556,11 +938,121 @@ class IndeedATSAdapter(ATSAdapter):
                 except Exception as exc:
                     logger.debug("IndeedATSAdapter: fill failed for %r: %s", label_text[:40], exc)
 
+        # Diagnostic: log all textarea/text values and any visible error messages
+        try:
+            diag = await page.evaluate("""
+            () => {
+                const fields = [...document.querySelectorAll('textarea, input[type="text"]')]
+                    .map(el => {
+                        const lbl = document.querySelector('label[for="' + el.id + '"]');
+                        return {label: lbl ? lbl.innerText.trim().slice(0, 30) : el.name, value: el.value, required: el.required};
+                    });
+                const errors = [...document.querySelectorAll('[class*="error" i], [role="alert"]')]
+                    .map(el => el.innerText.trim()).filter(t => t.length > 0 && t.length < 200);
+                return {fields, errors};
+            }
+            """)
+            logger.info("IndeedATSAdapter: diag job_id=%s fields=%r errors=%r", job_id, diag.get("fields", []), diag.get("errors", []))
+        except Exception as exc:
+            logger.debug("IndeedATSAdapter: diag failed: %s", exc)
+
+        # Solve reCAPTCHA if present — required before Continue will advance the form
+        await self._solve_recaptcha_on_page(page, job_id)
+
     # ── Helpers ───────────────────────────────────────────────────────────
 
     def _success_result(self, job_id, page) -> ApplicationResult:
         logger.info("IndeedATSAdapter: submitted job_id=%s final_url=%r", job_id, page.url)
         return ApplicationResult(success=True, adapter="indeed")
+
+    async def _solve_recaptcha_on_page(self, page, job_id) -> None:
+        """Solve reCAPTCHA Enterprise and resolve the pending Promise so React can advance.
+
+        The init script (_RECAPTCHA_INTERCEPT_SCRIPT) intercepts execute() before React
+        calls it on mount, returning a pending Promise.  This method detects when
+        _captchaSitekey is populated (the interceptor fired), solves with 2captcha,
+        then calls _resolveRecaptcha(token) to fulfil the Promise and let React update
+        captchaToken state — after which Continue becomes functional.
+        """
+        try:
+            # Phase 1: wait for the interceptor to capture the sitekey (up to 6s)
+            sitekey = None
+            for _ in range(30):
+                try:
+                    val = await page.evaluate("() => window._captchaSitekey || null")
+                    if val:
+                        sitekey = val
+                        break
+                except Exception:
+                    pass
+                await asyncio.sleep(0.2)
+
+            # Diagnostics regardless of whether interceptor fired
+            try:
+                diag_js = await page.evaluate("""
+                    () => {
+                        const gc = window.grecaptcha || {};
+                        return {
+                            keys: Object.keys(gc).filter(k => k !== '_mocked'),
+                            enterprise_keys: gc.enterprise ? Object.keys(gc.enterprise).filter(k => k !== '_mocked') : [],
+                            intercepted: !!window._reCaptchaInterceptInstalled,
+                            captchaSitekey: window._captchaSitekey || null,
+                            pendingResolvers: (window._captchaResolvers || []).length,
+                            alreadySolved: !!window._solvedCaptchaToken,
+                        };
+                    }
+                """)
+                logger.info("IndeedATSAdapter: grecaptcha diag job_id=%s %r", job_id, diag_js)
+            except Exception:
+                pass
+
+            if not sitekey:
+                # Interceptor didn't fire — reCAPTCHA may not be on this sub-step
+                logger.info("IndeedATSAdapter: no reCAPTCHA sitekey captured job_id=%s", job_id)
+                return
+
+            # Check if already solved (token set from a previous sub-step)
+            already = await page.evaluate("() => !!window._solvedCaptchaToken")
+            if already:
+                logger.info(
+                    "IndeedATSAdapter: reCAPTCHA already solved job_id=%s — skipping 2captcha call",
+                    job_id,
+                )
+                # Still call _resolveRecaptcha in case there are fresh pending resolvers
+                await page.evaluate("""
+                    () => {
+                        if (window._solvedCaptchaToken && window._captchaResolvers.length) {
+                            window._resolveRecaptcha(window._solvedCaptchaToken);
+                        }
+                    }
+                """)
+                return
+
+            # Phase 2: solve via 2captcha
+            logger.info(
+                "IndeedATSAdapter: reCAPTCHA Enterprise sitekey=%.20s job_id=%s — solving",
+                sitekey, job_id,
+            )
+            from envoy.captcha.solver import CaptchaSolver
+            solver = CaptchaSolver()
+            loop = asyncio.get_event_loop()
+            token = await loop.run_in_executor(
+                None, lambda: solver.solve_recaptcha_v2(page.url, sitekey, is_invisible=True)
+            )
+
+            # Phase 3: resolve the pending Promise so React's .then(tok => setState) fires
+            await page.evaluate("(tok) => window._resolveRecaptcha(tok)", token)
+            logger.info(
+                "IndeedATSAdapter: reCAPTCHA resolved job_id=%s token=%.12s…", job_id, token
+            )
+
+            # Give React time to process the resolved Promise and re-render
+            await asyncio.sleep(1.5)
+
+        except Exception as exc:
+            logger.warning(
+                "IndeedATSAdapter: reCAPTCHA solve failed: %s — continuing anyway", exc
+            )
 
     async def _click_next_on_page(self, page) -> bool:
         for sel in _NEXT_BTN_SELECTORS:
@@ -576,10 +1068,10 @@ class IndeedATSAdapter(ATSAdapter):
                         vis = await el.is_visible()
                         ena = await el.is_enabled()
                         if vis and ena:
-                            logger.debug("IndeedATSAdapter: clicking sel=%r i=%d", sel, i)
+                            logger.info("IndeedATSAdapter: clicking Continue sel=%r i=%d", sel, i)
                             await el.click(timeout=8000)
                             return True
-                        logger.debug("IndeedATSAdapter: skip sel=%r i=%d vis=%s ena=%s", sel, i, vis, ena)
+                        logger.info("IndeedATSAdapter: skip btn sel=%r i=%d vis=%s ena=%s", sel, i, vis, ena)
                     except Exception as exc:
                         # Navigation triggered by click destroys the execution context —
                         # treat this as a successful click.

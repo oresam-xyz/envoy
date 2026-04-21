@@ -294,7 +294,7 @@ def test_resolve_form_returns_filled_and_blocked(migrated_db):
     assert "are_you_authorized_to_work_in_the_uk?" in filled_names
 
     assert len(blocked) == 1
-    assert blocked[0].label == "Describe your greatest achievement"
+    assert blocked[0][0].label == "Describe your greatest achievement"
 
 
 # ---------------------------------------------------------------------------
@@ -314,9 +314,9 @@ def test_application_state_forward_valid(migrated_db):
 def test_application_state_invalid_transition_raises(migrated_db):
     job_id = migrated_db.upsert_job("test", "j2", title="SWE", company="Acme")
     app_id = migrated_db.create_application(job_id)
-    # pending → submitted is not a valid direct transition
+    # pending → needs_input is not a valid direct transition (requires form_fetched first)
     with pytest.raises(ValueError, match="Invalid state transition"):
-        migrated_db.update_application_state(app_id, "submitted")
+        migrated_db.update_application_state(app_id, "needs_input")
 
 
 def test_application_state_full_happy_path(migrated_db):

@@ -35,6 +35,8 @@ def _make_db(
     db.get_all_applications.return_value = all_applications if all_applications is not None else []
     db.get_settings.return_value = {"email.gmail_history_id": "h1"}
     db.log_email.return_value = 1
+    db.get_outreach_by_thread_id.return_value = None
+    db.get_outreach_by_sender.return_value = None
     return db
 
 

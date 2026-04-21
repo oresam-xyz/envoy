@@ -240,7 +240,7 @@ class Orchestrator:
             FreelancerATSAdapter(),
             TwineATSAdapter(),
             UpworkATSAdapter(),
-            IndeedATSAdapter(),
+            IndeedATSAdapter(browser=self._browser, db=self._db),
             WorkdayATSAdapter(self._browser),
             EmailATSAdapter(
                 gmail_client=self._gmail,
@@ -1246,7 +1246,7 @@ class Orchestrator:
 _VALID_STEPS = frozenset({
     "discovery", "scoring", "email_monitor", "pph_notify",
     "hn_contact_lookup", "hn_outreach_drafts",
-    "retry", "applying", "offerzen", "github_monitor", "gitlab_monitor", "outreach",
+    "retry", "applying", "github_monitor", "gitlab_monitor", "outreach",
 })
 
 

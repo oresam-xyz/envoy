@@ -2,18 +2,22 @@
 
 Jobicy is a job aggregator. The apply_url at discovery time points to a
 jobicy.com listing page. This adapter resolves the real employer ATS URL via
-Playwright, updates the DB, then delegates get_form() + submit() to the
-matching real ATS adapter.
+the Jobicy signals.php AJAX endpoint (httpx-first, Playwright fallback), then
+delegates get_form() + submit() to the matching real ATS adapter.
 
 can_auto_submit is set per-instance inside get_form() based on the resolved
-adapter. Class-level default is False (safe for the runner pre-resolution).
+adapter. Class-level default is True so the dashboard settings toggle appears
+for "jobicy"; the per-instance value set in get_form() is authoritative at runtime.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import TYPE_CHECKING
+
+import httpx
 
 from envoy.ats.base import ATSAdapter, ATSBlockedError
 from envoy.ats.schemas import ApplicationResult, FilledForm, FormSpec
@@ -25,32 +29,40 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("envoy.ats.jobicy")
 
-_NAV_TIMEOUT = 30_000   # ms — Jobicy pages can be slow
+_NAV_TIMEOUT = 30_000
 _CLICK_TIMEOUT = 10_000
 _REDIRECT_TIMEOUT = 15_000
+_HTTPX_TIMEOUT = 20.0
 
-# Selectors for the primary apply trigger (opens the apply panel if not already open)
 _APPLY_SELECTORS = [
     "button:has-text('Apply Now')",
     "button:has-text('Apply')",
     "a:has-text('Apply Now')",
 ]
 
+_SIGNALS_URL = "https://jobicy.com/signals.php"
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "X-Requested-With": "XMLHttpRequest",
+}
+
 
 class JobicyATSAdapter(ATSAdapter):
-    """Playwright-based URL resolver for Jobicy aggregator listings.
+    """URL resolver for Jobicy aggregator listings.
 
     Jobicy doesn't have its own ATS. This adapter:
-      1. Navigates to the jobicy.com listing page
-      2. Clicks "Apply for this job" (handles "Continue as Guest" if present)
-      3. Captures the real employer ATS URL
-      4. Updates the DB and delegates to the matching real ATS adapter
+      1. Resolves the real employer ATS URL via signals.php (httpx) or Playwright fallback
+      2. Updates the DB and delegates to the matching real ATS adapter
 
     can_auto_submit is set per-instance in get_form() based on the resolved adapter.
-    Class-level default is False (no-op before resolution).
+    Class-level default is True so the dashboard settings toggle appears for "jobicy".
     """
 
-    can_auto_submit: bool = False
+    can_auto_submit: bool = True
+    source_name = "jobicy"
 
     def __init__(self, browser: "BrowserManager", db: "DatabaseTracker") -> None:
         self._browser = browser
@@ -81,12 +93,10 @@ class JobicyATSAdapter(ATSAdapter):
             extra={"phase": "ats", "action": "url_resolved", "job_id": job_id},
         )
 
-        # Persist resolved URL and update job dict in-place so downstream steps use it
         self._db.update_job_ats_type(job_id, real_url, new_ats_type)
         job["apply_url"] = real_url
         job["ats_type"] = new_ats_type
 
-        # Delegate to the real ATS adapter
         real_adapter = next(
             (a for a in self._adapters if a is not self and a.detect(real_url)),
             None,
@@ -101,7 +111,6 @@ class JobicyATSAdapter(ATSAdapter):
             )
             return real_adapter.get_form(job)
 
-        # No adapter for the resolved URL — still prep cover letter + CV for manual apply
         self._resolved_adapter = None
         self.can_auto_submit = False
         logger.info(
@@ -118,15 +127,68 @@ class JobicyATSAdapter(ATSAdapter):
         )
 
     async def _resolve_real_url(self, apply_url: str) -> str:
-        """Navigate to a Jobicy listing page and resolve the real employer ATS URL.
+        """Resolve real employer ATS URL — httpx signals.php first, Playwright fallback."""
+        try:
+            return await self._resolve_via_signals(apply_url)
+        except Exception as exc:
+            logger.warning(
+                "Jobicy: signals.php approach failed (%s) — falling back to Playwright",
+                exc,
+            )
+        return await self._resolve_via_playwright(apply_url)
 
-        Jobicy opens the employer ATS in a new tab when the candidate clicks
-        "Continue as Guest". Strategy:
-          1. Set up a new-page listener on the browser context.
-          2. Click "Apply Now" (opens the apply panel), then "Continue as Guest".
-          3. Capture the URL of the newly opened tab.
-          4. Close the new tab to keep the browser clean.
+    async def _resolve_via_signals(self, apply_url: str) -> str:
+        """POST to Jobicy's signals.php AJAX endpoint to get the real ATS URL.
+
+        Jobicy embeds a per-page nonce and an obfuscated WP action name in the
+        inline JS of every listing page inside a ``requestData`` object.  We
+        scrape those two values and POST directly to /signals.php — identical to
+        what the browser JS does when "Continue as Guest" is clicked.
         """
+        post_id_match = re.search(r"/jobs/(\d+)", apply_url)
+        if not post_id_match:
+            raise ValueError(f"Cannot parse post_id from URL: {apply_url}")
+        post_id = post_id_match.group(1)
+
+        async with httpx.AsyncClient(
+            headers={**_HEADERS, "Referer": apply_url},
+            follow_redirects=True,
+            timeout=_HTTPX_TIMEOUT,
+        ) as client:
+            resp = await client.get(apply_url)
+            resp.raise_for_status()
+            html = resp.text
+
+            # The requestData JS object contains the obfuscated action and nonce.
+            # Scrape the block first to avoid matching unrelated JS objects.
+            block_m = re.search(r"var requestData\s*=\s*\{(.*?)\}", html, re.DOTALL)
+            if not block_m:
+                raise ValueError("requestData block not found on Jobicy listing page")
+            block = block_m.group(1)
+
+            action_m = re.search(r"['\"]action['\"]\s*:\s*['\"]([^'\"]+)['\"]", block)
+            nonce_m = re.search(r"['\"]nonce['\"]\s*:\s*['\"]([^'\"]+)['\"]", block)
+            if not action_m or not nonce_m:
+                raise ValueError("action/nonce not found in requestData block")
+
+            payload = {
+                "action": action_m.group(1),
+                "nonce": nonce_m.group(1),
+                "post_id": post_id,
+                "increment_clicks": "true",
+            }
+
+            result = await client.post(_SIGNALS_URL, data=payload)
+            result.raise_for_status()
+            data = result.json()
+
+        real_url = data.get("url", "")
+        if not real_url:
+            raise ValueError(f"signals.php returned no URL: {data}")
+        return real_url
+
+    async def _resolve_via_playwright(self, apply_url: str) -> str:
+        """Playwright fallback: capture the ATS URL from the new tab opened by Jobicy."""
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
         from envoy.browser.manager import BrowserManager as _BM
 
@@ -139,9 +201,7 @@ class JobicyATSAdapter(ATSAdapter):
             await page.goto(apply_url, timeout=_NAV_TIMEOUT, wait_until="domcontentloaded")
             await _BM.humanize(page)
 
-            # Arm new-tab capture before clicking (Jobicy opens ATS in a new tab)
             async with context.expect_page(timeout=_REDIRECT_TIMEOUT) as page_info:
-                # Open the apply panel
                 opened_panel = False
                 for selector in _APPLY_SELECTORS:
                     try:
@@ -156,7 +216,6 @@ class JobicyATSAdapter(ATSAdapter):
                         f"Jobicy: could not find Apply button on listing page: {apply_url}"
                     )
 
-                # Click "Continue as Guest" — this triggers the new-tab navigation
                 try:
                     await page.locator("button:has-text('Continue as Guest')").first.click(
                         timeout=8_000
@@ -167,7 +226,6 @@ class JobicyATSAdapter(ATSAdapter):
                     ) from exc
 
             new_tab = await page_info.value
-            # New tab starts at about:blank — wait for it to navigate to the real URL
             await new_tab.wait_for_url(
                 lambda url: url not in ("about:blank", "", "chrome://new-tab-page/"),
                 timeout=_REDIRECT_TIMEOUT,

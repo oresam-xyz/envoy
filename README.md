@@ -193,14 +193,6 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 └──────────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────────┐
-│  PLATFORMS                                                            │
-│                                                                       │
-│  OfferZenMonitor  — polls candidate dashboard state                  │
-│    vacant → live (28d) → cooldown (14d) → auto-reapply              │
-│    sends TA email via GmailClient on reapply                         │
-└──────────────────────────────────────────────────────────────────────┘
-
-┌──────────────────────────────────────────────────────────────────────┐
 │  DASHBOARD  (cyberpunk dark theme)                                    │
 │                                                                       │
 │  Vue 3 + Vite  :5173  ◄──►  FastAPI  :8000  ◄──►  SQLite/WAL        │

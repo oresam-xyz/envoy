@@ -420,6 +420,31 @@ async def approve_application(
     return {"state": "pending"}
 
 
+@router.post("/{app_id}/mark-applied")
+async def mark_application_applied(
+    app_id: int,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Directly mark an awaiting_approval application as submitted (manual apply path).
+
+    Used when auto_submit_enabled is off — the user applied manually via the Apply URL
+    and clicks "MARK AS APPLIED" to record it without re-triggering the ATS adapter.
+    """
+    conn = db._conn
+    row = conn.execute(
+        "SELECT id, state FROM applications WHERE id = ?", (app_id,)
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    if (row["state"] or "pending") != "awaiting_approval":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
+        )
+    db.update_application_state(app_id, "submitted")
+    return {"state": "submitted"}
+
+
 @router.post("/{app_id}/reject")
 async def reject_application(
     app_id: int,

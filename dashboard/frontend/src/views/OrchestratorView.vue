@@ -26,8 +26,6 @@ interface RunSummary {
   needs_input?: number
   apply_failed?: number
   emails_processed?: number
-  offerzen_state?: string
-  offerzen_live?: boolean
 }
 
 interface OrchestratorRun {
@@ -96,15 +94,6 @@ const STAGES = [
     desc: 'Poll inbox for employer responses and classify emails',
     statKeys: ['emails_processed'],
     statLabels: ['processed'],
-    triggerable: true,
-  },
-  {
-    id: 'offerzen',
-    label: 'OFFERZEN',
-    icon: '◉',
-    desc: 'Check OfferZen visibility and reapply if eligible',
-    statKeys: ['offerzen_state'],
-    statLabels: ['state'],
     triggerable: true,
   },
 ]
@@ -667,8 +656,6 @@ function logTimestamp(iso: string): string {
         <template v-for="(stage, i) in STAGES" :key="stage.id">
           <!-- Separator before monitors, gap between monitors -->
           <div v-if="stage.id === 'email_monitor'" class="w-8 shrink-0 border-l border-dashed border-gray-700/50 ml-1" />
-          <div v-else-if="stage.id === 'offerzen'" class="w-3 shrink-0" />
-
           <!-- Stage node -->
           <div
             class="flex-1 min-w-[140px] border-2 rounded-lg p-4 transition-all duration-300"

@@ -295,7 +295,8 @@ function copyToClipboard(text: string | null) {
 }
 
 // Shared action state
-const actionPending = ref(false)
+const actionPending     = ref(false)
+const autoSubmitEnabled = ref(false)
 const toast         = ref<string | null>(null)
 
 function showToast(msg: string) {
@@ -474,6 +475,23 @@ async function approvePending(item: QueueItem) {
   }
 }
 
+async function markApplied(item: QueueItem) {
+  actionPending.value = true
+  try {
+    const p = asPending(item)
+    const res = await fetch(`/api/applications/${p.id}/mark-applied`, { method: 'POST' })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    showToast('Marked as applied')
+    closePanel()
+    await fetchBlocked()
+    overviewStore.fetch()
+  } catch (e: unknown) {
+    showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    actionPending.value = false
+  }
+}
+
 async function rejectPending(item: QueueItem) {
   actionPending.value = true
   try {
@@ -577,7 +595,12 @@ const blockedCount         = computed(() => blockedApps.value.length)
 const pendingApprovalCount = computed(() => pendingApps.value.length)
 const attentionEmailCount  = computed(() => emailItems.value.length)
 
-onMounted(fetchAll)
+onMounted(() => {
+  fetchAll()
+  fetch('/api/settings').then(r => r.json()).then(s => {
+    autoSubmitEnabled.value = s?.limits?.auto_submit_enabled ?? false
+  })
+})
 
 // ── Open external URL in Chrome via backend ───────────────────────
 function openInChrome(url: string | null | undefined) {
@@ -1176,11 +1199,19 @@ function openInChrome(url: string | null | undefined) {
           <template v-else-if="selected.kind === 'pending_approval'">
             <div class="flex gap-3">
               <button
+                v-if="autoSubmitEnabled"
                 @click="approvePending(selected)"
                 :disabled="actionPending"
                 class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
                 style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
               >{{ actionPending ? 'SUBMITTING…' : 'APPROVE & SUBMIT' }}</button>
+              <button
+                v-else
+                @click="markApplied(selected)"
+                :disabled="actionPending"
+                class="flex-1 py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
+                style="background:rgba(57,255,20,0.1);color:#39ff14;border:1px solid rgba(57,255,20,0.4);"
+              >{{ actionPending ? 'SAVING…' : 'MARK AS APPLIED' }}</button>
               <button
                 @click="rejectPending(selected)"
                 :disabled="actionPending"

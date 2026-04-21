@@ -18,8 +18,9 @@ opportunities, and prepares and submits applications (LLM grades JDs against the
 candidate profile, tailors the CV, and generates cover letters + answers).
 Auto-submit is supported for Email, HireResolve, ExecutivePlacements, Lever,
 Greenhouse, PNet, Emerge, CareerJunction, Freelancer, Truelancer, Jobicy,
-SmartRecruiters, Twine, and PeoplePerHour adapters when `limits.auto_submit_enabled`
-is on — Upwork, Indeed, and Workday stay at `awaiting_approval` for manual review.
+SmartRecruiters, Twine, PeoplePerHour, and Indeed (SmartApply) adapters when
+`limits.auto_submit_enabled` is on — Upwork and Workday stay at `awaiting_approval`
+for manual review.
 Monitors a dedicated Gmail inbox and notifies the candidate of emails needing a
 response. VCS monitors (GitHub/GitLab) detect pre-hiring signals and draft proactive
 cold outreach. Framework-agnostic — no Claude/MCP dependency in core infrastructure.
@@ -153,8 +154,6 @@ envoy/
     base.py              ← BaseVCSMonitor — shared polling loop + signal emission
   outreach/
     engine.py            ← OutreachEngine — signal→eligibility→draft→review_queue pipeline
-  platforms/
-    offerzen.py          ← OfferZenMonitor — visibility polling + auto-reapply
   boards/
     base.py              ← shared board scraping base class
   integrations/

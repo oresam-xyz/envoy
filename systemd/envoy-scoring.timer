@@ -2,8 +2,7 @@
 Description=Run envoy scoring stage every 30 minutes
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=30min
+OnCalendar=*:0/30
 Persistent=true
 
 [Install]

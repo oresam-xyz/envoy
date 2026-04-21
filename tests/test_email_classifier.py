@@ -140,6 +140,8 @@ def test_classify_updates_email_log():
     mock_db.get_email_log_by_message_id.return_value = None
     mock_db.get_application.return_value = None
     mock_db.get_application_by_thread_id.return_value = None
+    mock_db.get_outreach_by_thread_id.return_value = None
+    mock_db.get_outreach_by_sender.return_value = None
 
     mock_creds = MagicMock()
     mock_creds.get.side_effect = lambda k: f"dummy_{k}"
@@ -190,6 +192,8 @@ def test_low_confidence_skips_state_update():
     mock_app_row = MagicMock()
     mock_app_row.__getitem__ = MagicMock(return_value=42)
     mock_db.get_application_by_thread_id.return_value = None
+    mock_db.get_outreach_by_thread_id.return_value = None
+    mock_db.get_outreach_by_sender.return_value = None
 
     mock_creds = MagicMock()
     mock_creds.get.side_effect = lambda k: f"dummy_{k}"

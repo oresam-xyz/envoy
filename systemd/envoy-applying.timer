@@ -2,8 +2,7 @@
 Description=Run envoy applying stage hourly
 
 [Timer]
-OnBootSec=10min
-OnUnitActiveSec=60min
+OnCalendar=hourly
 Persistent=true
 
 [Install]

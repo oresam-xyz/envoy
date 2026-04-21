@@ -133,7 +133,7 @@ def test_submit_sends_email_with_resume(tmp_path: Path) -> None:
 
     mock_gmail = MagicMock()
     mock_gmail.get_profile.return_value = {"emailAddress": "user@gmail.com"}
-    mock_gmail.send_message.return_value = "msg_abc123"
+    mock_gmail.send_message.return_value = ("msg_abc123", "thread_abc123")
 
     adapter = EmailATSAdapter(gmail_client=mock_gmail)
     filled = _make_filled_form(
@@ -160,7 +160,7 @@ def test_submit_sends_email_with_resume(tmp_path: Path) -> None:
 def test_submit_uses_fallback_body_when_no_cover_letter() -> None:
     mock_gmail = MagicMock()
     mock_gmail.get_profile.return_value = {"emailAddress": "user@gmail.com"}
-    mock_gmail.send_message.return_value = "msg_xyz"
+    mock_gmail.send_message.return_value = ("msg_xyz", "thread_xyz")
 
     adapter = EmailATSAdapter(gmail_client=mock_gmail)
     result = adapter.submit(_email_job(), _make_filled_form(cover_letter=None, app_id=3))
@@ -174,7 +174,7 @@ def test_submit_uses_fallback_body_when_no_cover_letter() -> None:
 def test_submit_no_alias_when_app_id_is_none() -> None:
     mock_gmail = MagicMock()
     mock_gmail.get_profile.return_value = {"emailAddress": "user@gmail.com"}
-    mock_gmail.send_message.return_value = "msg_001"
+    mock_gmail.send_message.return_value = ("msg_001", "thread_001")
 
     adapter = EmailATSAdapter(gmail_client=mock_gmail)
     result = adapter.submit(_email_job(), _make_filled_form(app_id=None))
@@ -201,7 +201,7 @@ def test_submit_caches_sender_email() -> None:
     """get_profile() is called at most once per adapter instance."""
     mock_gmail = MagicMock()
     mock_gmail.get_profile.return_value = {"emailAddress": "user@gmail.com"}
-    mock_gmail.send_message.return_value = "msg_001"
+    mock_gmail.send_message.return_value = ("msg_001", "thread_001")
 
     adapter = EmailATSAdapter(gmail_client=mock_gmail)
     adapter.submit(_email_job(), _make_filled_form(app_id=1))
@@ -214,7 +214,7 @@ def test_submit_uses_company_name_field() -> None:
     """company_name field takes priority over company for the subject line."""
     mock_gmail = MagicMock()
     mock_gmail.get_profile.return_value = {"emailAddress": "user@gmail.com"}
-    mock_gmail.send_message.return_value = "msg_002"
+    mock_gmail.send_message.return_value = ("msg_002", "thread_002")
 
     job = {
         "id": 1,
@@ -244,7 +244,7 @@ def test_gmail_send_message_plain_text() -> None:
     client = object.__new__(GmailClient)
     client._service = mock_service
 
-    msg_id = client.send_message(
+    msg_id, _thread_id = client.send_message(
         to="recruiter@acme.com",
         subject="Application for Eng at Acme",
         body="Dear Team,",
@@ -266,7 +266,7 @@ def test_gmail_send_message_with_attachment(tmp_path: Path) -> None:
     client = object.__new__(GmailClient)
     client._service = mock_service
 
-    msg_id = client.send_message(
+    msg_id, _thread_id = client.send_message(
         to="hr@co.com",
         subject="Subj",
         body="Body",
@@ -285,7 +285,7 @@ def test_gmail_send_message_skips_attachment_for_missing_file(tmp_path: Path) ->
     client._service = mock_service
 
     # Path does not exist — should not raise, just send without attachment
-    result = client.send_message(
+    result, _thread_id = client.send_message(
         to="hr@co.com",
         subject="Subj",
         body="Body",

@@ -265,12 +265,6 @@ class BrowserConfig(BaseModel):
     headless: bool = True
 
 
-class OfferZenConfig(BaseModel):
-    enabled: bool = False
-    slug: str = ""
-    candidate_name: str = "Samuel"
-
-
 class GitHubMonitorConfig(BaseModel):
     enabled: bool = False        # off until github_token credential is set
     poll_interval_hours: int = 24
@@ -328,7 +322,6 @@ class AppConfig(BaseModel):
     enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
     scoring: ScoringConfig = Field(default_factory=ScoringConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
-    offerzen: OfferZenConfig = Field(default_factory=OfferZenConfig)
     github_monitor: GitHubMonitorConfig = Field(default_factory=GitHubMonitorConfig)
     gitlab_monitor: GitLabMonitorConfig = Field(default_factory=GitLabMonitorConfig)
     outreach: OutreachConfig = Field(default_factory=OutreachConfig)

@@ -25,7 +25,6 @@ from envoy.email.inbound_parser import InboundOutreachParser, extract_document_t
 from envoy.email.notifier import DiscordNotifier
 from envoy.discovery.dedup import compute_dedup_hash
 from envoy.email.outreach_reply_drafter import OutreachReplyDrafter
-from envoy.email.collaboration_reply_drafter import CollaborationReplyDrafter
 
 if TYPE_CHECKING:
     from envoy.config import AppConfig
@@ -296,9 +295,6 @@ class EmailMonitor:
         self._outreach_reply_drafter = OutreachReplyDrafter(
             llm_client, db, scheduling_advisor=self._scheduling_advisor
         )
-        self._collaboration_reply_drafter = CollaborationReplyDrafter(
-            llm_client, db, scheduling_advisor=self._scheduling_advisor
-        )
 
         # Trigger @register_alert side-effects and load registered adapters
         import envoy.email.adapters  # noqa: F401
@@ -447,20 +443,19 @@ class EmailMonitor:
                         },
                     )
                     return {**parsed, "application_id": None}
-                # parse_all() returned [] — adapter handled it (spam/system suppression).
-                # Don't fall through to the classifier; that would generate spurious
-                # 0.00-confidence warnings for intentionally-suppressed platform emails.
+                # parse_all() returned [] — adapter matched the sender but found no jobs
+                # (spam suppression, system email, parse failure, etc.).
+                # Fall through to the main classifier rather than returning early, so the
+                # email is still classified and logged correctly.
                 logger.info(
-                    "Alert adapter %r handled email — suppressed (no jobs produced)",
+                    "Alert adapter %r matched but produced no jobs — falling through to classifier",
                     adapter.name,
                     extra={
                         "phase": "email_monitor",
-                        "action": "job_alert_suppressed",
+                        "action": "job_alert_empty",
                         "message_id": message_id,
                     },
                 )
-                self._db.update_email_log_category(message_id, "job_alert")
-                return {**parsed, "application_id": None}
 
         # --- Bounce guard ---
         # Gmail delivery failure notifications (mailer-daemon, postmaster) arrive in
@@ -659,10 +654,20 @@ class EmailMonitor:
 
             # Auto-send path: when auto_submit_enabled is on, reply immediately
             # without queuing for human review.
+            # Exception: if we've already replied once (status="replied"), this is
+            # a live back-and-forth conversation — always queue for human review so
+            # two LLMs don't hold a conversation without the candidate's awareness.
             settings = self._db.get_settings()
             auto_submit = bool(settings.get("limits.auto_submit_enabled", False))
+            already_replied = outreach_row_dict.get("status") == "replied"
+            if already_replied and auto_submit:
+                logger.info(
+                    "Outreach already replied (outreach_id=%s) — queuing follow-up for human review",
+                    outreach_id,
+                    extra={"phase": "email_monitor", "action": "outreach_reply_draft"},
+                )
 
-            if auto_submit and self._client is not None:
+            if auto_submit and not already_replied and self._client is not None:
                 try:
                     self._client.send_reply(
                         to=payload["to"],
@@ -732,8 +737,8 @@ class EmailMonitor:
     def _handle_collaboration_reply(self, parsed: dict, outreach_row: object) -> None:
         """Handle a reply to a collaboration (builder-to-builder) outreach email.
 
-        Drives a free-form conversation via CollaborationReplyDrafter. Reuses the
-        existing calendar invite flow for scheduling. Never raises.
+        Always queues a collab_review item for human handling — no LLM drafting.
+        Calendar invites are still handled automatically. Never raises.
         """
         # Calendar invite takes priority — reuse existing flow unchanged
         ical_data = parsed.get("ical_data") or ""
@@ -744,21 +749,6 @@ class EmailMonitor:
         outreach_row_dict = dict(outreach_row)  # type: ignore[arg-type]
         outreach_id = outreach_row_dict.get("id")
         company_name = outreach_row_dict.get("company_name") or ""
-
-        outreach_meta = json.loads(outreach_row_dict.get("raw_json") or "{}")
-        slots_already_offered = bool(outreach_meta.get("scheduling_slots_sent"))
-
-        try:
-            payload = self._collaboration_reply_drafter.process(
-                parsed, outreach_row, slots_already_offered=slots_already_offered
-            )
-        except Exception as exc:
-            logger.warning(
-                "CollaborationReplyDrafter raised unexpectedly: %s",
-                exc,
-                extra={"phase": "email_monitor", "action": "collaboration_reply"},
-            )
-            return
 
         # Wire the Gmail thread_id to outreach_log so future replies resolve by thread
         thread_id_seen = parsed.get("thread_id") or ""
@@ -772,20 +762,8 @@ class EmailMonitor:
             except Exception:
                 pass
 
-        if payload is None:
-            # Conversation closed or analysis failure
-            try:
-                self._db.update_outreach_status(outreach_id, "replied")
-            except Exception:
-                pass
-            return
-
-        action = payload.get("action")
-
         # Store this inbound turn in conversation history
         try:
-            from email.utils import parseaddr as _parseaddr
-            _, sender_email = _parseaddr(parsed.get("sender") or "")
             self._db.append_outreach_conversation_turn(
                 outreach_id,
                 role="them",
@@ -795,143 +773,43 @@ class EmailMonitor:
         except Exception:
             pass
 
-        if action == "hand_off":
-            try:
-                review_id = self._db.create_review_item(
-                    "collab_review",
-                    payload,
-                    entity_id=outreach_id,
-                    entity_table="outreach_log",
-                    reason=f"Collaboration conversation requires human judgment: {payload.get('hand_off_reason', '')}",
-                )
-                self._db.update_outreach_status(
-                    outreach_id, "reply_drafted", review_queue_id=review_id
-                )
-                self._notifier.notify(
-                    "follow_up_needed",
-                    parsed.get("subject", ""),
-                    company_name,
-                    "",
-                )
-                logger.info(
-                    "Collaboration hand-off queued (review_id=%d, company=%r, reason=%r)",
-                    review_id, company_name, payload.get("hand_off_reason"),
-                    extra={"phase": "email_monitor", "action": "collaboration_hand_off"},
-                )
-            except Exception as exc:
-                logger.warning(
-                    "Failed to queue collaboration hand-off: %s",
-                    exc,
-                    extra={"phase": "email_monitor", "action": "collaboration_hand_off"},
-                )
-            return
+        from email.utils import parseaddr as _parseaddr
+        _, sender_email = _parseaddr(parsed.get("sender") or "")
 
-        if action == "schedule":
-            # Build scheduling context and fall through to a reply payload
-            try:
-                sched_ctx = payload.get("scheduling_context")
-                if sched_ctx and sched_ctx.get("mode"):
-                    # Already computed by drafter — use it directly as a continue payload
-                    payload["action"] = "continue"
-                    payload["body"] = ""  # draft prompt will handle body via review queue
-                else:
-                    # No calendar available — queue for human to handle scheduling
-                    review_id = self._db.create_review_item(
-                        "collab_review",
-                        payload,
-                        entity_id=outreach_id,
-                        entity_table="outreach_log",
-                        reason=f"Collaboration scheduling request from {company_name}",
-                    )
-                    self._db.update_outreach_status(
-                        outreach_id, "reply_drafted", review_queue_id=review_id
-                    )
-                    self._db.set_outreach_scheduling_offered(outreach_id)
-                    self._notifier.notify(
-                        "follow_up_needed", parsed.get("subject", ""), company_name, ""
-                    )
-                    return
-            except Exception as exc:
-                logger.warning(
-                    "Collaboration schedule handling failed: %s",
-                    exc,
-                    extra={"phase": "email_monitor", "action": "collaboration_schedule"},
-                )
-                return
-
-        # action == "continue" (or schedule converted above)
-        reply_body = payload.get("body") or ""
-        if not reply_body:
-            logger.warning(
-                "Collaboration drafter returned empty body for %r — skipping",
-                company_name,
-                extra={"phase": "email_monitor", "action": "collaboration_reply"},
-            )
-            return
-
-        auto_submit = bool(
-            self._db.get_setting("limits.auto_submit_enabled", False)
-        )
+        payload = {
+            "to": sender_email,
+            "subject": parsed.get("subject") or "",
+            "thread_id": parsed.get("thread_id") or "",
+            "in_reply_to_message_id": parsed.get("message_id") or "",
+            "body": parsed.get("body") or "",
+            "company_name": company_name,
+            "outreach_id": outreach_id,
+        }
 
         try:
-            if auto_submit:
-                try:
-                    self._client.send_reply(
-                        to=payload["to"],
-                        subject=payload["subject"],
-                        body=reply_body,
-                        thread_id=payload.get("thread_id") or "",
-                        in_reply_to_message_id=payload.get("in_reply_to_message_id") or "",
-                        resume_path=None,
-                    )
-                    self._db.update_outreach_status(outreach_id, "replied")
-                    if payload.get("scheduling_context"):
-                        self._db.set_outreach_scheduling_offered(outreach_id)
-                    # Store our reply turn in conversation history
-                    self._db.append_outreach_conversation_turn(
-                        outreach_id, role="us", body=reply_body
-                    )
-                    self._notifier.notify(
-                        "follow_up_needed", parsed.get("subject", ""), company_name, ""
-                    )
-                    logger.info(
-                        "Collaboration reply auto-sent to %s (outreach_id=%s)",
-                        payload.get("to"), outreach_id,
-                        extra={"phase": "email_monitor", "action": "collaboration_reply_sent"},
-                    )
-                    return
-                except Exception as exc:
-                    logger.warning(
-                        "Collaboration reply auto-send failed (outreach_id=%s): %s — falling back to review queue",
-                        outreach_id, exc,
-                        extra={"phase": "email_monitor", "action": "collaboration_reply_send_error"},
-                    )
-
             review_id = self._db.create_review_item(
-                "outreach_reply_draft",
+                "collab_review",
                 payload,
                 entity_id=outreach_id,
                 entity_table="outreach_log",
-                reason=f"Collaboration reply to {parsed.get('sender', '')}",
+                reason=f"Collaboration reply from {company_name or sender_email} — needs human response",
             )
             self._db.update_outreach_status(
                 outreach_id, "reply_drafted", review_queue_id=review_id
             )
-            if payload.get("scheduling_context"):
-                self._db.set_outreach_scheduling_offered(outreach_id)
             self._notifier.notify(
                 "follow_up_needed", parsed.get("subject", ""), company_name, ""
             )
             logger.info(
-                "Collaboration reply draft queued (review_id=%d, to=%s)",
-                review_id, payload.get("to"),
+                "Collaboration reply queued for human review (review_id=%d, company=%r)",
+                review_id, company_name,
                 extra={"phase": "email_monitor", "action": "collaboration_reply_queued"},
             )
         except Exception as exc:
             logger.warning(
-                "Failed to queue collaboration reply draft: %s",
+                "Failed to queue collaboration reply: %s",
                 exc,
-                extra={"phase": "email_monitor", "action": "collaboration_reply_draft"},
+                extra={"phase": "email_monitor", "action": "collaboration_reply"},
             )
 
     def _handle_calendar_invite(

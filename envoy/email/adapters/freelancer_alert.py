@@ -183,6 +183,22 @@ class FreelancerAlertAdapter(BaseJobAlertAdapter):
     def _parse_with_llm(
         self, body: str, username: str, headers: dict[str, str]
     ) -> Job | None:
+        # Pre-flight heuristic checks short-circuit before any LLM call.
+        if _EXTERNAL_URL_RE.search(body):
+            logger.info(
+                "Freelancer bot spam suppressed (external URL) — username=%s",
+                username,
+                extra={"phase": "freelancer_alert", "action": "spam_url", "username": username},
+            )
+            return None
+        if _OFFPLATFORM_CONTACT_RE.search(body):
+            logger.info(
+                "Freelancer bot spam suppressed (off-platform contact) — username=%s",
+                username,
+                extra={"phase": "freelancer_alert", "action": "spam_offplatform", "username": username},
+            )
+            return None
+
         sanitized = body[:2000]
         try:
             result = self._llm.complete_structured(  # type: ignore[union-attr]
@@ -241,6 +257,26 @@ class FreelancerAlertAdapter(BaseJobAlertAdapter):
     def _extract_username(subject: str) -> str:
         m = _USERNAME_RE.search(subject)
         return m.group(1).strip() if m else "unknown"
+
+    @staticmethod
+    def _extract_preview(body: str) -> str:
+        """Extract message content from between the intro header and 'View Message' boilerplate.
+
+        Strips leading '>' from quoted lines but preserves their text. Returns '' when
+        no recognizable structure is found.
+        """
+        vm_match = re.search(r"\nView Message\b", body, re.IGNORECASE)
+        if not vm_match:
+            return ""
+
+        content_area = body[: vm_match.start()]
+
+        nm_match = re.search(r"^New messages? from .+$", content_area, re.IGNORECASE | re.MULTILINE)
+        if nm_match:
+            content_area = content_area[nm_match.end() :].lstrip("\n")
+
+        lines = [re.sub(r"^>\s*", "", line) for line in content_area.splitlines()]
+        return "\n".join(lines).strip()
 
     @staticmethod
     def _build_job(username: str, preview: str, headers: dict[str, str]) -> Job:

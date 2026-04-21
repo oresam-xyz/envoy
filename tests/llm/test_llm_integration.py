@@ -237,4 +237,4 @@ def test_resolver_no_llm_blocks_textarea(candidate, tmp_path):
 
     assert len(filled) == 0
     assert len(blocked) == 1
-    assert blocked[0].name == "why_company"
+    assert blocked[0][0].name == "why_company"

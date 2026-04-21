@@ -23,7 +23,6 @@ systemctl --user enable envoy-dashboard.service envoy-frontend.service envoy-orc
 # Timer-driven oneshots
 systemctl --user enable \
     envoy-email-monitor.timer \
-    envoy-offerzen.timer \
     envoy-scoring.timer \
     envoy-applying.timer \
     envoy-vcs-monitor.timer
@@ -31,4 +30,4 @@ systemctl --user enable \
 echo ""
 echo "Done. To start everything now:"
 echo "  systemctl --user start envoy-dashboard.service envoy-frontend.service envoy-orchestrator.service"
-echo "  systemctl --user start envoy-email-monitor.timer envoy-offerzen.timer envoy-scoring.timer envoy-applying.timer"
+echo "  systemctl --user start envoy-email-monitor.timer envoy-scoring.timer envoy-applying.timer"

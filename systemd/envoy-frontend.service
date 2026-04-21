@@ -21,4 +21,4 @@ NoNewPrivileges=true
 PrivateTmp=true
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=default.target

@@ -137,11 +137,12 @@ class CaptchaSolver:
     # reCAPTCHA v2 token (headless, no browser)
     # ------------------------------------------------------------------
 
-    def solve_recaptcha_v2(self, page_url: str, sitekey: str) -> str:
-        """Solve a reCAPTCHA v2 checkbox via 2captcha NoCaptchaTaskProxyless.
+    def solve_recaptcha_v2(self, page_url: str, sitekey: str, *, is_invisible: bool = False) -> str:
+        """Solve a reCAPTCHA v2 (checkbox or invisible) via 2captcha NoCaptchaTaskProxyless.
 
+        Set is_invisible=True for invisible reCAPTCHA v2 (no checkbox shown).
         Returns the g-recaptcha-response token string. This is a synchronous
-        method intended for use in non-async ATS adapters (e.g. emerge).
+        method intended for use in non-async ATS adapters.
 
         Raises CaptchaSolverError if the API key is missing or solving fails.
         """
@@ -151,23 +152,27 @@ class CaptchaSolver:
             )
 
         logger.info(
-            "Submitting reCAPTCHA v2 to 2captcha: url=%s sitekey=%s",
-            page_url, sitekey,
+            "Submitting reCAPTCHA v2 to 2captcha: url=%s sitekey=%s invisible=%s",
+            page_url, sitekey, is_invisible,
             extra={"phase": "captcha", "action": "recaptcha_v2_start"},
         )
 
         import time as _time
+
+        task_payload: dict = {
+            "type": "NoCaptchaTaskProxyless",
+            "websiteURL": page_url,
+            "websiteKey": sitekey,
+        }
+        if is_invisible:
+            task_payload["isInvisible"] = True
 
         with httpx.Client(timeout=120.0) as client:
             resp = client.post(
                 "https://api.2captcha.com/createTask",
                 json={
                     "clientKey": self._api_key,
-                    "task": {
-                        "type": "NoCaptchaTaskProxyless",
-                        "websiteURL": page_url,
-                        "websiteKey": sitekey,
-                    },
+                    "task": task_payload,
                 },
             )
             resp.raise_for_status()

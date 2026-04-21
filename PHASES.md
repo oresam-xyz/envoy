@@ -106,7 +106,6 @@ and the design decision notes for every implemented feature. Consult it when:
 | RQ    | Review Queue — Human-in-the-loop UI  | Complete    | —        |
 | GH    | GitHub Org Monitor — Pre-hiring Signals | Complete | —        |
 | GL    | GitLab Org Monitor — Pre-hiring Signals | Complete | —        |
-| OZ    | OfferZen Visibility Monitor          | Complete    | —        |
 | PPH   | PeoplePerHour Discovery + Proposals  | Complete    | —        |
 | WF    | Wellfound Discovery Adapter          | Complete    | —        |
 | FL    | Freelancer.com Discovery + ATS Adapter | Complete  | —        |
@@ -824,24 +823,6 @@ When a job's `apply_url` is a `mailto:` link (or a plain email address), the sta
 - Non-geographic terms (`remote`, `anywhere`, etc.) bypassed before LLM call
 - Cached by `(job_location_hash, candidate_locations_hash)` — avoids re-calling LLM for repeat combinations
 - Integrated into the `remote/location` scoring signal in `JobScorer`
-
-### OfferZen visibility monitor (Phase OZ)
-
-OfferZen is a reverse-recruitment platform where candidates are visible to companies. The candidate's profile goes live for 28 days, then enters a 14-day cooldown before they can reapply. Missing the reapply window means losing weeks of visibility.
-
-**What it does:** Polls the candidate's OfferZen dashboard, detects state transitions, and automatically clicks "Reapply to OfferZen" when the cooldown ends. After a successful reapply, sends a brief email to the Talent Advisor via `GmailClient`.
-
-**State cycle:** `vacant → submitted_for_review → live (28 days) → post_live/cooldown_period (14 days) → vacant`
-
-**How it works:**
-- `GET /candidate/{slug}/initial_state` (authenticated via persistent Chrome profile) — JSON response with `state`, `days_remaining`, TA name
-- If state not in `_NO_REAPPLY_STATES` (`live`, `submitted_for_review`, `unknown`), clicks the reapply button
-- Sends TA email via `GmailClient.send_message()` on successful reapply
-- Exposes `OfferZenStatus` dataclass: `state`, `days_remaining`, `reapplied`, `ta_name`
-- Entry point: `python -m envoy.platforms.offerzen` or `OfferZenMonitor(config, db, notifier, gmail_client).run()`
-
-**Key dependencies:** `BrowserManager` (authenticated Chrome profile), `GmailClient` (TA email).
-**Credentials:** OfferZen login stored in persistent Chrome profile — no separate credential entry.
 
 ### Wellfound Discovery Adapter (Phase WF)
 

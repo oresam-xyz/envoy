@@ -200,6 +200,16 @@ class IndeedDiscoveryAdapter(BaseDiscoveryAdapter):
         # across search pages and detail fetches.
         page = await self._browser.get_page()  # type: ignore[union-attr]
 
+        # viewjob pages trigger SmartApply popups (window.open) — close immediately
+        # since discovery only needs the page source, not the apply flow.
+        async def _close_popup(popup) -> None:
+            try:
+                await popup.close()
+            except Exception:
+                pass
+
+        page.on("popup", lambda popup: asyncio.ensure_future(_close_popup(popup)))
+
         # Pre-flight: warm up CF clearance before entering the search loop so we
         # don't pay the challenge wait on every individual page.goto().
         try:
