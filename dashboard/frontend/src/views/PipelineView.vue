@@ -166,6 +166,16 @@ const jobs = ref<JobSummary[]>([])
 const total = ref(0)
 const loading = ref(false)
 
+// Toast
+const toast = ref<string | null>(null)
+function showToast(msg: string) {
+  toast.value = msg
+  setTimeout(() => { toast.value = null }, 3500)
+}
+
+// Auto-submit flag (loaded from settings)
+const autoSubmitEnabled = ref(false)
+
 // Side panel
 const selectedJob = ref<JobDetail | null>(null)
 const selectedApp = ref<ApplicationDetail | null>(null)
@@ -440,15 +450,37 @@ async function prepareApp(jobId: number) {
   preparing.value = true
   try {
     const res = await fetch(`/api/jobs/${jobId}/prepare`, { method: 'POST' })
+    const data = await res.json().catch(() => ({}))
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      console.error('Prepare failed:', err.detail ?? res.statusText)
+      showToast(`Prepare failed: ${data.detail ?? res.statusText}`)
       return
     }
-    // Refresh the panel to show the new application state
+    const { state, app_id } = data as { state?: string; app_id?: number }
+    if (!state || state === 'failed' || state === 'rejected') {
+      showToast(`Prepare failed — state: ${state ?? 'unknown'}`)
+      await openByJobId(jobId)
+      loadJobs()
+      store.fetch()
+      return
+    }
     await openByJobId(jobId)
     loadJobs()
     store.fetch()
+
+    if (autoSubmitEnabled.value && state === 'awaiting_approval' && app_id) {
+      showToast('Prepared — auto-submitting…')
+      await fetch(`/api/applications/${app_id}/approve`, { method: 'POST' })
+      await openByJobId(jobId)
+      loadJobs()
+      store.fetch()
+      showToast('Submission started — check Review Queue for result')
+    } else if (state === 'awaiting_approval') {
+      showToast('Prepared — check Review Queue to approve')
+    } else if (state === 'needs_input') {
+      showToast('Missing answers — check Review Queue (Blocked section)')
+    } else {
+      showToast(`Application state: ${state}`)
+    }
   } finally {
     preparing.value = false
   }
@@ -519,6 +551,7 @@ onMounted(async () => {
       qualifyingThreshold.value = s.limits.min_match_score
       // minScore is set below, after the active tab is resolved from query params
     }
+    autoSubmitEnabled.value = s.limits?.auto_submit_enabled ?? false
     if (s.discovery?.sources) {
       const entries: { value: string; label: string }[] = []
       for (const key of Object.keys(s.discovery.sources).sort()) {
@@ -1123,8 +1156,8 @@ onMounted(async () => {
               :disabled="preparing"
               @click="prepareApp(selectedJob!.id)"
             >
-              <span v-if="preparing">Preparing…</span>
-              <span v-else>Prepare Application</span>
+              <span v-if="preparing">{{ autoSubmitEnabled ? 'Submitting…' : 'Preparing…' }}</span>
+              <span v-else>{{ autoSubmitEnabled ? 'Auto Submit' : 'Prepare Application' }}</span>
             </button>
           </div>
 
@@ -1133,7 +1166,7 @@ onMounted(async () => {
             <button
               class="flex-1 py-2 text-xs rounded bg-cyber-green/10 hover:bg-cyber-green/20 border border-cyber-green/40 text-cyber-green font-cyber font-medium tracking-wide transition-colors"
               @click="approveApp(selectedApp.id); closePanel()"
-            >Approve &amp; Queue</button>
+            >{{ autoSubmitEnabled ? 'Approve &amp; Submit' : 'Approve &amp; Queue' }}</button>
             <button
               class="flex-1 py-2 text-xs rounded bg-cyber-magenta/10 hover:bg-cyber-magenta/20 border border-cyber-magenta/40 text-cyber-magenta font-cyber font-medium tracking-wide transition-colors"
               @click="rejectApp(selectedApp.id); closePanel()"
@@ -1299,4 +1332,18 @@ onMounted(async () => {
       </div>
     </SidePanel>
   </div>
+
+  <!-- Toast -->
+  <transition name="fade">
+    <div
+      v-if="toast"
+      class="fixed bottom-6 right-6 px-4 py-2.5 rounded font-mono text-xs text-gray-900 font-bold z-50"
+      style="background:#00e5ff;"
+    >{{ toast }}</div>
+  </transition>
 </template>
+
+<style scoped>
+.fade-enter-active, .fade-leave-active { transition: opacity 0.3s; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+</style>

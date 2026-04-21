@@ -932,13 +932,29 @@ function openInChrome(url: string | null | undefined) {
               </div>
             </div>
 
+            <!-- Cover letter / Proposal (shown immediately below CV) -->
+            <div v-if="pendingAppDetail?.cover_letter">
+              <div class="flex items-center justify-between mb-1.5">
+                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest">
+                  {{ ['freelancer','upwork','twine','truelancer','peopleperhour'].includes(pendingAppDetail.adapter) ? 'Proposal' : 'Cover Letter' }}
+                </div>
+                <button
+                  @click="copyToClipboard(pendingAppDetail.cover_letter)"
+                  class="text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 rounded transition-all"
+                  style="color:#00e5ff;border:1px solid rgba(0,229,255,0.3);background:rgba(0,229,255,0.05);"
+                  title="Copy to clipboard"
+                >{{ coverLetterCopied ? 'COPIED ✓' : 'COPY' }}</button>
+              </div>
+              <div class="text-xs font-mono text-gray-400 leading-relaxed whitespace-pre-wrap bg-gray-950 rounded p-3 max-h-48 overflow-auto">{{ pendingAppDetail.cover_letter }}</div>
+            </div>
+
             <!-- Loading state -->
             <div v-if="pendingDetailLoading" class="text-xs font-mono text-gray-600 animate-pulse">
               Loading prep details…
             </div>
 
             <!-- Answer cheat-sheet -->
-            <!-- Filter out proposal_text / cover_letter fields when cover_letter is shown separately below -->
+            <!-- Filter out proposal_text / cover_letter fields when cover_letter is shown separately above -->
             <div v-else-if="pendingAppDetail?.submitted_answers?.length">
               <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-2">Answer Cheat-Sheet</div>
               <div class="space-y-2">
@@ -963,22 +979,6 @@ function openInChrome(url: string | null | undefined) {
             </div>
             <div v-else-if="pendingAppDetail && !pendingAppDetail.submitted_answers?.length" class="text-xs font-mono text-gray-600">
               No form questions — this role uses CV-only application.
-            </div>
-
-            <!-- Cover letter / Proposal -->
-            <div v-if="pendingAppDetail?.cover_letter">
-              <div class="flex items-center justify-between mb-1.5">
-                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest">
-                  {{ ['freelancer','upwork','twine','truelancer','peopleperhour'].includes(pendingAppDetail.adapter) ? 'Proposal' : 'Cover Letter' }}
-                </div>
-                <button
-                  @click="copyToClipboard(pendingAppDetail.cover_letter)"
-                  class="text-[10px] font-mono uppercase tracking-widest px-2 py-0.5 rounded transition-all"
-                  style="color:#00e5ff;border:1px solid rgba(0,229,255,0.3);background:rgba(0,229,255,0.05);"
-                  title="Copy to clipboard"
-                >{{ coverLetterCopied ? 'COPIED ✓' : 'COPY' }}</button>
-              </div>
-              <div class="text-xs font-mono text-gray-400 leading-relaxed whitespace-pre-wrap bg-gray-950 rounded p-3 max-h-48 overflow-auto">{{ pendingAppDetail.cover_letter }}</div>
             </div>
           </template>
 
