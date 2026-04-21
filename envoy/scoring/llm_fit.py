@@ -670,6 +670,7 @@ def analyse_job_llm(job, company, candidate, llm, weights=None) -> dict:
             "fit_reasoning":       result.get("fit_reasoning", ""),
             "interview_reasoning": result.get("interview_reasoning", ""),
             "skills":              skills,
+            "_thinking":           result.get("_thinking", ""),
         }
     except Exception as exc:
         logger.warning("LLM analysis failed for job %r: %s", getattr(job, "external_id", "?"), exc)

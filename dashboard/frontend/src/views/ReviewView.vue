@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from 'vue'
 import type {
   QueueItem, QueueItemKind,
-  ReviewItem, BlockedApplication, PendingApprovalApp, UnknownAtsApp, EmailLog,
+  ReviewItem, BlockedApplication, PendingApprovalApp, EmailLog,
 } from '../types/index'
 import { useOverviewStore } from '../stores/overview'
 
@@ -12,7 +12,6 @@ const overviewStore = useOverviewStore()
 const reviewItems    = ref<ReviewItem[]>([])
 const blockedApps    = ref<BlockedApplication[]>([])
 const pendingApps    = ref<PendingApprovalApp[]>([])
-const unknownAtsApps = ref<UnknownAtsApp[]>([])
 const emailItems     = ref<EmailLog[]>([])
 
 const loading = ref(true)
@@ -22,7 +21,6 @@ const error   = ref<string | null>(null)
 function asReview(item: QueueItem)      { return item.data as ReviewItem }
 function asBlocked(item: QueueItem)     { return item.data as BlockedApplication }
 function asPending(item: QueueItem)     { return item.data as PendingApprovalApp }
-function asUnknownAts(item: QueueItem)  { return item.data as UnknownAtsApp }
 
 function atsNameFromDomain(domain: string | null): string {
   if (!domain) return 'Unknown ATS'
@@ -74,7 +72,6 @@ const KIND_BADGE: Record<QueueItemKind, string> = {
   blocked_app:     'Missing Answer',
   pending_approval:'Pending Approval',
   attention_email: 'Email',
-  unknown_ats:       'New ATS Needed',
   system_alert:      'System Alert',
   collab_review:     'Collab Hand-off',
 }
@@ -162,18 +159,6 @@ function mapEmailLog(e: EmailLog): QueueItem {
   }
 }
 
-function mapUnknownAts(u: UnknownAtsApp): QueueItem {
-  return {
-    key:       `unknown_ats_${u.id}`,
-    kind:      'unknown_ats',
-    title:     u.job_title,
-    subtitle:  u.redirect_domain ? `→ ${u.redirect_domain}` : u.company_name,
-    timestamp: new Date().toISOString(),
-    badge:     KIND_BADGE.unknown_ats,
-    data:      u,
-  }
-}
-
 // ── Kind priority (lower = shown first) ──────────────────────────
 const KIND_PRIORITY: Record<QueueItemKind, number> = {
   pending_approval: 0,
@@ -181,7 +166,6 @@ const KIND_PRIORITY: Record<QueueItemKind, number> = {
   session_expired:  1,
   ats_blocked:      1,
   submit_failed:    1,
-  unknown_ats:      2,
   attention_email:  3,
   outreach_draft:   4,
   inbound_reply:    4,
@@ -200,7 +184,6 @@ const allItems = computed<QueueItem[]>(() => {
     ...reviewItems.value.map(mapReviewItem),
     ...blockedApps.value.map(mapBlockedApp),
     ...pendingApps.value.map(mapPendingApp),
-    ...unknownAtsApps.value.map(mapUnknownAts),
     ...emailItems.value.map(mapEmailLog),
   ]
   items.sort((a, b) => {
@@ -244,7 +227,6 @@ async function fetchBlocked() {
     const data = await r.json()
     blockedApps.value    = data.blocked ?? []
     pendingApps.value    = data.pending_approval ?? []
-    unknownAtsApps.value = data.unknown_ats ?? []
   } catch { /* non-fatal */ }
 }
 
@@ -285,12 +267,20 @@ const pendingAppDetail = ref<{
 } | null>(null)
 const pendingDetailLoading = ref(false)
 const coverLetterCopied = ref(false)
+const copiedAnswerKey = ref<string | null>(null)
 
 function copyToClipboard(text: string | null) {
   if (!text) return
   navigator.clipboard.writeText(text).then(() => {
     coverLetterCopied.value = true
     setTimeout(() => { coverLetterCopied.value = false }, 2000)
+  })
+}
+
+function copyAnswer(name: string, value: string) {
+  navigator.clipboard.writeText(value).then(() => {
+    copiedAnswerKey.value = name
+    setTimeout(() => { copiedAnswerKey.value = null }, 2000)
   })
 }
 
@@ -341,6 +331,7 @@ function closePanel() {
   selected.value = null
   pendingAppDetail.value = null
   coverLetterCopied.value = false
+  copiedAnswerKey.value   = null
   draftAnswers.value = {}
   editedTo.value = editedSubject.value = editedBody.value = ''
 }
@@ -534,26 +525,7 @@ async function rejectBlocked(item: QueueItem) {
   }
 }
 
-async function dismissUnknownAts(item: QueueItem) {
-  actionPending.value = true
-  try {
-    const u = asUnknownAts(item)
-    const res = await fetch(`/api/applications/${u.id}/dismiss`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    showToast('Dismissed')
-    closePanel()
-    await fetchBlocked()
-    overviewStore.fetch()
-  } catch (e: unknown) {
-    showToast('Error: ' + (e instanceof Error ? e.message : String(e)))
-  } finally {
-    actionPending.value = false
-  }
-}
+
 
 // ── Email actions ─────────────────────────────────────────────────
 async function dismissEmail(item: QueueItem) {
@@ -572,7 +544,6 @@ const KIND_BADGE_STYLE: Record<QueueItemKind, string> = {
   session_expired:  'color:#ffab00;border-color:rgba(255,171,0,0.4)',
   ats_blocked:      'color:#e040fb;border-color:rgba(224,64,251,0.4)',
   submit_failed:    'color:#ff1744;border-color:rgba(255,23,68,0.4)',
-  unknown_ats:      'color:#ff6d00;border-color:rgba(255,109,0,0.4)',
   attention_email:  'color:#e040fb;border-color:rgba(224,64,251,0.25)',
   outreach_draft:   'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
   inbound_reply:    'color:#00e5ff;border-color:rgba(0,229,255,0.4)',
@@ -652,7 +623,6 @@ function openInChrome(url: string | null | undefined) {
             <option value="blocked_app">Missing Answer</option>
             <option value="ats_blocked">ATS Blocked</option>
             <option value="submit_failed">Submit Failed</option>
-            <option value="unknown_ats">New ATS Needed</option>
             <option value="attention_email">Email</option>
             <option value="outreach_draft">Outreach Draft</option>
             <option value="inbound_reply">Inbound Reply</option>
@@ -901,7 +871,10 @@ function openInChrome(url: string | null | undefined) {
           <template v-else-if="selected.kind === 'pending_approval'">
             <div>
               <div class="font-cyber text-gray-100">{{ asPending(selected).job_title }}</div>
-              <div class="text-xs font-mono text-gray-500 mt-0.5">{{ asPending(selected).ats_type ?? 'unknown' }} · {{ asPending(selected).company_name }}</div>
+              <div class="text-xs font-mono text-gray-500 mt-0.5">
+                {{ asPending(selected).ats_type ?? 'unknown' }} · {{ asPending(selected).company_name }}
+                <span v-if="asPending(selected).score != null" class="ml-2" :style="{ color: asPending(selected).score! >= 0.75 ? '#39ff14' : asPending(selected).score! >= 0.6 ? '#ffab00' : '#888' }">{{ asPending(selected).score!.toFixed(2) }}</span>
+              </div>
             </div>
 
             <!-- Apply URL + Tailored CV -->
@@ -968,10 +941,18 @@ function openInChrome(url: string | null | undefined) {
                 >
                   <div class="flex items-start justify-between gap-2 mb-1">
                     <span class="text-[10px] font-mono text-gray-400 leading-tight">{{ ans.name }}</span>
-                    <span
-                      class="text-[9px] font-mono shrink-0 uppercase tracking-widest"
-                      :style="ans.source === 'profile' ? 'color:#39ff14' : ans.source === 'llm' ? 'color:#00e5ff' : 'color:#888'"
-                    >{{ ans.source }}</span>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        @click="copyAnswer(ans.name, ans.value)"
+                        class="text-[9px] font-mono uppercase tracking-widest px-1.5 py-0.5 rounded transition-all"
+                        style="color:#00e5ff;border:1px solid rgba(0,229,255,0.3);background:rgba(0,229,255,0.05);"
+                        title="Copy answer"
+                      >{{ copiedAnswerKey === ans.name ? '✓' : 'COPY' }}</button>
+                      <span
+                        class="text-[9px] font-mono uppercase tracking-widest"
+                        :style="ans.source === 'profile' ? 'color:#39ff14' : ans.source === 'llm' ? 'color:#00e5ff' : 'color:#888'"
+                      >{{ ans.source }}</span>
+                    </div>
                   </div>
                   <div class="text-xs font-mono text-gray-200 whitespace-pre-wrap break-words">{{ ans.value }}</div>
                 </div>
@@ -1072,35 +1053,6 @@ function openInChrome(url: string | null | undefined) {
               <p class="text-xs font-mono" style="color:#ffab00;">
                 → {{ (asReview(selected).payload_original as any).action }}
               </p>
-            </div>
-          </template>
-
-          <!-- ── unknown_ats ───────────────────────────────────── -->
-          <template v-else-if="selected.kind === 'unknown_ats'">
-            <div>
-              <div class="font-cyber" style="color:#ff6d00;">🔧 New ATS Needed</div>
-              <div class="text-xs font-mono text-gray-500 mt-0.5">
-                {{ asUnknownAts(selected).company_name }}
-              </div>
-            </div>
-            <div>
-              <p class="text-xs font-mono leading-relaxed" style="color:#aaa;">
-                CareerJunction redirected this application to an external ATS that we don't have an adapter for yet.
-              </p>
-              <div v-if="asUnknownAts(selected).redirect_domain" class="mt-3 px-3 py-2 rounded font-mono" style="background:rgba(255,109,0,0.08);border:1px solid rgba(255,109,0,0.3);color:#ff6d00;">
-                <div class="text-sm font-bold">{{ atsNameFromDomain(asUnknownAts(selected).redirect_domain) }}</div>
-                <div class="text-xs mt-0.5 opacity-60">{{ asUnknownAts(selected).redirect_domain }}</div>
-              </div>
-              <p class="text-xs font-mono mt-3" style="color:#666;">
-                Implement a new ATS adapter for this domain to enable auto-submit, then dismiss this item.
-              </p>
-            </div>
-            <div>
-              <button
-                @click="openInChrome(asUnknownAts(selected).apply_url)"
-                class="inline-block text-xs font-mono px-3 py-1.5 rounded transition-colors cursor-pointer"
-                style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.05);"
-              >Open CJ apply link ↗</button>
             </div>
           </template>
 
@@ -1219,16 +1171,6 @@ function openInChrome(url: string | null | undefined) {
                 style="background:rgba(224,64,251,0.1);color:#e040fb;border:1px solid rgba(224,64,251,0.4);"
               >{{ actionPending ? '…' : 'SKIP' }}</button>
             </div>
-          </template>
-
-          <!-- unknown_ats action -->
-          <template v-else-if="selected.kind === 'unknown_ats'">
-            <button
-              @click="dismissUnknownAts(selected)"
-              :disabled="actionPending"
-              class="w-full py-2 text-xs font-cyber font-bold tracking-widest rounded transition-all disabled:opacity-40"
-              style="background:rgba(255,109,0,0.1);color:#ff6d00;border:1px solid rgba(255,109,0,0.4);"
-            >{{ actionPending ? '…' : 'DISMISS' }}</button>
           </template>
 
           <!-- collab_review action -->

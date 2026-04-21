@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 
 from envoy.ats.base import ATSBlockedError, ATSMaintenanceError, ATSSessionExpiredError
 from envoy.ats.resolver import AnswerResolver
-from envoy.ats.schemas import FilledForm
+from envoy.ats.schemas import FilledForm, FormSpec
 
 if TYPE_CHECKING:
     from envoy.ats.base import ATSAdapter
@@ -145,21 +145,14 @@ class ApplicationRunner:
         # 3. Resolve ATS adapter
         apply_url = job.get("apply_url") or ""
         adapter = self._find_adapter(apply_url)
-        if adapter is None:
-            self._db.update_application_state(app_id, "unknown_ats")
-            if self._notifier is not None:
-                self._notifier.notify(
-                    "unknown_ats",
-                    apply_url,
-                    job.get("title") or "",
-                    job.get("company") or "",
-                )
+        _has_adapter = adapter is not None
+        if not _has_adapter:
             logger.info(
-                "No ATS adapter for apply_url=%r — marked unknown_ats",
+                "No ATS adapter for apply_url=%r — proceeding with empty form for job_id=%s",
                 apply_url,
+                job_id,
                 extra={"phase": "runner", "job_id": job_id},
             )
-            return "unknown_ats"
 
         # 3.5 — Refresh competition signals for freelance platforms before expensive work.
         # Freelancer/Truelancer projects can accumulate hundreds of bids between discovery
@@ -217,13 +210,19 @@ class ApplicationRunner:
                     return "skipped"
 
         # 4. Fetch form → form_fetched
-        logger.info("Fetching form for job_id=%s via %s", job_id, type(adapter).__name__)
-        form_spec = adapter.get_form(job)
         # Guard: if resuming from a stalled form_fetched app the state is already
         # correct — trying to transition form_fetched → form_fetched raises ValueError.
-        _app_now = self._db.get_application(app_id)
-        if not _app_now or _app_now["state"] != "form_fetched":
-            self._db.update_application_state(app_id, "form_fetched")
+        if _has_adapter:
+            logger.info("Fetching form for job_id=%s via %s", job_id, type(adapter).__name__)
+            form_spec = adapter.get_form(job)
+            _app_now = self._db.get_application(app_id)
+            if not _app_now or _app_now["state"] != "form_fetched":
+                self._db.update_application_state(app_id, "form_fetched")
+        else:
+            form_spec = FormSpec(job_id=job_id, ats_type="unknown", board_token=None)
+            _app_now = self._db.get_application(app_id)
+            if not _app_now or _app_now["state"] != "form_fetched":
+                self._db.update_application_state(app_id, "form_fetched")
 
         # 5. Resolve answers
         resolver = AnswerResolver(self._db, self._candidate, self._llm)
@@ -524,9 +523,8 @@ class ApplicationRunner:
                         )
                         return "submitted"
                     elif submit_result.redirect_domain:
-                        # Third-party ATS redirect. Only mark unknown_ats if we have
-                        # no adapter for the redirect target — otherwise leave at
-                        # awaiting_approval so the candidate can apply manually.
+                        # Third-party ATS redirect — leave at awaiting_approval so
+                        # the candidate can apply manually via the redirect URL.
                         redirect_adapter = self._find_adapter(
                             f"https://{submit_result.redirect_domain}/"
                         )
@@ -540,20 +538,12 @@ class ApplicationRunner:
                                 "Application %s → awaiting_approval (CJ redirect to %s, adapter %s exists, job_id=%s)",
                                 app_id, submit_result.redirect_domain, type(redirect_adapter).__name__, job_id,
                             )
-                            return "awaiting_approval"
-                        self._db.update_application_state(app_id, "unknown_ats")
-                        if self._notifier is not None:
-                            self._notifier.notify(
-                                "unknown_ats",
-                                submit_result.redirect_domain,
-                                job.get("title") or "",
-                                job.get("company") or "",
+                        else:
+                            logger.info(
+                                "Application %s → awaiting_approval (CJ redirect to %s, no adapter — manual apply, job_id=%s)",
+                                app_id, submit_result.redirect_domain, job_id,
                             )
-                        logger.info(
-                            "Application %s → unknown_ats (CJ third-party redirect to %s, no adapter, job_id=%s)",
-                            app_id, submit_result.redirect_domain, job_id,
-                        )
-                        return "unknown_ats"
+                        return "awaiting_approval"
                     else:
                         logger.warning(
                             "Application %s auto-submit returned success=False (job_id=%s): %s",
@@ -1105,20 +1095,12 @@ class ApplicationRunner:
                         "submit_awaiting_approval: app_id=%s → awaiting_approval (CJ redirect to %s, adapter %s exists)",
                         app_id, submit_result.redirect_domain, type(redirect_adapter).__name__,
                     )
-                    return "awaiting_approval"
-                self._db.update_application_state(app_id, "unknown_ats")
-                if self._notifier is not None:
-                    self._notifier.notify(
-                        "unknown_ats",
-                        submit_result.redirect_domain,
-                        job.get("title") or "",
-                        job.get("company") or "",
+                else:
+                    logger.info(
+                        "submit_awaiting_approval: app_id=%s → awaiting_approval (CJ redirect to %s, no adapter — manual apply)",
+                        app_id, submit_result.redirect_domain,
                     )
-                logger.info(
-                    "submit_awaiting_approval: app_id=%s → unknown_ats (CJ redirect to %s, no adapter)",
-                    app_id, submit_result.redirect_domain,
-                )
-                return "unknown_ats"
+                return "awaiting_approval"
             else:
                 logger.warning(
                     "submit_awaiting_approval: adapter returned success=False for app_id=%s: %s",

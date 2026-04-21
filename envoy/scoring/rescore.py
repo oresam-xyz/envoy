@@ -5,11 +5,10 @@ Two-pass scoring pipeline:
 1. rescore_stale()        — deterministic disqualifier pass (always runs).
                             Qualifying jobs are left with scored_at=NULL.
 
-2. score_unscored_jobs()  — LLM scoring pass (runs when a ClaudeCliClient is
-                            available, i.e. unattended systemd/FE context).
-                            When triggered from an interactive Claude Code
-                            session the LLM client is None and this step is
-                            skipped; Claude grades via MCP tools instead
+2. score_unscored_jobs()  — LLM scoring pass (runs when an LLM client is
+                            available, i.e. outside the business-hours window).
+                            When the LLM client is None this step is skipped;
+                            grades via MCP tools instead
                             (get_job_for_grading → save_grade).
 """
 
@@ -173,8 +172,6 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
     Returns:
         {"rescored": int, "failed": int}
     """
-    import threading
-    from concurrent.futures import ThreadPoolExecutor, as_completed
     from envoy.candidate.profile import load_profile
     from envoy.scoring.llm_fit import analyse_job_llm, candidate_fit_hash
     from envoy.scoring.utils import row_to_job, row_to_company
@@ -204,13 +201,11 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
         logger.info("score_unscored_jobs: no unscored jobs")
         return {"rescored": 0, "failed": 0}
 
-    logger.info("score_unscored_jobs: LLM-grading %d job(s) with 4 workers", len(rows))
+    logger.info("score_unscored_jobs: LLM-grading %d job(s)", len(rows))
 
-    _db_lock = threading.Lock()
     rescored = failed = 0
-    _counters_lock = threading.Lock()
 
-    def _score_one(row) -> bool:
+    for row in rows:
         job_id = row["id"]
         try:
             job     = row_to_job(row)
@@ -220,7 +215,8 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
 
             if result.get("_transient_error"):
                 logger.warning("score_unscored_jobs: transient LLM error for job_id=%d — skipping", job_id)
-                return False
+                failed += 1
+                continue
 
             fit_score       = max(0.0, min(1.0, float(result.get("fit_score", 0.5))))
             interview_score = max(0.0, min(1.0, float(result.get("interview_score", 0.5))))
@@ -237,45 +233,37 @@ def score_unscored_jobs(config, db, llm_client, batch_size: int = 300) -> dict:
                 "disqualify_reason": None,
                 "llm_reasoning":     result.get("interview_reasoning", ""),
                 "fit_reasoning":     result.get("fit_reasoning", ""),
+                "llm_thinking":      result.get("_thinking", ""),
                 "signals": [
                     {"name": "fit_score",       "value": round(fit_score, 2),       "weight": round(1.0 - iw, 2), "contributed": True, "note": result.get("fit_reasoning", "")},
                     {"name": "interview_score", "value": round(interview_score, 2), "weight": round(iw, 2),       "contributed": True, "note": result.get("interview_reasoning", "")},
                 ],
             }
 
-            with _db_lock:
-                db.update_job_score(
-                    job_id, final_score, breakdown, "active", None,
-                    scored_at=True, score_candidate_hash=c_hash,
-                )
-                db.update_job_role_type(
-                    job_id, role_type,
-                    result.get("day_rate"),
-                    result.get("contract_length"),
-                    result.get("inside_ir35"),
-                )
-                if domain:
-                    db.update_job_domain(job_id, domain)
-                if row["company_obj_id"] is not None:
-                    db.update_company_match_score(row["company_obj_id"], final_score)
-            return True
+            db.update_job_score(
+                job_id, final_score, breakdown, "active", None,
+                scored_at=True, score_candidate_hash=c_hash,
+            )
+            db.update_job_role_type(
+                job_id, role_type,
+                result.get("day_rate"),
+                result.get("contract_length"),
+                result.get("inside_ir35"),
+            )
+            if domain:
+                db.update_job_domain(job_id, domain)
+            if row["company_obj_id"] is not None:
+                db.update_company_match_score(row["company_obj_id"], final_score)
+            rescored += 1
 
         except Exception:
             logger.exception("score_unscored_jobs: failed for job_id=%d", job_id)
-            return False
+            failed += 1
+            continue
 
-    with ThreadPoolExecutor(max_workers=4) as executor:
-        futures = {executor.submit(_score_one, row): row["id"] for row in rows}
-        for future in as_completed(futures):
-            ok = future.result()
-            with _counters_lock:
-                if ok:
-                    rescored += 1
-                else:
-                    failed += 1
-                done = rescored + failed
-            if done % 10 == 0:
-                emit("scoring_progress", {"rescored": rescored, "pending_grading": len(rows) - done, "total": len(rows)})
+        done = rescored + failed
+        if done % 10 == 0:
+            emit("scoring_progress", {"rescored": rescored, "pending_grading": len(rows) - done, "total": len(rows)})
 
     logger.info("score_unscored_jobs: rescored=%d failed=%d", rescored, failed)
     return {"rescored": rescored, "failed": failed}

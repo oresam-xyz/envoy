@@ -473,7 +473,7 @@ async def list_applications(status: str | None = None, limit: int = 50) -> list[
 
     State values (filter on a.state):
       pending | form_fetched | needs_input | ready_to_submit |
-      awaiting_approval | submitted | rejected | unknown_ats | ats_blocked |
+      awaiting_approval | submitted | rejected | ats_blocked |
       interview_scheduled | assessment_sent | offer_received
 
     Legacy status values (filter on a.status):
@@ -482,7 +482,7 @@ async def list_applications(status: str | None = None, limit: int = 50) -> list[
     # State values use the `state` column; all others use the legacy `status` column.
     _STATE_VALUES = {
         "pending", "form_fetched", "needs_input", "ready_to_submit",
-        "awaiting_approval", "submitted", "unknown_ats", "ats_blocked",
+        "awaiting_approval", "submitted", "ats_blocked",
         "interview_scheduled", "assessment_sent", "offer_received",
     }
 
@@ -559,7 +559,7 @@ async def reject_application(app_id: int, reason: str | None = None) -> dict:
     """Reject an application, removing it from the active pipeline.
 
     Valid from states: awaiting_approval, pending, form_fetched,
-    ready_to_submit, unknown_ats, ats_blocked.
+    ready_to_submit, ats_blocked.
 
     Typical use-cases:
     - Removing a cross-job-id duplicate (same role, two job IDs from the same board)
@@ -907,7 +907,7 @@ async def force_submit_application(app_id: int) -> dict:
 async def reset_stalled_application(app_id: int) -> dict:
     """Reset a stalled application back to 'pending' so the retry loop can reprocess it.
 
-    Accepted source states: form_fetched, needs_input, unknown_ats, ats_blocked.
+    Accepted source states: form_fetched, needs_input, ats_blocked.
     Rejects apps already in terminal states (submitted, rejected, offer_received) or
     in pending/ready_to_submit/awaiting_approval (not stalled — use run_cycle instead).
 
@@ -915,7 +915,7 @@ async def reset_stalled_application(app_id: int) -> dict:
     e.g. after a browser crash left it at form_fetched, or after dismissing an ats_blocked
     item that you want to retry fresh.
     """
-    _RESETTABLE = frozenset({"form_fetched", "needs_input", "unknown_ats", "ats_blocked"})
+    _RESETTABLE = frozenset({"form_fetched", "needs_input", "ats_blocked"})
 
     def _reset():
         _, db = get_config_and_db()

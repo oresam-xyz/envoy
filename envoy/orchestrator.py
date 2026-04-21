@@ -6,10 +6,10 @@ Two run modes:
     Daemon (--daemon):     loops forever, sleeping discovery_interval_seconds between cycles.
 
 Cycle steps:
-    1. run_discovery()         — fetch new listings from enabled adapters
-    2. _rescore_stale()        — re-score new/expired/hash-mismatched jobs
-    3. retry_needs_input()     — re-attempt applications where blocked questions are now resolved
-    4. apply_to_candidates()   — apply to qualifying jobs up to the daily limit
+    1. retry_needs_input()     — re-attempt applications where blocked questions are now resolved
+    2. apply_to_candidates()   — apply to qualifying jobs up to the daily limit
+    3. _rescore_stale()        — re-score unscored/expired/hash-mismatched jobs
+    4. run_discovery()         — fetch new listings from enabled adapters
 
 Email monitoring runs as a separate process (envoy-email-monitor.service, every 5 min)
 so that interview invites and offers are notified promptly without waiting for the
@@ -213,9 +213,8 @@ class Orchestrator:
         self._db = db
         self._credentials_store = credentials_store or CredentialsStore()
 
-        # LLM — single shared ClaudeCliClient instance; None if running inside
-        # an interactive Claude Code session, during business hours, or if the
-        # claude binary is not on PATH.
+        # LLM — None during the configured business-hours suppression window
+        # or when Ollama is unreachable.
         self._llm = build_llm_client(self._credentials_store, db=db)
 
         # Browser + CAPTCHA infrastructure
@@ -423,38 +422,102 @@ class Orchestrator:
 
         self._tracker.start_run(steps=steps)
         try:
-            if _should("discovery"):
+            # Smart chain: skip retry+applying when there is nothing actionable.
+            # Only applies in full-cycle mode; explicit --steps always runs the stage.
+            _apply_needed = True
+            if steps is None and (_should("retry") or _should("applying")):
+                has_applicable = bool(self._db.get_applicable_jobs(limit=1))
+                has_stuck = bool(
+                    self._db.get_needs_input_applications()
+                    or self._db.get_stalled_form_fetched_applications()
+                    or self._db.get_stalled_pending_applications()
+                )
+                if not has_applicable and not has_stuck:
+                    _apply_needed = False
+                    logger.info(
+                        "Smart chain: no qualifying jobs or stuck applications — skipping apply",
+                        extra={"phase": "orchestrator", "action": "smart_chain_skip_applying"},
+                    )
+
+            if (_should("retry") or _should("applying")) and _apply_needed:
                 if self._cancelled():
                     self._tracker.cancel_run()
-                    return summary
-                self._tracker.start_stage("discovery")
-                try:
-                    discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
-                except Exception as exc:
-                    self._tracker.add_error("discovery", str(exc))
-                    discovery_summary = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 1}
-                    logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
+                    return {"error": "cancelled"}
+                candidate = load_profile(self._db)
+                if candidate is None:
+                    logger.warning(
+                        "No candidate profile found — skipping application steps",
+                        extra={"phase": "orchestrator", "action": "no_profile"},
+                    )
+                else:
+                    # Patch EmailATSAdapter with the candidate's email address now
+                    # that the profile is loaded (it's None at adapter-init time).
+                    from envoy.ats.email import EmailATSAdapter as _EmailATSAdapter
+                    for _a in self._adapters:
+                        if isinstance(_a, _EmailATSAdapter):
+                            _a._candidate_email = candidate.email
+                            break
+
+                    runner = ApplicationRunner(
+                        self._db,
+                        candidate,
+                        self._adapters,
+                        self._llm,
+                        self._notifier,
+                        config=self._config.limits,
+                        grader_llm_client=None,
+                    )
+
+                    if _should("retry"):
+                        self._tracker.start_stage("retry")
+                        retried, retry_failed = self._retry_needs_input(runner)
+                        if retry_failed:
+                            self._tracker.add_error("retry", f"{retry_failed} retry attempt(s) failed")
+
+                    if _should("applying"):
+                        self._tracker.start_stage("applying")
+                        applied, prepped, needs_input, apply_failed = self._apply_to_candidates(runner)
+                        if apply_failed:
+                            self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
+
+                        # After each apply run, sweep any awaiting_approval apps that are
+                        # now eligible (e.g. auto-submit was toggled on between runs, or
+                        # were prepped while the setting was off).
+                        self._tracker.start_stage("sweep")
+                        sweep_submitted, sweep_failed = runner.sweep_awaiting_approval()
+                        if sweep_failed:
+                            self._tracker.add_error("sweep", f"{sweep_failed} sweep submission(s) failed")
+                        logger.info(
+                            "Awaiting-approval sweep complete",
+                            extra={
+                                "phase": "orchestrator",
+                                "action": "sweep",
+                                "submitted": sweep_submitted,
+                                "failed": sweep_failed,
+                            },
+                        )
 
             # Smart chain: skip scoring when there is nothing to score.
             # Only applies in full-cycle mode; explicit --steps always runs the stage.
             _scoring_needed = True
             if steps is None and _should("scoring"):
-                new_jobs = discovery_summary.get("new", 0)
-                if new_jobs == 0:
-                    unscored_count: int = self._db._conn.execute(
-                        "SELECT COUNT(*) FROM jobs WHERE scored_at IS NULL AND status != 'disqualified'"
-                    ).fetchone()[0]
-                    if unscored_count == 0:
-                        _scoring_needed = False
-                        logger.info(
-                            "Smart chain: no new or unscored jobs — skipping scoring",
-                            extra={"phase": "orchestrator", "action": "smart_chain_skip_scoring"},
-                        )
+                unscored_count: int = self._db._conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE scored_at IS NULL AND status != 'disqualified'"
+                ).fetchone()[0]
+                stale_count: int = self._db._conn.execute(
+                    "SELECT COUNT(*) FROM jobs WHERE scored_at < datetime('now', '-7 days') AND status != 'disqualified'"
+                ).fetchone()[0]
+                if unscored_count == 0 and stale_count == 0:
+                    _scoring_needed = False
+                    logger.info(
+                        "Smart chain: no unscored or stale jobs — skipping scoring",
+                        extra={"phase": "orchestrator", "action": "smart_chain_skip_scoring"},
+                    )
 
             if _should("scoring") and _scoring_needed:
                 if self._cancelled():
                     self._tracker.cancel_run()
-                    return summary
+                    return {"error": "cancelled"}
                 self._tracker.start_stage("scoring")
                 try:
                     scoring_summary = self._rescore_stale()
@@ -470,6 +533,18 @@ class Orchestrator:
                     self._tracker.add_error("scoring", str(exc))
                     scoring_summary = {"rescored": 0, "disqualified": 0}
                     logger.exception("Scoring failed", extra={"phase": "orchestrator", "action": "scoring_error"})
+
+            if _should("discovery"):
+                if self._cancelled():
+                    self._tracker.cancel_run()
+                    return {"error": "cancelled"}
+                self._tracker.start_stage("discovery")
+                try:
+                    discovery_summary = run_discovery(self._config, self._db, browser=self._browser)
+                except Exception as exc:
+                    self._tracker.add_error("discovery", str(exc))
+                    discovery_summary = {"discovered": 0, "new": 0, "duplicates": 0, "errors": 1}
+                    logger.exception("Discovery failed", extra={"phase": "orchestrator", "action": "discovery_error"})
 
             if _should("email_monitor"):
                 if self._cancelled():
@@ -613,81 +688,6 @@ class Orchestrator:
                     except Exception as exc:
                         self._tracker.add_error("hn_outreach_drafts", str(exc))
                         logger.exception("HN outreach drafting failed", extra={"phase": "orchestrator", "action": "hn_outreach_drafts_error"})
-
-            # Smart chain: skip retry+applying when there is nothing actionable.
-            # Only applies in full-cycle mode; explicit --steps always runs the stage.
-            _apply_needed = True
-            if steps is None and (_should("retry") or _should("applying")):
-                has_applicable = bool(self._db.get_applicable_jobs(limit=1))
-                has_stuck = bool(
-                    self._db.get_needs_input_applications()
-                    or self._db.get_stalled_form_fetched_applications()
-                    or self._db.get_stalled_pending_applications()
-                )
-                if not has_applicable and not has_stuck:
-                    _apply_needed = False
-                    logger.info(
-                        "Smart chain: no qualifying jobs or stuck applications — skipping apply",
-                        extra={"phase": "orchestrator", "action": "smart_chain_skip_applying"},
-                    )
-
-            if (_should("retry") or _should("applying")) and _apply_needed:
-                if self._cancelled():
-                    self._tracker.cancel_run()
-                    return summary
-                candidate = load_profile(self._db)
-                if candidate is None:
-                    logger.warning(
-                        "No candidate profile found — skipping application steps",
-                        extra={"phase": "orchestrator", "action": "no_profile"},
-                    )
-                else:
-                    # Patch EmailATSAdapter with the candidate's email address now
-                    # that the profile is loaded (it's None at adapter-init time).
-                    from envoy.ats.email import EmailATSAdapter as _EmailATSAdapter
-                    for _a in self._adapters:
-                        if isinstance(_a, _EmailATSAdapter):
-                            _a._candidate_email = candidate.email
-                            break
-
-                    runner = ApplicationRunner(
-                        self._db,
-                        candidate,
-                        self._adapters,
-                        self._llm,
-                        self._notifier,
-                        config=self._config.limits,
-                        grader_llm_client=None,
-                    )
-
-                    if _should("retry"):
-                        self._tracker.start_stage("retry")
-                        retried, retry_failed = self._retry_needs_input(runner)
-                        if retry_failed:
-                            self._tracker.add_error("retry", f"{retry_failed} retry attempt(s) failed")
-
-                    if _should("applying"):
-                        self._tracker.start_stage("applying")
-                        applied, prepped, needs_input, apply_failed = self._apply_to_candidates(runner)
-                        if apply_failed:
-                            self._tracker.add_error("applying", f"{apply_failed} application(s) failed")
-
-                        # After each apply run, sweep any awaiting_approval apps that are
-                        # now eligible (e.g. auto-submit was toggled on between runs, or
-                        # were prepped while the setting was off).
-                        self._tracker.start_stage("sweep")
-                        sweep_submitted, sweep_failed = runner.sweep_awaiting_approval()
-                        if sweep_failed:
-                            self._tracker.add_error("sweep", f"{sweep_failed} sweep submission(s) failed")
-                        logger.info(
-                            "Awaiting-approval sweep complete",
-                            extra={
-                                "phase": "orchestrator",
-                                "action": "sweep",
-                                "submitted": sweep_submitted,
-                                "failed": sweep_failed,
-                            },
-                        )
 
             summary = {
                 **discovery_summary,
@@ -1156,19 +1156,6 @@ class Orchestrator:
                 )
                 continue
 
-            # Pre-check: skip jobs whose apply_url has no registered adapter to avoid
-            # creating phantom application records and noisy unknown_ats Discord pings.
-            apply_url = job["apply_url"] or ""
-            if apply_url and runner._find_adapter(apply_url) is None:
-                logger.debug(
-                    "No adapter for apply_url=%r (ats_type=%s) — skipping job_id=%s",
-                    apply_url,
-                    ats_type,
-                    job_id,
-                    extra={"phase": "orchestrator", "action": "no_adapter_skip", "job_id": job_id, "ats_type": ats_type},
-                )
-                continue
-
             try:
                 self._db.create_application(job_id)
                 result = runner.run(job_id)
@@ -1209,8 +1196,6 @@ class Orchestrator:
                             )
                 elif result == "needs_input":
                     needs_input += 1
-                elif result == "unknown_ats":
-                    pass  # informational — not a system failure
                 elif result == "skipped":
                     # ATSMaintenanceError — mark board so remaining jobs are skipped.
                     if ats_type:

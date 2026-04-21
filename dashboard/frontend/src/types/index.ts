@@ -374,16 +374,7 @@ export interface PendingApprovalApp {
   company_name: string
   ats_type: string | null
   apply_url: string | null
-}
-
-export interface UnknownAtsApp {
-  id: number
-  job_id: number
-  job_title: string
-  company_name: string
-  apply_url: string
-  score: number
-  redirect_domain: string | null
+  score: number | null
 }
 
 export type QueueItemKind =
@@ -396,7 +387,6 @@ export type QueueItemKind =
   | 'blocked_app'      // BlockedApplication (state: needs_input)
   | 'pending_approval' // PendingApprovalApp (state: awaiting_approval)
   | 'attention_email'  // EmailLog (category: follow_up_needed | unknown)
-  | 'unknown_ats'      // UnknownAtsApp (state: unknown_ats — CJ third-party redirect)
   | 'system_alert'     // ReviewItem.type === 'system_alert'
   | 'collab_review'    // ReviewItem.type === 'collab_review' — collaboration hand-off / scheduling
 

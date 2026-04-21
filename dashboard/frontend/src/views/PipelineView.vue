@@ -13,7 +13,7 @@ type DetailTab = 'details' | 'emails' | 'interviews'
 const ALL_STATES = [
   'pending', 'form_fetched', 'needs_input', 'ready_to_submit', 'awaiting_approval',
   'submitted', 'interview_scheduled', 'assessment_sent', 'offer_received',
-  'rejected', 'unknown_ats', 'ats_blocked',
+  'rejected', 'ats_blocked',
 ] as const
 
 const store = useOverviewStore()

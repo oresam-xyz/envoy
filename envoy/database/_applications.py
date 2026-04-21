@@ -28,11 +28,11 @@ VALID_APPLICATION_STATES = {
     "submit_failed",
 }
 _STATE_TRANSITIONS: dict[str, set[str]] = {
-    "pending":              {"form_fetched", "unknown_ats", "rejected", "submitted"},
+    "pending":              {"form_fetched", "rejected", "submitted"},
     "form_fetched":         {"needs_input", "ready_to_submit", "rejected"},
     "needs_input":          {"ready_to_submit", "form_fetched", "rejected"},
     "ready_to_submit":      {"submitted", "awaiting_approval"},
-    "awaiting_approval":    {"submitted", "rejected", "unknown_ats", "submit_failed"},
+    "awaiting_approval":    {"submitted", "rejected", "submit_failed"},
     # Phase 4h.5 — exits only via reset_submit_failed() raw SQL (same pattern as ats_blocked)
     "submit_failed":        {"awaiting_approval"},
     "submitted":            {"rejected", "interview_scheduled", "assessment_sent", "offer_received"},

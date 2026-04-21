@@ -170,12 +170,13 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
                j.title AS job_title,
                j.apply_url,
                j.ats_type,
+               j.score,
                COALESCE(c.name, j.company) AS company_name
         FROM applications a
         LEFT JOIN jobs j ON a.job_id = j.id
         LEFT JOIN companies c ON j.company_id = c.id
         WHERE a.state = 'awaiting_approval'
-        ORDER BY a.id ASC
+        ORDER BY j.score DESC, a.id ASC
         """
     ).fetchall()
 
@@ -187,47 +188,14 @@ async def get_blocked(db: DatabaseTracker = Depends(get_db)):
             "company_name": r["company_name"],
             "ats_type": r["ats_type"],
             "apply_url": r["apply_url"],
+            "score": r["score"],
         }
         for r in approval_rows
-    ]
-
-    # Unknown ATS — no adapter matched apply_url
-    unknown_ats_rows = conn.execute(
-        """
-        SELECT a.id, a.job_id, a.notes,
-               j.title AS job_title,
-               COALESCE(c.name, j.company) AS company_name,
-               j.apply_url, j.score
-        FROM applications a
-        LEFT JOIN jobs j ON a.job_id = j.id
-        LEFT JOIN companies c ON j.company_id = c.id
-        WHERE a.state = 'unknown_ats'
-        ORDER BY j.score DESC
-        """
-    ).fetchall()
-
-    def _parse_redirect_domain(notes: str | None) -> str | None:
-        if notes and notes.startswith("cj_redirect:"):
-            return notes.split(":", 1)[1]
-        return None
-
-    unknown_ats = [
-        {
-            "id": r["id"],
-            "job_id": r["job_id"],
-            "job_title": r["job_title"],
-            "company_name": r["company_name"],
-            "apply_url": r["apply_url"],
-            "score": r["score"],
-            "redirect_domain": _parse_redirect_domain(r["notes"]),
-        }
-        for r in unknown_ats_rows
     ]
 
     return {
         "blocked": list(apps.values()),
         "pending_approval": pending_approval,
-        "unknown_ats": unknown_ats,
     }
 
 
@@ -439,7 +407,7 @@ async def mark_application_applied(
     if (row["state"] or "pending") != "awaiting_approval":
         raise HTTPException(
             status_code=400,
-            detail=f"Application is in state '{row['state']}', not 'awaiting_approval'",
+            detail=f"Application is in state '{row['state']}', not awaiting_approval",
         )
     db.update_application_state(app_id, "submitted")
     return {"state": "submitted"}
