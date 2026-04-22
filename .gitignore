@@ -23,3 +23,15 @@ htmlcov/
 graphify-out/
 .aider*
 Modelfile
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pkcs12
+# Local config overrides
+config.local.yaml
+# Candidate data
+profile.json
