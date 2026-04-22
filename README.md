@@ -133,7 +133,7 @@ Framework-agnostic — no MCP infrastructure required in the core pipeline.
 │                                                                       │
 │  Browser: Chrome persistent profile (port 9222)                      │
 │  CAPTCHA: Turnstile (2captcha) · reCAPTCHA (vision LLM)             │
-│  LLM: Groq API  llama-3.3-70b-versatile  (answers · CV tailor · cover letter)│
+│  LLM: local model via Ollama (answers · CV tailor · cover letter)             │
 └──────────────────────────────┬───────────────────────────────────────┘
                                │
                           submitted
@@ -269,9 +269,6 @@ store.set("gitlab_token", "glpat-...")         # optional — VCS monitor
 ### Run
 
 ```bash
-# Start the mock job board (needed for local dev)
-uvicorn tools.mock_board.main:app --port 8889 --reload
-
 # Run discovery
 python -m envoy.discovery.run
 
