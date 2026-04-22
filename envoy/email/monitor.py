@@ -397,6 +397,10 @@ class EmailMonitor:
             return None  # Already processed (history API can return duplicates on reseed)
 
         raw = self._client.get_message(message_id)
+        # Skip messages that are not in the INBOX (e.g. SENT folder copies of outreach
+        # that the History API returns as bare thread-member records when a reply arrives).
+        if "INBOX" not in raw.get("labelIds", []):
+            return None
         parsed = _parse_message(raw)
         # Fetch externalized ICS attachment if Gmail stored the calendar part server-side
         if not parsed.get("ical_data") and parsed.get("ical_attachment_id"):

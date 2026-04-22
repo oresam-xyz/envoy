@@ -365,6 +365,7 @@ export interface ReviewItem {
   status: 'pending' | 'approved' | 'rejected'
   created_at: string
   resolved_at: string | null
+  original_email?: { sender: string; subject: string; body_snippet: string }
 }
 
 export interface PendingApprovalApp {

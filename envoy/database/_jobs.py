@@ -519,7 +519,7 @@ class _JobsMixin:
               AND (
                   ? = 0
                   OR j.source IN ({rp})
-                  OR j.company IS NULL
+                  OR j.company IS NULL OR j.company = ''
                   OR (
                       SELECT COUNT(*) FROM applications a2
                       JOIN jobs j2 ON a2.job_id = j2.id
@@ -530,7 +530,7 @@ class _JobsMixin:
               )
               AND (
                   j.source IN ({rp})
-                  OR j.company IS NULL
+                  OR j.company IS NULL OR j.company = ''
                   OR NOT EXISTS (
                       SELECT 1 FROM jobs j3
                       WHERE j3.company = j.company

@@ -770,6 +770,21 @@ function openInChrome(url: string | null | undefined) {
 
           <!-- ── outreach_draft / inbound_reply ─────────────────── -->
           <template v-if="isDraft(selected)">
+
+            <!-- original email context (inbound_reply only) -->
+            <template v-if="selected.kind === 'inbound_reply' && asReview(selected).original_email">
+              <div class="rounded-lg p-3 space-y-2" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);">
+                <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-2">Original Email</div>
+                <div class="text-xs font-mono text-gray-400">
+                  <span class="text-gray-600">From:&nbsp;</span>{{ asReview(selected).original_email!.sender }}
+                </div>
+                <div class="text-xs font-mono text-gray-400">
+                  <span class="text-gray-600">Subject:&nbsp;</span>{{ asReview(selected).original_email!.subject }}
+                </div>
+                <p class="text-xs font-mono text-gray-500 leading-relaxed whitespace-pre-line mt-1">{{ asReview(selected).original_email!.body_snippet }}</p>
+              </div>
+            </template>
+
             <div>
               <div class="text-[10px] font-mono text-gray-500 uppercase tracking-widest mb-1">Company</div>
               <div class="font-cyber text-gray-100">{{ selected.title }}</div>

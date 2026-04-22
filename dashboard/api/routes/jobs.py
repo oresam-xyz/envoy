@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from envoy.database.tracker import DatabaseTracker
@@ -311,15 +311,19 @@ def override_job_score(
 
 
 @router.post("/{job_id}/prepare")
-async def prepare_application(job_id: int, request: Request, db: DatabaseTracker = Depends(get_db)):
+async def prepare_application(
+    job_id: int,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: DatabaseTracker = Depends(get_db),
+):
     """Prepare an application for a job: fetch form, resolve answers, tailor CV, generate cover letter.
 
-    Creates an application record and runs the full ApplicationRunner pipeline.
-    The application lands in `awaiting_approval` for manual review.
+    Creates an application record immediately and runs the full ApplicationRunner pipeline
+    in the background. Returns {"state": "pending", "app_id": ...} right away — poll
+    GET /api/jobs/{job_id} until status transitions to awaiting_approval / needs_input / failed.
     Returns 409 if the job already has an active (non-terminal) application.
     """
-    import asyncio
-
     conn = db._conn
 
     # Guard: block if there's already a live application for this job
@@ -345,7 +349,7 @@ async def prepare_application(job_id: int, request: Request, db: DatabaseTracker
         _recruiter_sources = DatabaseTracker._RECRUITER_SOURCES
         company = job_meta["company"]
         source = job_meta["source"] or ""
-        if company and source not in _recruiter_sources:
+        if company and company.strip() and source not in _recruiter_sources:
             cap_row = conn.execute(
                 "SELECT value FROM settings WHERE key = 'limits.max_per_company'"
             ).fetchone()
@@ -374,74 +378,74 @@ async def prepare_application(job_id: int, request: Request, db: DatabaseTracker
     if job_row is None:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    # Create the application row now so the UI can track it immediately
+    db.create_application(job_id)
+    app_row = conn.execute(
+        "SELECT id FROM applications WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+        (job_id,),
+    ).fetchone()
+    app_id = app_row["id"] if app_row else None
+
     db_path = db.path
-    config = request.app.state.config
 
-    def _run() -> dict:
-        from envoy.config import load_config_from_db
-        from envoy.database.tracker import DatabaseTracker as _DBT
-        from envoy.candidate.profile import load_profile
-        from envoy.application.runner import ApplicationRunner
-        from envoy.ats.careerjunction import CareerJunctionATSAdapter
-        from envoy.ats.email import EmailATSAdapter
-        from envoy.ats.emerge import EmergeATSAdapter
-        from envoy.ats.executive_placements import ExecutivePlacementsATSAdapter
-        from envoy.ats.pnet import PNetATSAdapter
-        from envoy.ats.hire_resolve import HireResolveATSAdapter
-        from envoy.ats.peopleperhour import PeoplePerHourATSAdapter
-        from envoy.ats.freelancer import FreelancerATSAdapter
-        from envoy.ats.indeed import IndeedATSAdapter
-        from envoy.ats.twine import TwineATSAdapter
-        from envoy.ats.greenhouse import GreenhouseAdapter
-        from envoy.ats.lever import LeverATSAdapter
-        from envoy.ats.mock_board import MockBoardATSAdapter
-        from envoy.ats.smartrecruiters import SmartRecruitersATSAdapter
-        from envoy.browser.manager import BrowserManager
-        from envoy.llm.client import build_llm_client
+    def _run_pipeline():
+        import logging
+        _log = logging.getLogger("dashboard.prepare")
+        try:
+            from envoy.config import load_config_from_db
+            from envoy.database.tracker import DatabaseTracker as _DBT
+            from envoy.candidate.profile import load_profile
+            from envoy.application.runner import ApplicationRunner
+            from envoy.ats.careerjunction import CareerJunctionATSAdapter
+            from envoy.ats.email import EmailATSAdapter
+            from envoy.ats.emerge import EmergeATSAdapter
+            from envoy.ats.executive_placements import ExecutivePlacementsATSAdapter
+            from envoy.ats.pnet import PNetATSAdapter
+            from envoy.ats.hire_resolve import HireResolveATSAdapter
+            from envoy.ats.peopleperhour import PeoplePerHourATSAdapter
+            from envoy.ats.freelancer import FreelancerATSAdapter
+            from envoy.ats.indeed import IndeedATSAdapter
+            from envoy.ats.twine import TwineATSAdapter
+            from envoy.ats.greenhouse import GreenhouseAdapter
+            from envoy.ats.lever import LeverATSAdapter
+            from envoy.ats.mock_board import MockBoardATSAdapter
+            from envoy.ats.smartrecruiters import SmartRecruitersATSAdapter
+            from envoy.browser.manager import BrowserManager
+            from envoy.llm.client import build_llm_client
 
-        with _DBT(db_path) as _db:
-            cfg = load_config_from_db(_db)
-            candidate = load_profile(_db)
-            if candidate is None:
-                return {"state": "failed", "error": "No candidate profile"}
+            with _DBT(db_path) as _db:
+                cfg = load_config_from_db(_db)
+                candidate = load_profile(_db)
+                if candidate is None:
+                    _log.error("prepare job_id=%d: no candidate profile", job_id)
+                    return
 
-            llm = build_llm_client()
+                llm = build_llm_client()
+                browser = BrowserManager(cfg)
+                adapters = [
+                    MockBoardATSAdapter(),
+                    GreenhouseAdapter(),
+                    LeverATSAdapter(),
+                    SmartRecruitersATSAdapter(browser),
+                    CareerJunctionATSAdapter(browser),
+                    ExecutivePlacementsATSAdapter(),
+                    PNetATSAdapter(),
+                    EmergeATSAdapter(browser),
+                    HireResolveATSAdapter(),
+                    PeoplePerHourATSAdapter(),
+                    FreelancerATSAdapter(),
+                    TwineATSAdapter(),
+                    IndeedATSAdapter(),
+                    EmailATSAdapter(),
+                ]
+                runner = ApplicationRunner(_db, candidate, adapters, llm)
+                result = runner.run(job_id)
+                _log.info("prepare job_id=%d app_id=%s → %s", job_id, app_id, result)
+        except Exception as exc:
+            _log.error("prepare job_id=%d failed: %s", job_id, exc, exc_info=True)
 
-            browser = BrowserManager(cfg)
-            adapters = [
-                MockBoardATSAdapter(),
-                GreenhouseAdapter(),
-                LeverATSAdapter(),
-                SmartRecruitersATSAdapter(browser),
-                CareerJunctionATSAdapter(browser),
-                ExecutivePlacementsATSAdapter(),
-                PNetATSAdapter(),
-                EmergeATSAdapter(browser),
-                HireResolveATSAdapter(),
-                PeoplePerHourATSAdapter(),
-                FreelancerATSAdapter(),
-                TwineATSAdapter(),
-                IndeedATSAdapter(),
-                EmailATSAdapter(),
-            ]
-            runner = ApplicationRunner(_db, candidate, adapters, llm)
-            _db.create_application(job_id)
-            result = runner.run(job_id)
-            app_row = _db._conn.execute(
-                "SELECT id, state FROM applications WHERE job_id = ? ORDER BY id DESC LIMIT 1",
-                (job_id,),
-            ).fetchone()
-            return {
-                "state": result,
-                "app_id": app_row["id"] if app_row else None,
-            }
-
-    try:
-        result = await asyncio.get_event_loop().run_in_executor(None, _run)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Prepare failed: {exc}")
-
-    return result
+    background_tasks.add_task(_run_pipeline)
+    return {"state": "pending", "app_id": app_id}
 
 
 @router.delete("/{job_id}")

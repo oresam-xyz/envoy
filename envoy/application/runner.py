@@ -207,7 +207,7 @@ class ApplicationRunner:
                         app_id, "rejected",
                         notes=f"Skipped at apply time: {skip_reason}",
                     )
-                    return "skipped"
+                    return "rejected"
 
         # 4. Fetch form → form_fetched
         # Guard: if resuming from a stalled form_fetched app the state is already

@@ -42,13 +42,33 @@ def _row_to_dict(row) -> dict:
     return d
 
 
+def _attach_original_email(db: DatabaseTracker, item: dict) -> dict:
+    if item.get("type") != "inbound_reply":
+        return item
+    payload = item.get("payload_original") or {}
+    email_log_id = payload.get("email_log_id")
+    if not email_log_id:
+        return item
+    row = db._conn.execute(
+        "SELECT sender, subject, body_snippet FROM email_log WHERE id = ?",
+        (int(email_log_id),),
+    ).fetchone()
+    if row:
+        item["original_email"] = {
+            "sender": row["sender"],
+            "subject": row["subject"],
+            "body_snippet": row["body_snippet"] or "",
+        }
+    return item
+
+
 @router.get("")
 async def list_review_items(
     type: str | None = None,
     db: DatabaseTracker = Depends(get_db),
 ):
     rows = db.get_pending_review_items(type=type)
-    return [_row_to_dict(r) for r in rows]
+    return [_attach_original_email(db, _row_to_dict(r)) for r in rows]
 
 
 @router.get("/{review_id}")
@@ -59,7 +79,7 @@ async def get_review_item(
     row = db.get_review_item(review_id)
     if not row:
         raise HTTPException(status_code=404, detail="Review item not found")
-    return _row_to_dict(row)
+    return _attach_original_email(db, _row_to_dict(row))
 
 
 @router.put("/{review_id}")

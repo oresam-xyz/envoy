@@ -1109,6 +1109,7 @@ class Orchestrator:
             ats_type = job["ats_type"] or ""
             company = job["company"]
             source = job["source"] or ""
+            _made_submission = False  # set True only for submitted/awaiting_approval outcomes
 
             # Skip if this platform hit a maintenance error earlier this cycle.
             if ats_type and ats_type in maintenance_platforms:
@@ -1165,10 +1166,12 @@ class Orchestrator:
                 )
                 if result == "submitted":
                     applied += 1
+                    _made_submission = True
                     if max_per_company > 0 and company and source not in _recruiter_sources:
                         company_app_counts[company] = company_app_counts.get(company, 0) + 1
                 elif result == "awaiting_approval":
                     prepped += 1
+                    _made_submission = True
                     # Count against per-company cap and consume one bid.
                     if max_per_company > 0 and company and source not in _recruiter_sources:
                         company_app_counts[company] = company_app_counts.get(company, 0) + 1
@@ -1200,7 +1203,7 @@ class Orchestrator:
                     # ATSMaintenanceError — mark board so remaining jobs are skipped.
                     if ats_type:
                         maintenance_platforms.add(ats_type)
-                else:
+                elif result not in ("rejected",):
                     failed += 1
             except Exception:
                 logger.exception(
@@ -1210,8 +1213,8 @@ class Orchestrator:
                 )
                 failed += 1
 
-            # Pace submissions — skip delay after the last job
-            if delay_max > 0 and i < len(jobs) - 1:
+            # Pace submissions — only delay after actual submissions/preps, not skips/rejects
+            if _made_submission and delay_max > 0 and i < len(jobs) - 1:
                 delay = random.uniform(delay_min, delay_max)
                 logger.debug(
                     "Submission delay %.1fs", delay,

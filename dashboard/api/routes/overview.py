@@ -251,7 +251,11 @@ async def get_overview(db: DatabaseTracker = Depends(get_db)):
 
     try:
         review_count = conn.execute(
-            "SELECT COUNT(*) FROM review_queue WHERE status = 'pending'"
+            "SELECT COUNT(*) FROM review_queue"
+            " WHERE status = 'pending'"
+            " AND type != 'outreach_contact'"
+            " AND LOWER(json_extract(payload_original, '$.to')) IS NOT"
+            " LOWER((SELECT json_extract(data_json, '$.email') FROM candidate_profile WHERE id = 1))"
         ).fetchone()[0]
     except Exception:
         review_count = 0

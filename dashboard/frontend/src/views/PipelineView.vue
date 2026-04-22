@@ -455,35 +455,78 @@ async function prepareApp(jobId: number) {
       showToast(`Prepare failed: ${data.detail ?? res.statusText}`)
       return
     }
-    const { state, app_id } = data as { state?: string; app_id?: number }
-    if (!state || state === 'failed' || state === 'rejected') {
-      showToast(`Prepare failed — state: ${state ?? 'unknown'}`)
+    const { state: initialState, app_id } = data as { state?: string; app_id?: number }
+    if (!initialState || initialState === 'failed' || initialState === 'rejected') {
+      showToast(`Prepare failed — state: ${initialState ?? 'unknown'}`)
       await openByJobId(jobId)
       loadJobs()
       store.fetch()
       return
     }
+
     await openByJobId(jobId)
     loadJobs()
     store.fetch()
 
-    if (autoSubmitEnabled.value && state === 'awaiting_approval' && app_id) {
+    // Background prepare: pipeline runs async — poll until it leaves pending
+    if (initialState === 'pending') {
+      showToast('Preparing application in background…')
+      const finalState = await pollJobState(jobId)
+      await openByJobId(jobId)
+      loadJobs()
+      store.fetch()
+      if (autoSubmitEnabled.value && finalState === 'awaiting_approval' && app_id) {
+        showToast('Prepared — auto-submitting…')
+        await fetch(`/api/applications/${app_id}/approve`, { method: 'POST' })
+        await openByJobId(jobId)
+        loadJobs()
+        store.fetch()
+        showToast('Submission started — check Review Queue for result')
+      } else if (finalState === 'awaiting_approval') {
+        showToast('Prepared — check Review Queue to approve')
+      } else if (finalState === 'needs_input') {
+        showToast('Missing answers — check Review Queue (Blocked section)')
+      } else if (finalState === 'failed' || finalState === 'rejected') {
+        showToast(`Prepare failed — state: ${finalState}`)
+      } else {
+        showToast(`Application state: ${finalState}`)
+      }
+      return
+    }
+
+    if (autoSubmitEnabled.value && initialState === 'awaiting_approval' && app_id) {
       showToast('Prepared — auto-submitting…')
       await fetch(`/api/applications/${app_id}/approve`, { method: 'POST' })
       await openByJobId(jobId)
       loadJobs()
       store.fetch()
       showToast('Submission started — check Review Queue for result')
-    } else if (state === 'awaiting_approval') {
+    } else if (initialState === 'awaiting_approval') {
       showToast('Prepared — check Review Queue to approve')
-    } else if (state === 'needs_input') {
+    } else if (initialState === 'needs_input') {
       showToast('Missing answers — check Review Queue (Blocked section)')
     } else {
-      showToast(`Application state: ${state}`)
+      showToast(`Application state: ${initialState}`)
     }
   } finally {
     preparing.value = false
   }
+}
+
+// Poll GET /api/jobs/{id} every 5s until the app leaves pending state (max 5 min)
+async function pollJobState(jobId: number): Promise<string> {
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 5000))
+    try {
+      const r = await fetch(`/api/jobs/${jobId}`)
+      if (r.ok) {
+        const j = await r.json()
+        const s = j.status as string | undefined
+        if (s && s !== 'pending') return s
+      }
+    } catch { /* ignore transient errors, keep polling */ }
+  }
+  return 'pending' // timed out
 }
 
 async function deleteJob(jobId: number) {
