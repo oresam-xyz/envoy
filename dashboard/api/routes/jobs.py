@@ -448,6 +448,110 @@ async def prepare_application(
     return {"state": "pending", "app_id": app_id}
 
 
+# ------------------------------------------------------------------
+# POST /api/jobs/{job_id}/state  (force-set state, create app if needed)
+# ------------------------------------------------------------------
+
+class JobSetStateBody(BaseModel):
+    new_state: str
+    notes: str | None = None
+
+
+@router.post("/{job_id}/state")
+async def set_job_application_state(
+    job_id: int,
+    body: JobSetStateBody,
+    db: DatabaseTracker = Depends(get_db),
+):
+    """Force-set the application state for a job, creating a bare application if none exists.
+
+    Useful for qualifying/discovered jobs that have no application yet — allows manual
+    rejection or state override without running the full prepare pipeline.
+    """
+    conn = db._conn
+    job_row = conn.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    if job_row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    # Find most-recent application (any state)
+    app_row = conn.execute(
+        "SELECT id, state FROM applications WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+        (job_id,),
+    ).fetchone()
+
+    if app_row is None:
+        app_id = db.create_application(job_id)
+    else:
+        app_id = app_row["id"]
+
+    try:
+        db.force_application_state(app_id, body.new_state, body.notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return {"id": app_id, "job_id": job_id, "state": body.new_state}
+
+
+# ------------------------------------------------------------------
+# POST /api/jobs/bulk-state  (bulk force-set state across multiple jobs)
+# ------------------------------------------------------------------
+
+class BulkStateBody(BaseModel):
+    job_ids: list[int]
+    new_state: str
+
+
+@router.post("/bulk-state")
+async def bulk_set_job_state(body: BulkStateBody, db: DatabaseTracker = Depends(get_db)):
+    conn = db._conn
+    results = []
+    for job_id in body.job_ids:
+        try:
+            job_row = conn.execute("SELECT id FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if job_row is None:
+                results.append({"id": job_id, "ok": False, "error": "not found"})
+                continue
+            app_row = conn.execute(
+                "SELECT id FROM applications WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+            app_id = app_row["id"] if app_row else db.create_application(job_id)
+            db.force_application_state(app_id, body.new_state)
+            results.append({"id": job_id, "ok": True})
+        except Exception as exc:
+            results.append({"id": job_id, "ok": False, "error": str(exc)})
+
+    succeeded = sum(1 for r in results if r["ok"])
+    return {"succeeded": succeeded, "failed": len(results) - succeeded, "results": results}
+
+
+# ------------------------------------------------------------------
+# POST /api/jobs/bulk-delete  (bulk delete multiple jobs)
+# ------------------------------------------------------------------
+
+class BulkDeleteBody(BaseModel):
+    job_ids: list[int]
+
+
+@router.post("/bulk-delete")
+async def bulk_delete_jobs(body: BulkDeleteBody, db: DatabaseTracker = Depends(get_db)):
+    conn = db._conn
+    deleted = 0
+    for job_id in body.job_ids:
+        conn.execute(
+            "DELETE FROM email_log WHERE application_id IN (SELECT id FROM applications WHERE job_id = ?)",
+            (job_id,),
+        )
+        conn.execute("DELETE FROM blocked_questions WHERE job_id = ?", (job_id,))
+        conn.execute("DELETE FROM applications WHERE job_id = ?", (job_id,))
+        conn.execute("UPDATE jobs SET canonical_job_id = NULL WHERE canonical_job_id = ?", (job_id,))
+        cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        if cur.rowcount:
+            deleted += 1
+    conn.commit()
+    return {"deleted": deleted}
+
+
 @router.delete("/{job_id}")
 async def delete_job(job_id: int, db: DatabaseTracker = Depends(get_db)):
     conn = db._conn

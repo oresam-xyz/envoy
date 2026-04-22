@@ -13,7 +13,7 @@ type DetailTab = 'details' | 'emails' | 'interviews'
 const ALL_STATES = [
   'pending', 'form_fetched', 'needs_input', 'ready_to_submit', 'awaiting_approval',
   'submitted', 'interview_scheduled', 'assessment_sent', 'offer_received',
-  'rejected', 'ats_blocked',
+  'rejected', 'ats_blocked', 'disqualified',
 ] as const
 
 const store = useOverviewStore()
@@ -148,19 +148,6 @@ function thStyle(col: string): Record<string, string> {
   return colWidths.value[col] ? { width: colWidths.value[col] + 'px', minWidth: colWidths.value[col] + 'px' } : {}
 }
 
-const _TAB_STATES: Record<string, { label: string; value: string }[]> = {
-  applied: [
-    { label: 'Submitted',    value: 'submitted' },
-    { label: 'Rejected',     value: 'rejected' },
-    { label: 'ATS Blocked',  value: 'ats_blocked' },
-  ],
-  active: [
-    { label: 'Interview Scheduled', value: 'interview_scheduled' },
-    { label: 'Assessment Sent',     value: 'assessment_sent' },
-    { label: 'Offer Received',      value: 'offer_received' },
-  ],
-}
-
 // Job list
 const jobs = ref<JobSummary[]>([])
 const total = ref(0)
@@ -175,6 +162,11 @@ function showToast(msg: string) {
 
 // Auto-submit flag (loaded from settings)
 const autoSubmitEnabled = ref(false)
+
+// Multi-select
+const selectedJobIds = ref<Set<number>>(new Set())
+const bulkStateTarget = ref<string>('')
+const bulkActionPending = ref(false)
 
 // Side panel
 const selectedJob = ref<JobDetail | null>(null)
@@ -194,6 +186,71 @@ function tabCount(tab: Tab): number | null {
   if (tab === 'active') return (d.interviews ?? 0) + (d.offers ?? 0)
   if (tab === 'discovered') return Math.max(0, d.discovered - (d.applied ?? 0) - (d.interviews ?? 0) - (d.offers ?? 0))
   return null
+}
+
+// ── multi-select ───────────────────────────────────────────────
+
+const allCurrentPageSelected = computed(() =>
+  sortedJobs.value.length > 0 && sortedJobs.value.every(j => selectedJobIds.value.has(j.id))
+)
+const someCurrentPageSelected = computed(() =>
+  sortedJobs.value.some(j => selectedJobIds.value.has(j.id))
+)
+
+function toggleJobSelection(id: number, event: Event) {
+  event.stopPropagation()
+  const next = new Set(selectedJobIds.value)
+  next.has(id) ? next.delete(id) : next.add(id)
+  selectedJobIds.value = next
+}
+
+function toggleSelectAll() {
+  const next = new Set(selectedJobIds.value)
+  if (allCurrentPageSelected.value) {
+    sortedJobs.value.forEach(j => next.delete(j.id))
+  } else {
+    sortedJobs.value.forEach(j => next.add(j.id))
+  }
+  selectedJobIds.value = next
+}
+
+async function executeBulkState() {
+  if (!bulkStateTarget.value || selectedJobIds.value.size === 0) return
+  bulkActionPending.value = true
+  try {
+    const res = await fetch('/api/jobs/bulk-state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_ids: [...selectedJobIds.value], new_state: bulkStateTarget.value }),
+    })
+    const data = await res.json()
+    showToast(`Updated ${data.succeeded} job(s)` + (data.failed ? `, ${data.failed} failed` : ''))
+    selectedJobIds.value = new Set()
+    bulkStateTarget.value = ''
+    await loadJobs()
+    store.fetch()
+  } finally {
+    bulkActionPending.value = false
+  }
+}
+
+async function executeBulkDelete() {
+  if (!confirm(`Delete ${selectedJobIds.value.size} job(s)? This cannot be undone.`)) return
+  bulkActionPending.value = true
+  try {
+    const res = await fetch('/api/jobs/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ job_ids: [...selectedJobIds.value] }),
+    })
+    const data = await res.json()
+    showToast(`Deleted ${data.deleted} job(s)`)
+    selectedJobIds.value = new Set()
+    await loadJobs()
+    store.fetch()
+  } finally {
+    bulkActionPending.value = false
+  }
 }
 
 // ── helpers ────────────────────────────────────────────────────
@@ -373,16 +430,31 @@ async function fetchInterviewRounds(appId: number) {
 }
 
 async function setAppState() {
-  if (!selectedApp.value || !manualState.value) return
+  if (!selectedJob.value || !manualState.value) return
   settingState.value = true
   try {
-    const res = await fetch(`/api/applications/${selectedApp.value.id}/state`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ new_state: manualState.value }),
-    })
+    let res: Response
+    if (selectedApp.value) {
+      res = await fetch(`/api/applications/${selectedApp.value.id}/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_state: manualState.value }),
+      })
+    } else {
+      res = await fetch(`/api/jobs/${selectedJob.value.id}/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ new_state: manualState.value }),
+      })
+    }
     if (res.ok) {
-      selectedApp.value = { ...selectedApp.value, state: manualState.value }
+      await res.json()
+      if (selectedApp.value) {
+        selectedApp.value = { ...selectedApp.value, state: manualState.value }
+      } else {
+        // Reload the job panel to pick up the newly-created application
+        await openByJobId(selectedJob.value.id)
+      }
       loadJobs()
       store.fetch()
     }
@@ -571,6 +643,7 @@ watch(search, () => {
 
 watch(activeTab, (newTab) => {
   page.value = 1
+  selectedJobIds.value = new Set()
   selectedStates.value = newTab === 'applied' ? ['submitted'] : []
   minScore.value = newTab === 'qualifying' ? qualifyingThreshold.value : null
   loadJobs()
@@ -718,30 +791,30 @@ onMounted(async () => {
         </select>
       </div>
 
-      <div v-if="activeTab === 'applied' || activeTab === 'active'" class="space-y-1 relative">
+      <div class="space-y-1 relative">
         <label class="text-xs text-gray-500 font-cyber tracking-wide">State</label>
         <button
           class="w-full text-left bg-gray-950 border rounded px-3 py-1.5 text-xs font-mono transition-colors"
           :class="selectedStates.length ? 'border-cyber-cyan/60 text-cyber-cyan' : 'border-cyan-900/40 text-gray-400 hover:border-cyan-700'"
           @click="statePopoverOpen = !statePopoverOpen"
         >
-          {{ selectedStates.length ? selectedStates.join(', ') : 'All states' }}
+          {{ selectedStates.length ? `${selectedStates.length} selected` : 'All states' }}
         </button>
         <div
           v-if="statePopoverOpen"
-          class="absolute left-0 right-0 top-full mt-1 z-30 bg-gray-900 border border-cyan-900/40 rounded shadow-lg"
+          class="absolute left-0 right-0 top-full mt-1 z-30 bg-gray-900 border border-cyan-900/40 rounded shadow-lg max-h-64 overflow-y-auto"
         >
           <label
-            v-for="opt in _TAB_STATES[activeTab]" :key="opt.value"
+            v-for="s in ALL_STATES" :key="s"
             class="flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-cyan-900/10 text-xs font-mono text-gray-300"
           >
             <input
               type="checkbox"
-              :value="opt.value"
+              :value="s"
               v-model="selectedStates"
               class="accent-cyber-cyan"
             />
-            {{ opt.label }}
+            {{ s }}
           </label>
           <div v-if="selectedStates.length" class="border-t border-cyan-900/30 px-3 py-1.5">
             <button class="text-xs text-gray-600 hover:text-cyber-cyan font-cyber tracking-wide transition-colors" @click="selectedStates = []">Clear</button>
@@ -810,11 +883,53 @@ onMounted(async () => {
         </button>
       </div>
 
+      <!-- Bulk action bar -->
+      <div
+        v-if="selectedJobIds.size > 0"
+        class="flex items-center gap-3 px-4 py-2 border-b border-cyan-900/40 bg-gray-900/80 shrink-0"
+      >
+        <span class="text-xs font-cyber text-cyber-cyan tracking-widest">{{ selectedJobIds.size }} selected</span>
+        <span class="text-gray-700">|</span>
+        <select
+          v-model="bulkStateTarget"
+          class="text-xs font-mono bg-gray-800 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:outline-none focus:border-cyan-700"
+        >
+          <option value="">Set state…</option>
+          <option v-for="s in ALL_STATES" :key="s" :value="s">{{ s }}</option>
+        </select>
+        <button
+          @click="executeBulkState"
+          :disabled="!bulkStateTarget || bulkActionPending"
+          class="text-xs font-cyber font-bold tracking-widest px-3 py-1 rounded transition-all disabled:opacity-30"
+          style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.06);"
+        >{{ bulkActionPending ? '…' : 'Apply' }}</button>
+        <span class="flex-1" />
+        <button
+          @click="executeBulkDelete"
+          :disabled="bulkActionPending"
+          class="text-xs font-cyber font-bold tracking-widest px-3 py-1 rounded transition-all disabled:opacity-30"
+          style="color:#ff4d4d;border:1px solid rgba(255,77,77,0.35);background:rgba(255,77,77,0.06);"
+        >Delete {{ selectedJobIds.size }}</button>
+        <button
+          @click="selectedJobIds = new Set()"
+          class="text-xs font-mono text-gray-600 hover:text-gray-400"
+        >✕</button>
+      </div>
+
       <!-- Job table -->
       <div class="flex-1 overflow-y-auto" @click.self="sourcePopoverOpen = false; statePopoverOpen = false; colsPopoverOpen = false">
         <table class="w-full text-sm border-collapse table-fixed">
           <thead class="sticky top-0 bg-gray-900 border-b border-cyan-900/40 z-10">
             <tr>
+              <th class="w-10 px-3 py-3 shrink-0">
+                <input
+                  type="checkbox"
+                  class="accent-cyber-cyan cursor-pointer"
+                  :checked="allCurrentPageSelected"
+                  :indeterminate="someCurrentPageSelected && !allCurrentPageSelected"
+                  @click.stop="toggleSelectAll"
+                />
+              </th>
               <th v-if="visibleCols.has('title')" :style="thStyle('title')" class="relative text-left px-4 py-3 text-xs font-cyber font-medium tracking-widest uppercase" :class="thSortClass('title')" @click="toggleSort('title')">
                 Title{{ sortArrow('title') }}
                 <span class="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-cyber-cyan/40" @mousedown.stop="startResize($event,'title')" @dblclick.stop="resetColWidth('title')"></span>
@@ -878,8 +993,17 @@ onMounted(async () => {
               v-for="job in sortedJobs"
               :key="job.id"
               class="border-b border-cyan-900/20 hover:bg-cyan-900/10 cursor-pointer transition-colors"
+              :class="{ 'bg-cyan-900/15': selectedJobIds.has(job.id) }"
               @click="openRow(job)"
             >
+              <td class="w-10 px-3 py-3 shrink-0" @click.stop="toggleJobSelection(job.id, $event)">
+                <input
+                  type="checkbox"
+                  class="accent-cyber-cyan cursor-pointer"
+                  :checked="selectedJobIds.has(job.id)"
+                  @click.stop="toggleJobSelection(job.id, $event)"
+                />
+              </td>
               <td v-if="visibleCols.has('title')" class="px-4 py-3 text-gray-100 truncate">{{ job.title }}</td>
               <td v-if="visibleCols.has('company')" class="px-4 py-3 text-gray-300 truncate font-cyber tracking-wide">{{ job.company_name }}</td>
               <td v-if="visibleCols.has('score')" class="px-4 py-3">
@@ -921,7 +1045,7 @@ onMounted(async () => {
             </tr>
 
             <tr v-if="!loading && jobs.length === 0">
-              <td colspan="10" class="px-4 py-12 text-center text-gray-600 font-mono">No jobs found</td>
+              <td colspan="11" class="px-4 py-12 text-center text-gray-600 font-mono">No jobs found</td>
             </tr>
           </tbody>
         </table>
@@ -1216,12 +1340,13 @@ onMounted(async () => {
             >Reject</button>
           </div>
 
-          <!-- Application state -->
-          <div v-if="selectedApp" class="space-y-1.5 text-xs text-gray-300">
+          <!-- Application state (always visible — creates bare app if none exists yet) -->
+          <div class="space-y-1.5 text-xs text-gray-300">
             <h4 class="text-xs uppercase tracking-widest text-gray-500 font-cyber font-semibold mb-2">Application</h4>
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-gray-600 w-24 font-cyber tracking-wide shrink-0">State</span>
-              <span class="rounded px-2 py-0.5 font-mono shrink-0" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
+              <span v-if="selectedApp" class="rounded px-2 py-0.5 font-mono shrink-0" :class="stateBadgeClass(selectedApp.state)">{{ selectedApp.state }}</span>
+              <span v-else class="rounded px-2 py-0.5 font-mono shrink-0 bg-gray-800 text-gray-600 border border-gray-700">none</span>
               <div class="flex items-center gap-1 ml-auto">
                 <select
                   v-model="manualState"
@@ -1231,29 +1356,29 @@ onMounted(async () => {
                 </select>
                 <button
                   @click="setAppState"
-                  :disabled="settingState || manualState === selectedApp.state"
+                  :disabled="settingState || (!!selectedApp && manualState === selectedApp.state) || !manualState"
                   class="text-[10px] font-cyber font-bold tracking-widest px-2 py-1 rounded transition-all disabled:opacity-30"
                   style="color:#00e5ff;border:1px solid rgba(0,229,255,0.4);background:rgba(0,229,255,0.06);"
                 >{{ settingState ? '…' : 'Set' }}</button>
               </div>
             </div>
-            <div v-if="selectedApp.email_status" class="flex items-center gap-2">
+            <div v-if="selectedApp?.email_status" class="flex items-center gap-2">
               <span class="text-gray-600 w-24 font-cyber tracking-wide">Email</span>
               <span class="rounded px-2 py-0.5 font-mono" :class="emailBadgeClass(selectedApp.email_status)">{{ selectedApp.email_status }}</span>
             </div>
-            <div v-if="selectedApp.last_email_at" class="flex items-center gap-2">
+            <div v-if="selectedApp?.last_email_at" class="flex items-center gap-2">
               <span class="text-gray-600 w-24 font-cyber tracking-wide">Last email</span>
               <span class="font-mono">{{ fmtDate(selectedApp.last_email_at) }}</span>
             </div>
-            <div v-if="selectedApp.adapter" class="flex items-center gap-2">
+            <div v-if="selectedApp?.adapter" class="flex items-center gap-2">
               <span class="text-gray-600 w-24 font-cyber tracking-wide">Adapter</span>
               <span class="font-mono">{{ selectedApp.adapter }}</span>
             </div>
-            <div v-if="selectedApp.external_id" class="flex items-center gap-2">
+            <div v-if="selectedApp?.external_id" class="flex items-center gap-2">
               <span class="text-gray-600 w-24 font-cyber tracking-wide">External ID</span>
               <span class="font-mono">{{ selectedApp.external_id }}</span>
             </div>
-            <div v-if="selectedApp.submitted_at" class="flex items-center gap-2">
+            <div v-if="selectedApp?.submitted_at" class="flex items-center gap-2">
               <span class="text-gray-600 w-24 font-cyber tracking-wide">Submitted</span>
               <span class="font-mono">{{ fmtDate(selectedApp.submitted_at) }}</span>
             </div>

@@ -121,7 +121,7 @@ async function onboardingExtract() {
   }
   profileForm.resume_path = onboardingPath.value
   showOnboardingModal.value = false
-  showToast('Resume path saved — ask Claude to run setup_candidate_profile via MCP to populate your profile.', 'success', 7000)
+  showToast('Resume path saved.', 'success', 4000)
 }
 
 async function loadProfile() {
@@ -585,11 +585,6 @@ onMounted(async () => {
             class="input w-full resize-y font-mono text-sm mb-3"
             placeholder="e.g. I'm a senior backend engineer with 8 years experience looking for remote-first or Cape Town-based roles. Open to permanent or outside-IR35 contract (6+ months). Prefer Python or Go, small team, real ownership — not enterprise ticket queues. Not interested in inside-IR35 or pure ops roles."
           />
-          <p class="text-xs font-mono" style="color: rgba(0,229,255,0.5);">
-            Review &amp; search term generation run via MCP —
-            ask Claude to call <code style="color:#00e5ff;">setup_candidate_profile</code> after uploading a new CV.
-          </p>
-
         </section>
 
         <!-- Skills — display only, sourced from CV extraction + description review -->

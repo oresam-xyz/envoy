@@ -161,6 +161,57 @@ def _salary_fields_changed(old: CandidateProfile | None, new: CandidateProfile) 
     return old.salary_floor != new.salary_floor or old.salary_currency != new.salary_currency
 
 
+def _background_generate_skills_and_search_terms(db_path: Path, role_description: str) -> None:
+    """Background task: extract skills + generate search terms from role description via LLM."""
+    from envoy.llm.client import build_llm_client
+    from envoy.candidate.role_description import review_role_description
+    from envoy.candidate.search_terms import generate_search_terms
+
+    with DatabaseTracker(db_path) as db:
+        profile = load_profile(db)
+        if not profile:
+            return
+
+        structured = db.load_resume_structured()
+        portfolio = [_parse_portfolio_row(r) for r in db.get_portfolio_items()]
+
+        with build_llm_client() as llm:
+            try:
+                review = review_role_description(role_description, llm)
+                extracted_skills: list[str] = review.get("extracted", {}).get("skills") or []
+            except Exception:
+                logger.exception("Background skill extraction failed")
+                extracted_skills = []
+
+            try:
+                search_terms = generate_search_terms(
+                    role_description=role_description,
+                    resume_structured=structured,
+                    portfolio_items=portfolio,
+                    profile=profile,
+                    llm=llm,
+                )
+            except Exception:
+                logger.exception("Background search term generation failed")
+                search_terms = []
+
+        updates: dict = {}
+        if extracted_skills:
+            existing = set(profile.skills or [])
+            new_skills = [s for s in extracted_skills if s not in existing]
+            if new_skills:
+                updates["skills"] = list(profile.skills or []) + new_skills
+                logger.info("Background profile generation added %d skills", len(new_skills))
+
+        if search_terms:
+            updates["roles"] = search_terms
+            logger.info("Background profile generation set %d search terms", len(search_terms))
+
+        if updates:
+            updated = profile.model_copy(update=updates)
+            save_profile(db, updated)
+
+
 def _background_enrich_portfolios(db_path: Path, item_ids: list[int]) -> None:
     """Background task: extract tech stacks and generate CV summaries from portfolio READMEs via LLM."""
     from envoy.llm.client import build_llm_client
@@ -252,6 +303,10 @@ async def put_profile(
 
     if imported_ids:
         background_tasks.add_task(_background_enrich_portfolios, _DEFAULT_DB, imported_ids)
+
+    role_desc = (body.get("role_description") or "").strip()
+    if role_desc:
+        background_tasks.add_task(_background_generate_skills_and_search_terms, _DEFAULT_DB, role_desc)
 
     return result
 
