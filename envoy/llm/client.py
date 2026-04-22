@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import subprocess
 import time
 from datetime import datetime, timezone, timedelta
 
@@ -94,9 +95,12 @@ def _load_bh_settings(db=None) -> tuple[bool, int, int, bool]:
 # ---------------------------------------------------------------------------
 
 _OLLAMA_BASE_URL = "http://localhost:11434"
-_OLLAMA_MODEL = "deepseek-r1:14b"
+_OLLAMA_MODEL_FALLBACK = "deepseek-r1:14b"
 _OLLAMA_TIMEOUT = 180.0
 _OLLAMA_RETRY_DELAYS = (2.0, 5.0, 10.0)
+
+# Families whose models expose chain-of-thought via the `think` field
+_REASONING_FAMILIES = frozenset({"deepseek-r1", "deepseek-r2", "qwq", "qwq-32b"})
 
 
 def _ollama_available(base_url: str = _OLLAMA_BASE_URL) -> bool:
@@ -107,6 +111,104 @@ def _ollama_available(base_url: str = _OLLAMA_BASE_URL) -> bool:
         return False
 
 
+def _get_vram_mib() -> tuple[int, int] | None:
+    """Return (total_mib, free_mib) from nvidia-smi, or None if unavailable."""
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.total,memory.free",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if r.returncode == 0:
+            parts = r.stdout.strip().split("\n")[0].split(",")
+            return int(parts[0].strip()), int(parts[1].strip())
+    except Exception:
+        pass
+    return None
+
+
+def _get_loaded_vram_bytes(base_url: str) -> int:
+    """Return total VRAM bytes currently held by loaded Ollama models."""
+    try:
+        resp = httpx.get(f"{base_url}/api/ps", timeout=3.0)
+        if resp.status_code == 200:
+            return sum(m.get("size_vram", 0) for m in resp.json().get("models", []))
+    except Exception:
+        pass
+    return 0
+
+
+def _model_score(model: dict) -> tuple:
+    """Rank a model for selection preference — higher tuple = better."""
+    name = model["name"].lower()
+    details = model.get("details", {})
+
+    is_reasoning = int(any(f in name for f in _REASONING_FAMILIES))
+
+    param_str = details.get("parameter_size", "0B").upper().replace("B", "")
+    try:
+        params = float(param_str)
+    except ValueError:
+        params = 0.0
+
+    quant = details.get("quantization_level", "").upper()
+    quant_rank = {"Q8": 8, "Q6": 6, "Q5": 5, "Q4": 4, "Q3": 3, "Q2": 2}.get(quant[:2], 4)
+
+    return (is_reasoning, params, quant_rank)
+
+
+def _select_ollama_model(base_url: str = _OLLAMA_BASE_URL) -> str:
+    """Pick the best available Ollama model based on VRAM and model quality.
+
+    Selection order:
+    1. Already-loaded model if it ranks highest — zero cost to reuse.
+    2. Largest/best-ranked model whose disk size fits in effective free VRAM
+       (free VRAM + VRAM that Ollama would reclaim by unloading current models).
+    3. Smallest model as a last resort if nothing fits.
+    """
+    try:
+        resp = httpx.get(f"{base_url}/api/tags", timeout=5.0)
+        models: list[dict] = resp.json().get("models", [])
+    except Exception:
+        return _OLLAMA_MODEL_FALLBACK
+
+    if not models:
+        return _OLLAMA_MODEL_FALLBACK
+    if len(models) == 1:
+        return models[0]["name"]
+
+    ranked = sorted(models, key=_model_score, reverse=True)
+
+    vram = _get_vram_mib()
+    if vram is None:
+        chosen = ranked[0]["name"]
+        logger.info("VRAM detection unavailable — selecting %s by quality rank", chosen)
+        return chosen
+
+    total_mib, free_mib = vram
+    loaded_bytes = _get_loaded_vram_bytes(base_url)
+    # Effective headroom = what's free now + what Ollama releases by evicting loaded models
+    effective_free_mib = free_mib + loaded_bytes // (1024 * 1024)
+
+    for model in ranked:
+        model_mib = model["size"] // (1024 * 1024)
+        # 10% headroom for KV cache and driver overhead
+        if model_mib <= effective_free_mib * 0.90:
+            logger.info(
+                "Selected model %s (%.1f GiB ≤ %.1f GiB effective free VRAM, total %.1f GiB)",
+                model["name"], model_mib / 1024, effective_free_mib / 1024, total_mib / 1024,
+            )
+            return model["name"]
+
+    # Nothing fits cleanly — use the smallest and let Ollama handle offloading
+    smallest = min(models, key=lambda m: m["size"])
+    logger.warning(
+        "No model fits in %.1f GiB effective free VRAM — falling back to smallest: %s",
+        effective_free_mib / 1024, smallest["name"],
+    )
+    return smallest["name"]
+
+
 class OllamaClient:
     """LLM client that calls a local Ollama instance via /api/chat."""
 
@@ -114,7 +216,7 @@ class OllamaClient:
 
     def __init__(
         self,
-        model: str = _OLLAMA_MODEL,
+        model: str = _OLLAMA_MODEL_FALLBACK,
         base_url: str = _OLLAMA_BASE_URL,
         timeout: float = _OLLAMA_TIMEOUT,
     ) -> None:
@@ -271,12 +373,13 @@ def build_llm_client(credentials_store=None, db=None) -> "OllamaClient | None":
         return None
 
     if _ollama_available():
+        model = _select_ollama_model()
         logger.info(
             "LLM: using Ollama (%s)",
-            _OLLAMA_MODEL,
-            extra={"phase": "llm", "action": "client_init", "backend": "ollama", "model": _OLLAMA_MODEL},
+            model,
+            extra={"phase": "llm", "action": "client_init", "backend": "ollama", "model": model},
         )
-        return OllamaClient()
+        return OllamaClient(model=model)
 
     logger.warning(
         "LLM: Ollama unreachable — no backend available.",
