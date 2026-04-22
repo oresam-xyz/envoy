@@ -22,3 +22,4 @@ htmlcov/
 # Graphify generated output (regenerate with /graphify . --update)
 graphify-out/
 .aider*
+Modelfile
